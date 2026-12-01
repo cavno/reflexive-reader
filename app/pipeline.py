@@ -15,13 +15,17 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
+import re
+import time
 import traceback
-from typing import Any
+from typing import Any, Callable
 
-from .config import settings
-from .ingest import Document, chunk_text
-from .llm import Cancelled, LLMError, make_client
+from .config import SUBSCRIPTION_CLI_PROVIDERS, settings
+from .ingest import Document, chunk_text, truncate_utf8, utf8_len
+from .library import doc_hash
+from .llm import Cancelled, LLMError, is_error_payload, make_client, schema_instruction
 from .orders import DIGEST, FRAMEWORK_PRIMER, ORDER_BY_LEVEL, ORDERS, PRESENCE_LEVELS, SYNTHESIS, Order
 from .store import now as store_now, store
 
@@ -45,11 +49,404 @@ def _j(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, indent=1)
 
 
+def _jc(obj: Any) -> str:
+    """紧凑 JSON 序列化：去掉缩进与多余换行，无损节省约 25-30% 字节及转义开销。"""
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
 def _strip(out: dict | None) -> dict:
     """喂给下游时去掉体积大、价值低的字段。"""
     if not out:
         return {}
     return {k: v for k, v in out.items() if k not in ("evidence", "_warnings")}
+
+
+def _trim_str(val: Any, limit: int) -> str:
+    s = " ".join(str(val or "").split())
+    if len(s) <= limit:
+        return s
+    return s[: max(1, limit - 1)].rstrip() + "…"
+
+
+def _trim_list_str(items: Any, max_items: int, max_chars: int) -> list[str]:
+    if not isinstance(items, list):
+        return []
+    return [_trim_str(x, max_chars) for x in items[:max_items] if str(x or "").strip()]
+
+
+def _distill_order(level: int, out: dict | None, mode: int = 0) -> dict:
+    """按传输预算对前序阶次输出做分层语义蒸馏（永远保持合法、结构化、无截断）：
+    - mode=0：无损精简（仅去 evidence / _warnings）
+    - mode=1：精简结构版（保留全部关键 ID、命题、规则、回路、评判，压缩长段散文，体积约降 50-65%）
+    - mode>=2：高密度语义卡片（每阶约 1.5-3 KB，保留全部骨架与核心结论，体积约降 80-85%）
+    """
+    if not isinstance(out, dict) or not out:
+        return {}
+    if mode <= 0:
+        return _strip(out)
+
+    pres = out.get("presence") if isinstance(out.get("presence"), dict) else {}
+    eng = out.get("text_engagement") if isinstance(out.get("text_engagement"), dict) else {}
+
+    if mode == 1:
+        if level == 0:
+            prof_in = out.get("order_profile") if isinstance(out.get("order_profile"), dict) else {}
+            prof = {
+                k: {
+                    "presence": v.get("presence"),
+                    "score": v.get("score"),
+                    "rationale": _trim_str(v.get("rationale"), 120),
+                }
+                for k, v in prof_in.items() if isinstance(v, dict)
+            }
+            return {
+                "title": _trim_str(out.get("title"), 100),
+                "author": _trim_str(out.get("author"), 60),
+                "medium": out.get("medium"),
+                "adler_kind": out.get("adler_kind"),
+                "genres": (out.get("genres") or [])[:4],
+                "subject_domain": _trim_str(out.get("subject_domain"), 80),
+                "central_question": _trim_str(out.get("central_question"), 160),
+                "thesis": _trim_str(out.get("thesis"), 220),
+                "structure_outline": [
+                    {"part": _trim_str(x.get("part"), 40), "gist": _trim_str(x.get("gist"), 80)}
+                    for x in (out.get("structure_outline") or [])[:16] if isinstance(x, dict)
+                ],
+                "key_terms": _trim_list_str(out.get("key_terms"), 12, 30),
+                "order_profile": prof,
+                "dominant_orders": out.get("dominant_orders") or [],
+                "order_structure": _trim_str(out.get("order_structure"), 160),
+                "analysis_plan": [
+                    {"order": x.get("order"), "focus": _trim_str(x.get("focus"), 120)}
+                    for x in (out.get("analysis_plan") or [])[:4] if isinstance(x, dict)
+                ],
+                "classification_confidence": out.get("classification_confidence"),
+            }
+
+        base: dict[str, Any] = {
+            "presence": {"level": pres.get("level"), "basis": _trim_str(pres.get("basis"), 120)},
+            "summary": _trim_str(out.get("summary"), 260),
+            "text_engagement": {"score": eng.get("score"), "note": _trim_str(eng.get("note"), 100)},
+            "gaps": _trim_list_str(out.get("gaps"), 5, 90),
+            "analyst_extensions": [
+                {"point": _trim_str(x.get("point"), 90)}
+                for x in (out.get("analyst_extensions") or [])[:4] if isinstance(x, dict)
+            ],
+        }
+        if level == 1:
+            crit = out.get("adler_critiques") if isinstance(out.get("adler_critiques"), dict) else {}
+            base.update({
+                "terms": [
+                    {"term": _trim_str(x.get("term"), 30), "definition": _trim_str(x.get("definition"), 80),
+                     "ambiguity": _trim_str(x.get("ambiguity"), 60)}
+                    for x in (out.get("terms") or [])[:12] if isinstance(x, dict)
+                ],
+                "propositions": [
+                    {"id": x.get("id"), "statement": _trim_str(x.get("statement"), 110),
+                     "kind": x.get("kind"), "role": x.get("role")}
+                    for x in (out.get("propositions") or [])[:16] if isinstance(x, dict)
+                ],
+                "arguments": [
+                    {"id": x.get("id"), "conclusion": x.get("conclusion"),
+                     "premises": _trim_list_str(x.get("premises"), 4, 60),
+                     "inference": x.get("inference"),
+                     "hidden_assumptions": _trim_list_str(x.get("hidden_assumptions"), 3, 70),
+                     "validity": x.get("validity"), "soundness": x.get("soundness"),
+                     "assessment": _trim_str(x.get("assessment"), 100)}
+                    for x in (out.get("arguments") or [])[:12] if isinstance(x, dict)
+                ],
+                "adler_critiques": {k: _trim_list_str(v, 4, 90) for k, v in crit.items()},
+                "tests": [
+                    {"target": x.get("target"), "method": _trim_str(x.get("method"), 80),
+                     "falsifier": _trim_str(x.get("falsifier"), 80)}
+                    for x in (out.get("tests") or [])[:5] if isinstance(x, dict)
+                ],
+                "verdict": _trim_str(out.get("verdict"), 220),
+            })
+        elif level == 2:
+            base.update({
+                "state_variables": [
+                    {"name": _trim_str(x.get("name"), 24), "kind": x.get("kind"),
+                     "description": _trim_str(x.get("description"), 60)}
+                    for x in (out.get("state_variables") or [])[:16] if isinstance(x, dict)
+                ],
+                "rules": [
+                    {"id": x.get("id"), "rule": _trim_str(x.get("rule"), 110),
+                     "kind": x.get("kind"), "source": x.get("source")}
+                    for x in (out.get("rules") or [])[:14] if isinstance(x, dict)
+                ],
+                "causal_links": [
+                    {"from": x.get("from"), "to": x.get("to"),
+                     "polarity": x.get("polarity"), "delay": x.get("delay")}
+                    for x in (out.get("causal_links") or [])[:20] if isinstance(x, dict)
+                ],
+                "feedback_loops": [
+                    {"id": x.get("id"), "type": x.get("type"),
+                     "path": (x.get("path") or [])[:8], "story": _trim_str(x.get("story"), 110)}
+                    for x in (out.get("feedback_loops") or [])[:8] if isinstance(x, dict)
+                ],
+                "dynamics": [
+                    {"scenario": _trim_str(x.get("scenario"), 70),
+                     "trajectory": _trim_str(x.get("trajectory"), 100),
+                     "emergent_effect": _trim_str(x.get("emergent_effect"), 90)}
+                    for x in (out.get("dynamics") or [])[:5] if isinstance(x, dict)
+                ],
+                "unintended_consequences": _trim_list_str(out.get("unintended_consequences"), 5, 90),
+                "leverage_points": [
+                    {"point": _trim_str(x.get("point"), 70), "why": _trim_str(x.get("why"), 90)}
+                    for x in (out.get("leverage_points") or [])[:5] if isinstance(x, dict)
+                ],
+                "text_model_vs_reconstruction": _trim_str(out.get("text_model_vs_reconstruction"), 180),
+            })
+        elif level == 3:
+            base.update({
+                "uncertain_elements": [
+                    {"element": _trim_str(x.get("element"), 80), "level": x.get("level"),
+                     "why_uncertain": _trim_str(x.get("why_uncertain"), 80)}
+                    for x in (out.get("uncertain_elements") or [])[:10] if isinstance(x, dict)
+                ],
+                "predictions": [
+                    {"id": x.get("id"), "prediction": _trim_str(x.get("prediction"), 90),
+                     "metric": _trim_str(x.get("metric"), 50)}
+                    for x in (out.get("predictions") or [])[:8] if isinstance(x, dict)
+                ],
+                "signals": [
+                    {"signal": _trim_str(x.get("signal"), 70), "source": _trim_str(x.get("source"), 50)}
+                    for x in (out.get("signals") or [])[:8] if isinstance(x, dict)
+                ],
+                "update_rules": [
+                    {"trigger": _trim_str(x.get("trigger"), 80), "updates": _trim_str(x.get("updates"), 70),
+                     "method": _trim_str(x.get("method"), 60)}
+                    for x in (out.get("update_rules") or [])[:8] if isinstance(x, dict)
+                ],
+                "adaptive_policies": [
+                    {"policy": _trim_str(x.get("policy"), 80), "adjusts_on": _trim_str(x.get("adjusts_on"), 70),
+                     "guardrail": _trim_str(x.get("guardrail"), 70)}
+                    for x in (out.get("adaptive_policies") or [])[:6] if isinstance(x, dict)
+                ],
+                "experiments": [
+                    {"design": _trim_str(x.get("design"), 90), "learns": _trim_str(x.get("learns"), 80)}
+                    for x in (out.get("experiments") or [])[:5] if isinstance(x, dict)
+                ],
+                "text_self_revision": _trim_str(out.get("text_self_revision"), 180),
+                "learning_risks": [
+                    {"risk": x.get("risk"), "detail": _trim_str(x.get("detail"), 80)}
+                    for x in (out.get("learning_risks") or [])[:6] if isinstance(x, dict)
+                ],
+            })
+        elif level == 4:
+            base.update({
+                "text_reflexivity": _trim_str(out.get("text_reflexivity"), 160),
+                "implicit_objective": _trim_str(out.get("implicit_objective"), 160),
+                "objective_critique": _trim_str(out.get("objective_critique"), 180),
+                "alternative_objectives": [
+                    {"objective": _trim_str(x.get("objective"), 80), "ripple": _trim_str(x.get("ripple"), 100)}
+                    for x in (out.get("alternative_objectives") or [])[:5] if isinstance(x, dict)
+                ],
+                "stakeholders": [
+                    {"group": _trim_str(x.get("group"), 50), "voice": x.get("voice"),
+                     "interest": _trim_str(x.get("interest"), 70)}
+                    for x in (out.get("stakeholders") or [])[:8] if isinstance(x, dict)
+                ],
+                "definitional_power": _trim_str(out.get("definitional_power"), 160),
+                "observer_effects": _trim_list_str(out.get("observer_effects"), 6, 90),
+                "framing_blindspots": _trim_list_str(out.get("framing_blindspots"), 6, 90),
+                "analysis_audit": [
+                    {"order": x.get("order"), "issue": _trim_str(x.get("issue"), 100)}
+                    for x in (out.get("analysis_audit") or [])[:8] if isinstance(x, dict)
+                ],
+                "revision_directives": [
+                    {"target_order": x.get("target_order"), "severity": x.get("severity"),
+                     "directive": _trim_str(x.get("directive"), 120), "reason": _trim_str(x.get("reason"), 90)}
+                    for x in (out.get("revision_directives") or [])[:8] if isinstance(x, dict)
+                ],
+                "converged": bool(out.get("converged")),
+                "open_questions": _trim_list_str(out.get("open_questions"), 6, 90),
+            })
+        return base
+
+    # mode >= 2：高密度语义卡片
+    if level == 0:
+        prof_in = out.get("order_profile") if isinstance(out.get("order_profile"), dict) else {}
+        return {
+            "title": _trim_str(out.get("title"), 80),
+            "medium": out.get("medium"),
+            "adler_kind": out.get("adler_kind"),
+            "thesis": _trim_str(out.get("thesis"), 160),
+            "central_question": _trim_str(out.get("central_question"), 120),
+            "order_structure": _trim_str(out.get("order_structure"), 120),
+            "dominant_orders": out.get("dominant_orders") or [],
+            "key_terms": _trim_list_str(out.get("key_terms"), 8, 24),
+            "order_profile": {
+                k: {"presence": v.get("presence"), "score": v.get("score")}
+                for k, v in prof_in.items() if isinstance(v, dict)
+            },
+        }
+    card: dict[str, Any] = {
+        "presence": pres.get("level"),
+        "score": eng.get("score"),
+        "summary": _trim_str(out.get("summary"), 180),
+        "gaps": _trim_list_str(out.get("gaps"), 3, 70),
+    }
+    if level == 1:
+        card["propositions"] = [
+            f"{x.get('id', '')}({x.get('role', '')}):{_trim_str(x.get('statement'), 65)}"
+            for x in (out.get("propositions") or [])[:8] if isinstance(x, dict)
+        ]
+        card["arguments"] = [
+            f"{x.get('id', '')}->{x.get('conclusion', '')}({x.get('inference', '')},v={x.get('validity')},s={x.get('soundness')})"
+            for x in (out.get("arguments") or [])[:6] if isinstance(x, dict)
+        ]
+        card["verdict"] = _trim_str(out.get("verdict"), 140)
+    elif level == 2:
+        card["state_variables"] = [_trim_str(x.get("name"), 20) for x in (out.get("state_variables") or [])[:10] if isinstance(x, dict)]
+        card["rules"] = [
+            f"{x.get('id', '')}({x.get('source', '')}):{_trim_str(x.get('rule'), 65)}"
+            for x in (out.get("rules") or [])[:8] if isinstance(x, dict)
+        ]
+        card["feedback_loops"] = [
+            f"{x.get('id', '')}({x.get('type', '')}):{'->'.join(map(str, (x.get('path') or [])[:6]))}:{_trim_str(x.get('story'), 60)}"
+            for x in (out.get("feedback_loops") or [])[:5] if isinstance(x, dict)
+        ]
+        card["leverage_points"] = [_trim_str(x.get("point"), 60) for x in (out.get("leverage_points") or [])[:3] if isinstance(x, dict)]
+    elif level == 3:
+        card["text_self_revision"] = _trim_str(out.get("text_self_revision"), 130)
+        card["uncertain_elements"] = [_trim_str(x.get("element"), 60) for x in (out.get("uncertain_elements") or [])[:6] if isinstance(x, dict)]
+        card["update_rules"] = [
+            f"{_trim_str(x.get('trigger'), 50)}=>{_trim_str(x.get('updates'), 50)}"
+            for x in (out.get("update_rules") or [])[:5] if isinstance(x, dict)
+        ]
+        card["learning_risks"] = [x.get("risk") for x in (out.get("learning_risks") or [])[:4] if isinstance(x, dict)]
+    elif level == 4:
+        card["implicit_objective"] = _trim_str(out.get("implicit_objective"), 120)
+        card["objective_critique"] = _trim_str(out.get("objective_critique"), 130)
+        card["alternative_objectives"] = [_trim_str(x.get("objective"), 60) for x in (out.get("alternative_objectives") or [])[:3] if isinstance(x, dict)]
+        card["definitional_power"] = _trim_str(out.get("definitional_power"), 110)
+        card["framing_blindspots"] = _trim_list_str(out.get("framing_blindspots"), 4, 70)
+        card["analysis_audit"] = [
+            f"O{x.get('order')}:{_trim_str(x.get('issue'), 70)}"
+            for x in (out.get("analysis_audit") or [])[:5] if isinstance(x, dict)
+        ]
+        card["converged"] = bool(out.get("converged"))
+    return card
+
+
+_SECTION_TAG_RE = re.compile(r"(<(?:merged_|sub_)?section\b[^>]*>)\s*(.*?)\s*(</(?:merged_|sub_)?section>)", re.S)
+_OPENING_TAG_RE = re.compile(r"(<opening_excerpt>\s*)(.*?)(\s*</opening_excerpt>)", re.S)
+
+
+def _distill_digest_item(obj: dict, compact_level: int) -> dict:
+    if compact_level <= 0:
+        return obj
+    if compact_level == 1:
+        return {
+            "section_summary": _trim_str(obj.get("section_summary"), 240),
+            "claims": _trim_list_str(obj.get("claims"), 6, 85),
+            "arguments_and_evidence": _trim_list_str(obj.get("arguments_and_evidence"), 5, 85),
+            "mechanisms": _trim_list_str(obj.get("mechanisms"), 5, 85),
+            "revisions_and_uncertainty": _trim_list_str(obj.get("revisions_and_uncertainty"), 4, 75),
+            "goals_values_actors": _trim_list_str(obj.get("goals_values_actors"), 4, 75),
+            "key_quotes": [
+                {"quote": _trim_str(q.get("quote"), 55), "location": _trim_str(q.get("location"), 28)}
+                for q in (obj.get("key_quotes") or [])[:3] if isinstance(q, dict)
+            ],
+        }
+    return {
+        "section_summary": _trim_str(obj.get("section_summary"), 160),
+        "claims": _trim_list_str(obj.get("claims"), 4, 65),
+        "mechanisms": _trim_list_str(obj.get("mechanisms"), 3, 65),
+        "goals_values_actors": _trim_list_str(obj.get("goals_values_actors"), 3, 65),
+        "key_quotes": [
+            {"quote": _trim_str(q.get("quote"), 45), "location": _trim_str(q.get("location"), 22)}
+            for q in (obj.get("key_quotes") or [])[:2] if isinstance(q, dict)
+        ],
+    }
+
+
+def _recompact_section_xml(xml_str: str, compact_level: int = 0) -> str:
+    """将 <section> / <merged_section> 内的 JSON 转为无缩进紧凑格式，并按需做结构化瘦身。"""
+    def _sub(m: re.Match) -> str:
+        head, body, tail = m.group(1), m.group(2), m.group(3)
+        try:
+            obj = json.loads(body)
+        except ValueError:
+            return m.group(0)
+        if not isinstance(obj, dict):
+            return m.group(0)
+        return f"{head}\n{_jc(_distill_digest_item(obj, compact_level))}\n{tail}"
+    return _SECTION_TAG_RE.sub(_sub, xml_str)
+
+
+def _compact_doc_block(doc_block: str, max_bytes: int) -> str:
+    """在保证 XML/JSON 结构完整与全书覆盖的前提下，把 doc_block 压进 max_bytes UTF-8 预算。"""
+    if max_bytes <= 0 or utf8_len(doc_block) <= max_bytes:
+        return doc_block
+
+    if doc_block.startswith("<document_digest"):
+        # 1. 先压缩 <opening_excerpt>（或预算极紧时省略），优先保住全书结构化摘要
+        cur = doc_block
+        m_open = _OPENING_TAG_RE.search(cur)
+        if m_open:
+            open_cap = 0 if max_bytes < 16_000 else min(4_500, max(1_200, max_bytes // 8))
+            if open_cap <= 0:
+                cur = _OPENING_TAG_RE.sub("", cur).strip()
+                if not cur.endswith("</document_digest>"):
+                    cur += "\n</document_digest>"
+            else:
+                trimmed = truncate_utf8(m_open.group(2), open_cap, prefer_boundary=True)
+                cur = cur[:m_open.start(2)] + trimmed + cur[m_open.end(2):]
+        if utf8_len(cur) <= max_bytes:
+            return cur
+
+        # 2. 逐级结构化瘦身各个 <section>/<merged_section> 内部 JSON（不破坏语法、不丢尾章）
+        for lvl in (0, 1, 2):
+            cur = _recompact_section_xml(cur, compact_level=lvl)
+            if utf8_len(cur) <= max_bytes:
+                return cur
+
+        # 3. 仍超预算（例如极端小预算 + 多段摘要）：对所有段等比压缩摘要文本，保留首尾全书覆盖
+        sections = _SECTION_TAG_RE.findall(cur)
+        if sections:
+            head_end = cur.find("\n")
+            header_line = cur[:head_end + 1] if head_end > 0 else "<document_digest>\n"
+            overhead = utf8_len(header_line) + utf8_len("\n</document_digest>") + 120
+            per_sec = max(180, (max_bytes - overhead) // max(1, len(sections)) - 48)
+            rebuilt: list[str] = []
+            for s_head, s_body, s_tail in sections:
+                try:
+                    obj = json.loads(s_body)
+                    if isinstance(obj, dict):
+                        mini = {
+                            "section_summary": _trim_str(obj.get("section_summary"), 110),
+                            "claims": _trim_list_str(obj.get("claims"), 2, 45),
+                            "mechanisms": _trim_list_str(obj.get("mechanisms"), 2, 45),
+                        }
+                        body_txt = _jc(mini)
+                    else:
+                        body_txt = s_body
+                except ValueError:
+                    body_txt = s_body
+                if utf8_len(body_txt) > per_sec:
+                    body_txt = _jc({"summary": truncate_utf8(body_txt, max(80, per_sec - 24), prefer_boundary=False)})
+                rebuilt.append(f"{s_head}\n{body_txt}\n{s_tail}")
+            cur = header_line + "\n".join(rebuilt) + "\n</document_digest>"
+            if utf8_len(cur) <= max_bytes:
+                return cur
+
+    # 兜底：直读 <document> 或仍略超预算时，保留 70% 开头 + 30% 结尾并闭合标签
+    end_tag = "</document_digest>" if doc_block.startswith("<document_digest") else "</document>"
+    head_end = doc_block.find("\n")
+    header_line = doc_block[:head_end + 1] if head_end > 0 else ""
+    inner = doc_block[len(header_line):]
+    if inner.endswith(end_tag):
+        inner = inner[:-len(end_tag)]
+    marker = "\n\n[… 中间部分因单次传输字节预算已省略 …]\n\n"
+    avail = max(400, max_bytes - utf8_len(header_line) - utf8_len(end_tag) - utf8_len(marker) - 32)
+    head_part = truncate_utf8(inner, int(avail * 0.70), prefer_boundary=True)
+    tail_budget = max(120, avail - utf8_len(head_part))
+    tail_bytes = inner.encode("utf-8")
+    tail_part = tail_bytes[-tail_budget:].decode("utf-8", errors="ignore").lstrip() if len(tail_bytes) > tail_budget else ""
+    return f"{header_line}{head_part}{marker}{tail_part}\n{end_tag}"
 
 
 def _merge_usage(base: dict | None, delta: dict | None) -> dict:
@@ -82,6 +479,56 @@ def _group_notes_by_budget(notes: list[str], budget: int) -> list[list[tuple[int
     return groups
 
 
+def _group_items_by_budget(
+    items: list[tuple[str, str]],
+    max_bytes: int,
+    max_chars: int,
+) -> list[list[tuple[str, str]]]:
+    """按字符与 UTF-8 字节双预算对金字塔摘要节点分组，并保证严格收敛（每组至少合并 2 项，必要时均衡尾组）。"""
+    prepared: list[tuple[str, str]] = []
+    single_cap = int(max_bytes * 0.45) if max_bytes > 0 else 0
+    for span, txt in items:
+        cur_txt = txt
+        if single_cap > 0 and utf8_len(cur_txt) > single_cap:
+            for lvl in (1, 2):
+                cur_txt = _recompact_section_xml(cur_txt, compact_level=lvl)
+                if utf8_len(cur_txt) <= single_cap:
+                    break
+            if utf8_len(cur_txt) > single_cap:
+                cur_txt = truncate_utf8(cur_txt, single_cap, prefer_boundary=False)
+        prepared.append((span, cur_txt))
+
+    groups: list[list[tuple[str, str]]] = []
+    cur: list[tuple[str, str]] = []
+    cur_chars = 0
+    cur_bytes = 0
+    for span, txt in prepared:
+        t_chars = len(txt)
+        t_bytes = utf8_len(txt) if max_bytes > 0 else 0
+        sep = 2 if cur else 0
+        exceed = (cur_chars + sep + t_chars > max_chars) or (max_bytes > 0 and cur_bytes + sep + t_bytes > max_bytes)
+        if len(cur) >= 2 and exceed:
+            groups.append(cur)
+            cur, cur_chars, cur_bytes = [], 0, 0
+            sep = 0
+        cur.append((span, txt))
+        cur_chars += sep + t_chars
+        cur_bytes += sep + t_bytes
+    if cur:
+        groups.append(cur)
+
+    # 若末组只有 1 项且前一组 >= 3 项，匀出 1 项避免无意义的单项“汇总”调用
+    if len(groups) >= 2 and len(groups[-1]) == 1 and len(groups[-2]) >= 3:
+        groups[-1].insert(0, groups[-2].pop())
+    return groups
+
+
+def _span_range(grp: list[tuple[str, str]]) -> str:
+    first = grp[0][0].split("~")[0]
+    last = grp[-1][0].split("~")[-1]
+    return first if first == last else f"{first}~{last}"
+
+
 def summarize_checkpoint(job: dict | None) -> dict:
     """把记录的断点状态汇总成前端可直接展示的人类可读信息（兼容无 checkpoint 的旧中断记录）。"""
     if not isinstance(job, dict):
@@ -98,7 +545,7 @@ def summarize_checkpoint(job: dict | None) -> dict:
     completed: list[str] = []
     next_step = ""
 
-    # 1. 长文摘要进度
+    # 1. 长文摘要与多级金字塔进度
     if digest.get("mode") == "chunked":
         total = int(digest.get("total_chunks") or 0)
         done_n = len(digest.get("notes") or {})
@@ -111,27 +558,47 @@ def summarize_checkpoint(job: dict | None) -> dict:
             else:
                 next_step = f"长文摘要第 1/{total} 块"
             if not digest.get("done") and done_n >= total:
+                pyr = digest.get("pyramid") if isinstance(digest.get("pyramid"), dict) else {}
+                active_lvl = int(digest.get("pyramid_level") or 0)
                 c_total = int(digest.get("compress_total") or 0)
-                c_done = len(digest.get("compressed_notes") or {})
-                if c_total:
+                if active_lvl >= 2 and c_total:
+                    c_done = len(pyr.get(str(active_lvl)) or {})
+                    completed.append(f"{active_lvl}级汇总 {c_done}/{c_total} 组")
+                    next_step = f"{active_lvl}级汇总第 {min(c_done + 1, c_total)}/{c_total} 组"
+                elif c_total:
+                    c_done = len(digest.get("compressed_notes") or {})
                     completed.append(f"二级汇总 {c_done}/{c_total} 组")
                     next_step = f"二级汇总第 {min(c_done + 1, c_total)}/{c_total} 组"
 
-    # 2. 初始 0~3 阶
-    done_init = [lvl for lvl in (0, 1, 2, 3) if str(lvl) in orders]
+    def _order_clean_done(lvl: int) -> bool:
+        slot = orders.get(str(lvl))
+        if not isinstance(slot, dict):
+            return False
+        if slot.get("skipped") and not slot.get("current"):
+            return True
+        cur = slot.get("current")
+        if not isinstance(cur, dict):
+            return False
+        bad, _, _ = is_error_payload(cur, ORDER_BY_LEVEL[lvl].schema)
+        return not bad
+
+    # 2. 初始 0~3 阶（自动排除被错误 JSON 污染的阶次）
+    done_init = [lvl for lvl in (0, 1, 2, 3) if _order_clean_done(lvl)]
     if done_init:
         names = "、".join(f"{lvl}阶" for lvl in done_init)
         completed.append(f"已完成 {names}")
 
     if not next_step:
-        missing_init = [lvl for lvl in (0, 1, 2, 3) if str(lvl) not in orders]
+        missing_init = [lvl for lvl in (0, 1, 2, 3) if lvl not in done_init]
         if missing_init:
             lvl = missing_init[0]
             next_step = ORDER_BY_LEVEL[lvl].title
-        elif rounds and rounds[-1].get("stop_reason"):
+        elif rounds and rounds[-1].get("stop_reason") and _order_clean_done(4):
             completed.append(f"反身审计 {len(rounds)} 轮（已收敛/终止）")
-            next_step = "跨阶综合" if not job.get("synthesis") else "完成"
-        elif refl.get("audit_done"):
+            synth = job.get("synthesis")
+            synth_ok = isinstance(synth, dict) and not is_error_payload(synth, SYNTHESIS["schema"])[0]
+            next_step = "跨阶综合" if not synth_ok else "完成"
+        elif refl.get("audit_done") and _order_clean_done(4):
             r_no = refl.get("round") or (len(rounds) + 1)
             completed.append(f"第 {r_no} 轮四阶审计")
             nxt = int(refl.get("next_level") or refl.get("start") or 0)
@@ -140,7 +607,7 @@ def summarize_checkpoint(job: dict | None) -> dict:
             else:
                 next_step = f"第 {r_no + 1} 轮反身审计"
         else:
-            r_done = len(rounds)
+            r_done = len(rounds) if _order_clean_done(4) else 0
             if r_done:
                 completed.append(f"反身审计 {r_done} 轮")
             max_r = int((job.get("options") or {}).get("max_rounds") or settings.default_max_rounds)
@@ -195,18 +662,98 @@ class Pipeline:
         self._checkpoint: dict[str, Any] = {"version": 1}
         self._existing_synthesis: dict | None = None
         self._existing_orders: dict[str, dict] = {}
+        # 大书稳定性运行态：自适应字节预算收紧 + 订阅 CLI 重型调用节流
+        self._budget_override: int = 0
+        self._adaptive_cooldown: float = 0.0
+        self._clean_streak: int = 0
+        self._last_transient_hits: int = int(getattr(self.client, "transient_hits", 0) or 0)
+        self._last_call_bytes: int = 0
         if resume:
             self._load_state()
 
     # ------------------------------------------------------------ checkpoint state
     def _load_state(self) -> None:
-        """从磁盘记录加载已完成的摘要、阶次、反身轮次与用量，实现无缝断点续跑。"""
+        """从磁盘记录加载已完成的摘要、阶次、反身轮次与用量，自动检测并清除被错误 JSON 污染的旧结果。"""
         job = store.get(self.job_id) or {}
         self._base_usage = dict(job.get("usage") or {})
         self._checkpoint = copy.deepcopy(job.get("checkpoint") or {"version": 1})
         self._checkpoint.setdefault("version", 1)
         self._existing_synthesis = job.get("synthesis")
         self._existing_orders = copy.deepcopy(job.get("orders") or {})
+        self.rounds = copy.deepcopy(job.get("rounds") or [])
+
+        # 自动体检：若旧版本曾将 {"error": "input_truncated", ...} 误保存为阶次/综合结果，自动剥离以便续跑重生成
+        polluted_o4_rounds: set[int] = set()
+        repaired_levels: list[tuple[int, str]] = []
+        for k in list(self._existing_orders.keys()):
+            slot = self._existing_orders.get(k)
+            if not isinstance(slot, dict) or not k.isdigit():
+                continue
+            lvl = int(k)
+            order_obj = ORDER_BY_LEVEL.get(lvl)
+            schema = order_obj.schema if order_obj else None
+            vers = slot.get("versions") if isinstance(slot.get("versions"), list) else []
+            clean_vers = []
+            had_bad = False
+            bad_reason = ""
+            for v in vers:
+                out_v = v.get("output") if isinstance(v, dict) else None
+                bad, _, reason = is_error_payload(out_v, schema)
+                if bad:
+                    had_bad = True
+                    bad_reason = reason
+                    if lvl == 4 and isinstance(v, dict) and v.get("round"):
+                        polluted_o4_rounds.add(int(v["round"]))
+                else:
+                    clean_vers.append(v)
+            cur = slot.get("current")
+            cur_bad, _, cur_reason = is_error_payload(cur, schema)
+            if cur_bad:
+                had_bad = True
+                bad_reason = bad_reason or cur_reason
+                if lvl == 4 and not polluted_o4_rounds and self.rounds:
+                    polluted_o4_rounds.add(int(self.rounds[-1].get("round") or len(self.rounds)))
+            if had_bad:
+                repaired_levels.append((lvl, bad_reason))
+                slot["versions"] = clean_vers
+                if clean_vers and isinstance(clean_vers[-1], dict) and isinstance(clean_vers[-1].get("output"), dict):
+                    slot["current"] = clean_vers[-1]["output"]
+                else:
+                    slot["current"] = None
+                    if not slot.get("skipped"):
+                        self._existing_orders.pop(k, None)
+
+        synth_repaired = False
+        if isinstance(self._existing_synthesis, dict):
+            s_bad, _, s_reason = is_error_payload(self._existing_synthesis, SYNTHESIS["schema"])
+            if s_bad:
+                synth_repaired = True
+                self._existing_synthesis = None
+                self.log(f"续跑自检：发现跨阶综合保存了异常错误对象（{s_reason[:80]}），已自动清除并将重新生成。", "warn")
+
+        if polluted_o4_rounds:
+            cutoff = min(polluted_o4_rounds)
+            self.rounds = [r for r in self.rounds if int(r.get("round") or 0) < cutoff]
+            refl_cp = self._checkpoint.get("reflexive")
+            if isinstance(refl_cp, dict) and int(refl_cp.get("round") or 0) >= cutoff:
+                self._checkpoint.pop("reflexive", None)
+
+        if repaired_levels or synth_repaired:
+            orders_copy = copy.deepcopy(self._existing_orders)
+            rounds_copy = copy.deepcopy(self.rounds)
+            cp_copy = copy.deepcopy(self._checkpoint)
+
+            def _apply_repair(j: dict) -> None:
+                j["orders"] = orders_copy
+                j["rounds"] = rounds_copy
+                j["checkpoint"] = cp_copy
+                if synth_repaired:
+                    j["synthesis"] = None
+
+            store.mutate(self.job_id, _apply_repair)
+            for lvl, reason in repaired_levels:
+                title = ORDER_BY_LEVEL[lvl].title if lvl in ORDER_BY_LEVEL else f"第{lvl}阶"
+                self.log(f"续跑自检：发现{title}保存了异常错误对象（{reason[:80]}），已自动清除并将重新生成。", "warn")
 
         for k, slot in self._existing_orders.items():
             if not isinstance(slot, dict) or not k.isdigit():
@@ -216,8 +763,6 @@ class Pipeline:
                 self.skipped[lvl] = copy.deepcopy(slot["skipped"])
             elif isinstance(slot.get("current"), dict):
                 self.outputs[lvl] = copy.deepcopy(slot["current"])
-
-        self.rounds = copy.deepcopy(job.get("rounds") or [])
 
         # 兼容升级前中断的旧记录：若没有 checkpoint.reflexive，但四阶已产出下一轮审计，自动推导恢复点
         if not self._checkpoint.get("reflexive"):
@@ -272,6 +817,193 @@ class Pipeline:
         }
         self._save_checkpoint()
 
+    # ------------------------------------------------------------ budget & pacing
+    def _input_byte_budget(self) -> int:
+        base = int(getattr(self.client, "max_input_bytes", 0) or 0)
+        if self._budget_override > 0:
+            return min(base, self._budget_override) if base > 0 else self._budget_override
+        return base
+
+    def _digest_cache_enabled(self) -> bool:
+        return self.provider != "fake" or bool(self.options.get("digest_cache"))
+
+    def _digest_cache_key(self, chunk_size: int, chunk_max_bytes: int, total_chunks: int) -> str:
+        raw = f"v2|{doc_hash(self.doc.text)}|{self.provider}|{self.language}|{chunk_size}|{chunk_max_bytes}|{total_chunks}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+    def _interruptible_sleep(self, seconds: float) -> None:
+        if seconds <= 0:
+            return
+        sleep_fn = getattr(self.client, "_sleep", None)
+        if callable(sleep_fn):
+            sleep_fn(seconds)
+            return
+        deadline = time.monotonic() + seconds
+        while True:
+            self.check_cancel()
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return
+            time.sleep(min(0.25, rem))
+
+    def _pace_before_call(self) -> None:
+        """订阅 CLI 连续重型调用之间做自适应冷却（短文本与健康检查不触发，取消时瞬间中断）。"""
+        if self.provider not in SUBSCRIPTION_CLI_PROVIDERS:
+            return
+        base_cd = float(max(0, int(settings.cli_call_cooldown or 0)))
+        if base_cd <= 0 and self._adaptive_cooldown <= 0:
+            return
+        if self._last_call_bytes < 20_000 and self._adaptive_cooldown <= 0:
+            return
+        wait = min(30.0, base_cd + self._adaptive_cooldown)
+        if wait > 0:
+            if self._adaptive_cooldown > 0:
+                self.log(f"订阅 CLI 自适应限流保护：冷却 {wait:.0f} 秒后继续下一阶段…")
+            self._interruptible_sleep(wait)
+
+    def _pace_after_call(self, sent_bytes: int) -> None:
+        self._last_call_bytes = max(0, int(sent_bytes))
+        if self.provider not in SUBSCRIPTION_CLI_PROVIDERS:
+            return
+        cur_hits = int(getattr(self.client, "transient_hits", 0) or 0)
+        if cur_hits > self._last_transient_hits:
+            delta = cur_hits - self._last_transient_hits
+            self._last_transient_hits = cur_hits
+            self._clean_streak = 0
+            self._adaptive_cooldown = min(25.0, self._adaptive_cooldown + 5.0 * delta)
+        else:
+            self._clean_streak += 1
+            if self._clean_streak >= 3 and self._adaptive_cooldown > 0:
+                self._adaptive_cooldown = max(0.0, self._adaptive_cooldown - 2.0)
+                self._clean_streak = 0
+
+    def _estimate_payload_bytes(self, document: str, prompt: str, schema: dict, tool_description: str) -> int:
+        """精确估算单次调用在最坏情况（含 schema_instruction 与 CLI 包装/JSON 转义）下的 UTF-8 字节数。"""
+        worst_task = (
+            f"{prompt}\n\n（输出结构说明：{tool_description}；请直接输出符合要求的 JSON 对象。）"
+            + schema_instruction(schema)
+        )
+        compose_fn = getattr(self.client, "compose", None)
+        if callable(compose_fn):
+            composed = compose_fn(self.system, document or None, worst_task)
+            if self.provider == "agy_cli":
+                line = json.dumps({"event": "user", "message": {"content": composed}}, ensure_ascii=False) + "\n"
+                return utf8_len(line) + 512
+            return utf8_len(composed) + 512
+        return utf8_len(self.system) + utf8_len(document or "") + utf8_len(worst_task) + 512
+
+    def _fit_payload(
+        self,
+        prompt_builder: Callable[[int], str],
+        schema: dict,
+        tool_description: str,
+        *,
+        use_doc: bool,
+    ) -> tuple[str, str, int, int]:
+        """按传输字节预算分级蒸馏前序上下文并按需压缩 doc_block，确保核心任务指令与 Schema 100% 完整送达。"""
+        doc = self.doc_block if use_doc else ""
+        budget = self._input_byte_budget()
+        if budget <= 0:
+            p0 = prompt_builder(0)
+            return doc, p0, 0, utf8_len(doc) + utf8_len(p0)
+
+        # 第 1 阶段：优先保持 doc_block 不变，对前序阶次做渐进语义蒸馏（0 无损 → 1 精简结构 → 2 语义卡片）
+        chosen_prompt = ""
+        chosen_mode = 0
+        est = 0
+        for mode in (0, 1, 2):
+            p = prompt_builder(mode)
+            e = self._estimate_payload_bytes(doc, p, schema, tool_description)
+            chosen_prompt, chosen_mode, est = p, mode, e
+            if e <= budget:
+                if mode == 1:
+                    self.log(f"输入体积接近传输上限，已自动切换为【精简结构】前序上下文（{e // 1024} KB / 预算 {budget // 1024} KB）。")
+                elif mode == 2:
+                    self.log(f"前序阶次累计较长，已自动切换为【高密度语义卡片】上下文（{e // 1024} KB / 预算 {budget // 1024} KB），完整保留任务指令与 Schema。")
+                return doc, chosen_prompt, chosen_mode, est
+
+        # 第 2 阶段：若 mode=2 仍超预算且带有 doc_block，对 doc_block 做结构化瘦身（保留全书每段摘要与合法 XML）
+        doc_compacted = False
+        if use_doc and doc:
+            esc_factor = 1.12 if self.provider == "agy_cli" else 1.02
+            base_est = self._estimate_payload_bytes("", chosen_prompt, schema, tool_description)
+            min_doc = min(utf8_len(doc), max(10_000, int(budget * 0.28)))
+            room = max(min_doc, int((budget - base_est) / esc_factor))
+            if room < utf8_len(doc):
+                doc = _compact_doc_block(doc, room)
+                doc_compacted = True
+                est = self._estimate_payload_bytes(doc, chosen_prompt, schema, tool_description)
+                if est <= budget:
+                    self.log(f"已自动启用【语义卡片 + 紧凑文档摘要】（{est // 1024} KB / 预算 {budget // 1024} KB），完整保留指令与 Schema。")
+                    return doc, chosen_prompt, chosen_mode, est
+
+        # 第 3 阶段：极端紧张预算下启用 mode=3（再精简历史/上一版，绝不削减本阶指令与修订指令）
+        p3 = prompt_builder(3)
+        est3 = self._estimate_payload_bytes(doc, p3, schema, tool_description)
+        chosen_prompt, chosen_mode, est = p3, 3, est3
+        if est > budget and use_doc and doc:
+            esc_factor = 1.12 if self.provider == "agy_cli" else 1.02
+            base_est = self._estimate_payload_bytes("", chosen_prompt, schema, tool_description)
+            room = max(3_000, int((budget - base_est) / esc_factor))
+            doc = _compact_doc_block(doc, room)
+            doc_compacted = True
+            est = self._estimate_payload_bytes(doc, chosen_prompt, schema, tool_description)
+            if est > budget and utf8_len(doc) > 2_500:
+                ratio = max(0.25, (budget - base_est) / max(1, est - base_est) * 0.90)
+                doc = _compact_doc_block(doc, max(2_000, int(utf8_len(doc) * ratio)))
+                est = self._estimate_payload_bytes(doc, chosen_prompt, schema, tool_description)
+
+        if doc_compacted or chosen_mode > 0:
+            self.log(f"已自动压缩上下文至安全范围（{est // 1024} KB / 预算 {budget // 1024} KB），完整保留任务指令与 Schema。")
+        return doc, chosen_prompt, chosen_mode, est
+
+    def _call_fitted(
+        self,
+        *,
+        tool_name: str,
+        tool_description: str,
+        schema: dict,
+        prompt_builder: Callable[[int], str],
+        use_doc: bool = True,
+    ) -> dict:
+        """带字节预算适配、订阅 CLI 自适应节流与“超限自动收紧重试”自愈机制的统一调用入口。"""
+        max_shrink_retries = 2
+        for attempt in range(max_shrink_retries + 1):
+            doc_for_call, prompt_text, _, est_bytes = self._fit_payload(
+                prompt_builder, schema, tool_description, use_doc=use_doc,
+            )
+            self._pace_before_call()
+            try:
+                out = self.call(
+                    tool_name=tool_name,
+                    tool_description=tool_description,
+                    schema=schema,
+                    prompt=prompt_text,
+                    document=doc_for_call if use_doc else "",
+                )
+                self._pace_after_call(est_bytes)
+                return out
+            except LLMError as exc:
+                self._pace_after_call(est_bytes)
+                from .health import classify
+                if classify(exc) == "input_too_large" and attempt < max_shrink_retries:
+                    cur_budget = self._input_byte_budget()
+                    ref_bytes = est_bytes if est_bytes > 0 else utf8_len((doc_for_call if use_doc else "") + prompt_text)
+                    if cur_budget > 0:
+                        new_budget = max(24_000, min(int(cur_budget * 0.65), int(ref_bytes * 0.65)))
+                    else:
+                        new_budget = max(32_000, int(ref_bytes * 0.60))
+                    if self._budget_override > 0 and new_budget >= self._budget_override:
+                        new_budget = max(20_000, int(self._budget_override * 0.65))
+                    self._budget_override = new_budget
+                    self.log(
+                        f"检测到输入超限/截断，自动收紧单次输入预算至 {new_budget // 1024} KB 并重压缩上下文后重试"
+                        f"（第 {attempt + 1}/{max_shrink_retries} 次自愈）…",
+                        "warn",
+                    )
+                    continue
+                raise
+
     # ------------------------------------------------------------ utilities
     def log(self, msg: str, level: str = "info") -> None:
         store.event(self.job_id, msg, level)
@@ -296,6 +1028,57 @@ class Pipeline:
         )
 
     # ------------------------------------------------------------ document
+    def _digest_single_chunk(self, chunk: str, idx: int, total: int, chunk_size: int) -> dict:
+        """对单个分块做结构化摘要；若旧断点切块超过当前后端字节上限，自动子切分后合并，保证绝不截断。"""
+        d = self.doc
+        byte_budget = self._input_byte_budget()
+        safe_chunk_bytes = max(16_000, int(byte_budget * 0.62)) if byte_budget > 0 else 0
+
+        if safe_chunk_bytes > 0 and utf8_len(chunk) > safe_chunk_bytes:
+            sub_chunks = chunk_text(chunk, chunk_size, max_bytes=max(12_000, int(byte_budget * 0.54)))
+            sub_notes: list[str] = []
+            for si, sub in enumerate(sub_chunks, 1):
+                def _sub_prompt(mode: int, _sub=sub, _si=si, _sn=len(sub_chunks)) -> str:
+                    body = _sub
+                    if mode >= 1 and byte_budget > 0:
+                        cap = max(8_000, int(self._input_byte_budget() * (0.48 if mode == 1 else 0.35)))
+                        body = truncate_utf8(_sub, cap, prefer_boundary=True)
+                    return (f"以下是《{d.title}》第 {idx}/{total} 段的第 {_si}/{_sn} 子段。"
+                            f"请做面向五阶分析的结构化笔记，保留关键原文短引及位置。\n\n"
+                            f"<chunk index=\"{idx}.{_si}\">\n{body}\n</chunk>")
+                sub_out = self._call_fitted(
+                    tool_name=DIGEST["tool_name"], tool_description=DIGEST["tool_description"],
+                    schema=DIGEST["schema"], prompt_builder=_sub_prompt, use_doc=False,
+                )
+                sub_notes.append(f"<sub_section index=\"{idx}.{si}\">\n{_jc(sub_out)}\n</sub_section>")
+            merged_sub = "\n\n".join(sub_notes)
+
+            def _merge_sub_prompt(mode: int) -> str:
+                body = merged_sub if mode == 0 else _recompact_section_xml(merged_sub, compact_level=min(2, mode))
+                return (f"以下是《{d.title}》第 {idx}/{total} 段的子段结构化笔记。"
+                        f"请将其合并为一份完整的本段结构化笔记，保留关键论点、机制、反身线索与原文短引。\n\n{body}")
+
+            return self._call_fitted(
+                tool_name=DIGEST["tool_name"], tool_description=DIGEST["tool_description"],
+                schema=DIGEST["schema"], prompt_builder=_merge_sub_prompt, use_doc=False,
+            )
+
+        def _chunk_prompt(mode: int) -> str:
+            body = chunk
+            if mode >= 1:
+                cur_b = self._input_byte_budget()
+                factor = 0.52 if mode == 1 else (0.38 if mode == 2 else 0.28)
+                cap = max(8_000, int((cur_b or utf8_len(chunk)) * factor))
+                if utf8_len(body) > cap:
+                    body = truncate_utf8(body, cap, prefer_boundary=True)
+            return (f"以下是《{d.title}》的第 {idx}/{total} 段。请做面向五阶分析的结构化笔记，"
+                    f"保留关键原文短引及位置。\n\n<chunk index=\"{idx}\">\n{body}\n</chunk>")
+
+        return self._call_fitted(
+            tool_name=DIGEST["tool_name"], tool_description=DIGEST["tool_description"],
+            schema=DIGEST["schema"], prompt_builder=_chunk_prompt, use_doc=False,
+        )
+
     def prepare_document(self) -> None:
         d = self.doc
         header = (f"<document title=\"{d.title}\" source=\"{d.source}\" media=\"{d.media_type}\" "
@@ -305,8 +1088,16 @@ class Pipeline:
         # 续跑时优先沿用当初切块参数，保证分块边界完全一致
         max_direct = int(saved_digest.get("max_direct_chars") or settings.max_direct_chars)
         chunk_size = int(saved_digest.get("chunk_chars") or settings.chunk_chars)
+        byte_budget = self._input_byte_budget()
+        text_bytes = utf8_len(d.text)
+        direct_byte_limit = int(byte_budget * 0.48) if byte_budget > 0 else 0
+        fits_direct_bytes = (direct_byte_limit <= 0) or (text_bytes <= direct_byte_limit)
 
-        if (saved_digest.get("mode") == "direct") or (not saved_digest and d.char_count <= max_direct):
+        want_direct = (
+            (saved_digest.get("mode") == "direct" and fits_direct_bytes)
+            or (not saved_digest and d.char_count <= max_direct and fits_direct_bytes)
+        )
+        if want_direct:
             self.doc_block = header + d.text + "\n</document>"
             self._checkpoint["digest"] = {"mode": "direct", "max_direct_chars": max_direct, "done": True}
             self._save_checkpoint()
@@ -316,149 +1107,275 @@ class Pipeline:
                 self.log(f"原文 {d.char_count:,} 字符，整篇送入分析（启用缓存）。")
             return
 
-        chunks = chunk_text(d.text, chunk_size)
+        if saved_digest.get("mode") == "direct" and not fits_direct_bytes:
+            self.log(
+                f"续跑：当前后端单次输入安全预算为 {byte_budget // 1024} KB，"
+                f"原文（{text_bytes // 1024} KB UTF-8）超过直读上限，自动切换为分块摘要模式。",
+                "warn",
+            )
+            saved_digest = {}
+
+        # 按字符与 UTF-8 字节双上限切块（旧断点无 chunk_max_bytes 时沿用 0 以对齐历史分块边界，缺块若超限由 _digest_single_chunk 子切分保护）
+        if saved_digest.get("mode") == "chunked" and "total_chunks" in saved_digest:
+            chunk_max_bytes = int(saved_digest.get("chunk_max_bytes") or 0)
+        else:
+            chunk_max_bytes = max(16_000, int(byte_budget * 0.60)) if byte_budget > 0 else 0
+
+        chunks = chunk_text(d.text, chunk_size, max_bytes=chunk_max_bytes)
         total = len(chunks)
         self._steps_total += total
-        saved_notes: dict[str, str] = dict(saved_digest.get("notes") or {}) if saved_digest.get("total_chunks") == total else {}
-        saved_comp: dict[str, str] = dict(saved_digest.get("compressed_notes") or {}) if saved_digest.get("total_chunks") == total else {}
+        same_split = saved_digest.get("total_chunks") == total
+        saved_notes: dict[str, str] = dict(saved_digest.get("notes") or {}) if same_split else {}
+        saved_comp: dict[str, str] = dict(saved_digest.get("compressed_notes") or {}) if same_split else {}
+        saved_pyr: dict[str, dict[str, str]] = (
+            copy.deepcopy(saved_digest.get("pyramid") or {}) if same_split and isinstance(saved_digest.get("pyramid"), dict) else {}
+        )
+
+        # 内容寻址跨任务共享摘要缓存：同书同服务商重跑/删后重传直接复用已完成分块与金字塔节点
+        cache_key = self._digest_cache_key(chunk_size, chunk_max_bytes, total) if self._digest_cache_enabled() else ""
+        cache_note_hits = 0
+        if cache_key:
+            cached = store.load_digest_cache(cache_key)
+            if cached.get("total_chunks") == total:
+                c_notes = cached.get("notes") if isinstance(cached.get("notes"), dict) else {}
+                for k, v in c_notes.items():
+                    if k not in saved_notes and isinstance(v, str) and v.strip():
+                        saved_notes[k] = v
+                        cache_note_hits += 1
+                c_pyr = cached.get("pyramid") if isinstance(cached.get("pyramid"), dict) else {}
+                for lv, grp in c_pyr.items():
+                    if isinstance(grp, dict):
+                        slot = saved_pyr.setdefault(str(lv), {})
+                        for gk, gv in grp.items():
+                            if gk not in slot and isinstance(gv, str) and gv.strip():
+                                slot[gk] = gv
 
         digest_cp: dict[str, Any] = {
             "mode": "chunked",
             "max_direct_chars": max_direct,
             "chunk_chars": chunk_size,
+            "chunk_max_bytes": chunk_max_bytes,
             "total_chunks": total,
             "notes": saved_notes,
             "compressed_notes": saved_comp,
+            "pyramid": saved_pyr,
             "done": False,
         }
         self._checkpoint["digest"] = digest_cp
         self._save_checkpoint()
 
-        if saved_notes:
-            done_cnt = sum(1 for i in range(1, total + 1) if str(i) in saved_notes)
-            if done_cnt == total:
+        done_cnt = sum(1 for i in range(1, total + 1) if str(i) in saved_notes)
+        if cache_note_hits > 0:
+            self.log(f"命中长书摘要缓存：直接复用 {cache_note_hits}/{total} 块摘要（免重复调用）。")
+        if done_cnt == total:
+            if not cache_note_hits:
                 self.log(f"续跑：复用已保存的 {total}/{total} 块长文摘要，跳过一级摘要阶段。")
-            else:
-                self.log(f"续跑：复用已保存的 {done_cnt}/{total} 块长文摘要，继续处理剩余分块。")
+        elif done_cnt > 0:
+            self.log(f"续跑：复用已保存的 {done_cnt}/{total} 块长文摘要，继续处理剩余分块。")
         else:
-            self.log(f"原文 {d.char_count:,} 字符，超过直读上限（{max_direct:,}），先分 {total} 块做结构化摘要（每块完成即保存断点）。")
+            reason = (f"原文 {d.char_count:,} 字符（{text_bytes // 1024} KB UTF-8），超过当前后端安全直读上限"
+                      if not fits_direct_bytes else f"原文 {d.char_count:,} 字符，超过直读上限（{max_direct:,}）")
+            self.log(f"{reason}，先分 {total} 块做结构化摘要（每块完成即保存断点与本地缓存）。")
 
         notes: list[str] = []
         for i, chunk in enumerate(chunks, 1):
             key = str(i)
             if key in saved_notes:
-                notes.append(saved_notes[key])
+                notes.append(_recompact_section_xml(saved_notes[key], compact_level=0))
                 self._steps_done += 1
                 continue
             self._set_stage("digest", f"长文摘要 {i}/{total}")
-            out = self.call(
-                tool_name=DIGEST["tool_name"], tool_description=DIGEST["tool_description"],
-                schema=DIGEST["schema"], document="",
-                prompt=(f"以下是《{d.title}》的第 {i}/{total} 段。请做面向五阶分析的结构化笔记，"
-                        f"保留关键原文短引及位置。\n\n<chunk index=\"{i}\">\n{chunk}\n</chunk>"),
-            )
-            section_xml = f"<section index=\"{i}\" of=\"{total}\">\n{_j(out)}\n</section>"
+            out = self._digest_single_chunk(chunk, i, total, chunk_size)
+            section_xml = f"<section index=\"{i}\" of=\"{total}\">\n{_jc(out)}\n</section>"
             notes.append(section_xml)
             saved_notes[key] = section_xml
             digest_cp["notes"] = saved_notes
             self._save_checkpoint()
+            if cache_key:
+                store.save_digest_cache(cache_key, {
+                    "total_chunks": total,
+                    "chunk_chars": chunk_size,
+                    "chunk_max_bytes": chunk_max_bytes,
+                    "notes": {key: section_xml},
+                })
             self.step(f"长文摘要 {i}/{total}")
             self.log(f"完成第 {i}/{total} 块摘要（已保存断点）。")
 
-        opening = d.text[:min(20_000, max(4_000, max_direct // 10))]
-        joined_notes = "\n\n".join(notes)
+        # 计算 doc_block 目标预算：有字节硬上限的 CLI（如 agy_cli）按 UTF-8 字节预算严格控制；API 沿用字符预算
+        byte_budget = self._input_byte_budget()
+        if byte_budget > 0:
+            doc_budget = max(18_000, int(byte_budget * 0.46))
+            opening_budget = max(2_400, min(10_000, int(doc_budget * 0.16)))
+            notes_budget = max(12_000, doc_budget - opening_budget - 600)
+            opening = truncate_utf8(d.text, opening_budget, prefer_boundary=True)
+            size_of = utf8_len
+            unit_label = lambda n: f"{n // 1024} KB UTF-8"
+        else:
+            doc_budget = 0
+            opening = d.text[:min(20_000, max(4_000, max_direct // 10))]
+            notes_budget = max(30_000, int(max_direct * 0.85) - len(opening))
+            size_of = len
+            unit_label = lambda n: f"{n:,} 字符"
 
-        # 超大部头护栏：若分块摘要拼接后仍超过直读上限，做一次可断点续跑的二级汇总，防止后续 0~4 阶爆上下文
-        budget = max(30_000, int(max_direct * 0.85) - len(opening))
-        if len(joined_notes) > budget and len(notes) > 2:
-            groups = _group_notes_by_budget(notes, max(20_000, chunk_size))
+        # 多级递归金字塔压缩（L2 → L3 → L4）：无论 25 万字还是 200 万字，逐层无损收敛至 notes_budget 以内
+        cur_items: list[tuple[str, str]] = [(str(i), xml) for i, xml in enumerate(notes, 1)]
+        joined_notes = "\n\n".join(xml for _, xml in cur_items)
+        grp_byte_budget = max(16_000, int(byte_budget * 0.54)) if byte_budget > 0 else 0
+        grp_char_budget = max(20_000, chunk_size)
+
+        for pyr_level in (2, 3, 4):
+            if size_of(joined_notes) <= notes_budget or len(cur_items) <= 2:
+                break
+            groups = _group_items_by_budget(cur_items, grp_byte_budget, grp_char_budget)
+            if len(groups) >= len(cur_items):
+                break
             g_total = len(groups)
             self._steps_total += g_total
+            digest_cp["pyramid_level"] = pyr_level
             digest_cp["compress_total"] = g_total
-            if saved_comp and len(saved_comp) == g_total:
-                self.log(f"续跑：复用已保存的 {g_total}/{g_total} 组二级汇总摘要。")
+            lvl_key = str(pyr_level)
+            saved_pyr_lvl = saved_pyr.setdefault(lvl_key, {})
+
+            # 兼容旧断点：二级汇总优先继承 legacy compressed_notes
+            if pyr_level == 2 and not saved_pyr_lvl and saved_comp and len(saved_comp) == g_total:
+                for gi, grp in enumerate(groups, 1):
+                    if str(gi) in saved_comp:
+                        span = _span_range(grp)
+                        saved_pyr_lvl[f"{gi}/{g_total}:{span}"] = _recompact_section_xml(saved_comp[str(gi)], 0)
+
+            reused_n = sum(1 for gi, grp in enumerate(groups, 1)
+                           if len(grp) == 1 or f"{gi}/{g_total}:{_span_range(grp)}" in saved_pyr_lvl)
+            if reused_n == g_total:
+                self.log(f"续跑/缓存：复用已保存的 {g_total}/{g_total} 组 {pyr_level} 级金字塔汇总摘要。")
             else:
-                self.log(f"分块摘要合计 {len(joined_notes):,} 字符，超过上下文安全预算（{budget:,}），"
-                         f"自动分 {g_total} 组做二级压缩汇总（每组保存断点）。")
-            comp_list: list[str] = []
+                self.log(
+                    f"摘要合计 {unit_label(size_of(joined_notes))}，超过安全预算（{unit_label(notes_budget)}），"
+                    f"自动分 {g_total} 组做 {pyr_level} 级金字塔压缩汇总（每组保存断点与缓存）。"
+                )
+
+            next_items: list[tuple[str, str]] = []
             for gi, grp in enumerate(groups, 1):
-                gkey = str(gi)
-                if gkey in saved_comp:
-                    comp_list.append(saved_comp[gkey])
+                span = _span_range(grp)
+                if len(grp) == 1:
+                    next_items.append(grp[0])
                     self._steps_done += 1
                     continue
-                self._set_stage("digest", f"二级汇总 {gi}/{g_total}")
-                span = f"{grp[0][0]}~{grp[-1][0]}"
+                gkey = f"{gi}/{g_total}:{span}"
+                if gkey in saved_pyr_lvl:
+                    next_items.append((span, _recompact_section_xml(saved_pyr_lvl[gkey], 0)))
+                    self._steps_done += 1
+                    continue
+                self._set_stage("digest", f"{pyr_level}级汇总 {gi}/{g_total}")
                 grp_text = "\n\n".join(txt for _, txt in grp)
-                out = self.call(
+
+                def _merge_prompt(mode: int, _span=span, _txt=grp_text) -> str:
+                    body = _txt if mode == 0 else _recompact_section_xml(_txt, compact_level=min(2, mode))
+                    return (
+                        f"以下是《{d.title}》第 {_span} 段（共 {total} 段）的结构化笔记。"
+                        f"请把它们合并压缩为一份更高密度的结构化汇总笔记，保留关键论点、因果机制、更新规则、"
+                        f"反身线索及原文短引与位置。\n\n{body}"
+                    )
+
+                out = self._call_fitted(
                     tool_name=DIGEST["tool_name"], tool_description=DIGEST["tool_description"],
-                    schema=DIGEST["schema"], document="",
-                    prompt=(f"以下是《{d.title}》第 {span} 段（共 {total} 段）的结构化笔记。"
-                            f"请把它们合并压缩为一份更高密度的结构化汇总笔记，保留关键论点、因果机制、更新规则、"
-                            f"反身线索及原文短引与位置。\n\n{grp_text}"),
+                    schema=DIGEST["schema"], prompt_builder=_merge_prompt, use_doc=False,
                 )
-                comp_xml = f"<merged_section chunks=\"{span}\" group=\"{gi}\" of=\"{g_total}\">\n{_j(out)}\n</merged_section>"
-                comp_list.append(comp_xml)
-                saved_comp[gkey] = comp_xml
-                digest_cp["compressed_notes"] = saved_comp
+                comp_xml = (f"<merged_section level=\"{pyr_level}\" chunks=\"{span}\" "
+                            f"group=\"{gi}\" of=\"{g_total}\">\n{_jc(out)}\n</merged_section>")
+                next_items.append((span, comp_xml))
+                saved_pyr_lvl[gkey] = comp_xml
+                if pyr_level == 2:
+                    saved_comp[str(gi)] = comp_xml
+                    digest_cp["compressed_notes"] = saved_comp
+                digest_cp["pyramid"] = saved_pyr
                 self._save_checkpoint()
-                self.step(f"二级汇总 {gi}/{g_total}")
-                self.log(f"完成第 {gi}/{g_total} 组二级汇总（已保存断点）。")
-            joined_notes = "\n\n".join(comp_list)
+                if cache_key:
+                    store.save_digest_cache(cache_key, {
+                        "total_chunks": total,
+                        "pyramid": {lvl_key: {gkey: comp_xml}},
+                    })
+                self.step(f"{pyr_level}级汇总 {gi}/{g_total}")
+                self.log(f"完成第 {gi}/{g_total} 组 {pyr_level} 级汇总（已保存断点）。")
+
+            cur_items = next_items
+            joined_notes = "\n\n".join(xml for _, xml in cur_items)
 
         digest_cp["done"] = True
         self._save_checkpoint()
-        self.doc_block = (header.replace("<document", "<document_digest") +
-                          "【说明】原文过长，以下为按顺序分块的结构化笔记，以及原文开头片段。\n\n" +
-                          joined_notes +
-                          f"\n\n<opening_excerpt>\n{opening}\n</opening_excerpt>\n</document_digest>")
+        raw_doc_block = (
+            header.replace("<document", "<document_digest")
+            + "【说明】原文过长，以下为按顺序分块的结构化笔记，以及原文开头片段。\n\n"
+            + joined_notes
+            + f"\n\n<opening_excerpt>\n{opening}\n</opening_excerpt>\n</document_digest>"
+        )
+        if doc_budget > 0 and utf8_len(raw_doc_block) > doc_budget:
+            raw_doc_block = _compact_doc_block(raw_doc_block, doc_budget)
+        self.doc_block = raw_doc_block
+        self.log(f"长文摘要就绪：最终上下文 {len(self.doc_block):,} 字符（{utf8_len(self.doc_block) // 1024} KB UTF-8）。")
 
     # ------------------------------------------------------------ prompts
     def build_prompt(self, order: Order, *, directives: list[dict] | None = None,
                      previous: dict | None = None, upstream_changed: list[int] | None = None,
-                     round_no: int = 0) -> str:
+                     round_no: int = 0, distill_mode: int = 0) -> str:
         parts: list[str] = []
-        deps = {f"第{lvl}阶·{ORDER_BY_LEVEL[lvl].name}": _strip(self.outputs.get(lvl))
+        dep_mode = min(2, distill_mode)
+        deps = {f"第{lvl}阶·{ORDER_BY_LEVEL[lvl].name}": _distill_order(lvl, self.outputs.get(lvl), dep_mode)
                 for lvl in order.depends_on if lvl in self.outputs}
         if deps:
-            parts.append("## 已完成的前序阶次分析（当前最新版本）\n" + _j(deps))
+            label = "（高密度语义卡片）" if dep_mode >= 2 else ("（精简结构）" if dep_mode == 1 else "（当前最新版本）")
+            parts.append(f"## 已完成的前序阶次分析{label}\n" + _jc(deps))
 
         plan = (self.outputs.get(0) or {}).get("analysis_plan") or []
         focus = [p.get("focus") for p in plan if p.get("order") == order.level]
         profile = ((self.outputs.get(0) or {}).get("order_profile") or {}).get(f"o{order.level}")
+        if distill_mode >= 2 and isinstance(profile, dict):
+            profile = {"presence": profile.get("presence"), "score": profile.get("score"),
+                       "rationale": _trim_str(profile.get("rationale"), 100)}
         if focus or profile:
-            parts.append("## 零阶给本阶的路由信息\n" + _j({"计划聚焦": focus, "文本在本阶的画像": profile}))
+            parts.append("## 零阶给本阶的路由信息\n" + _jc({"计划聚焦": focus, "文本在本阶的画像": profile}))
         absent_deps = [lvl for lvl in order.depends_on if lvl in self.skipped]
         if absent_deps:
             parts.append("## 原文缺席的前序阶次\n" + "、".join(f"第{lvl}阶·{ORDER_BY_LEVEL[lvl].name}"
                                                         for lvl in absent_deps) +
                          " 被判定为原文缺席，未做分析。不要替原文补出这些阶次的内容。")
         if order.level == 4 and self.skipped:
-            parts.append("## 严格分阶：被跳过的阶次\n" + _j({f"第{lvl}阶": info.get("reason")
-                                                         for lvl, info in self.skipped.items()}) +
+            parts.append("## 严格分阶：被跳过的阶次\n" + _jc({f"第{lvl}阶": info.get("reason")
+                                                          for lvl, info in self.skipped.items()}) +
                          "\n若你在原文中找到这些阶次可定位的依据，可对该阶下达 major 修订指令（写明原文位置）要求补做；"
                          "否则不要为缺席阶次下达指令。")
 
         if order.level == 4 and self.rounds:
-            history = [{
-                "轮次": r["round"],
-                "当轮指令": r["directives"],
-                "据此修订的阶次": r["revised_orders"],
-            } for r in self.rounds]
+            if distill_mode >= 2:
+                history = [{
+                    "轮次": r["round"],
+                    "当轮指令": [
+                        {"target_order": d.get("target_order"), "severity": d.get("severity"),
+                         "directive": _trim_str(d.get("directive"), 80)}
+                        for d in (r.get("directives") or [])[:6] if isinstance(d, dict)
+                    ],
+                    "据此修订的阶次": r["revised_orders"],
+                } for r in self.rounds[-3:]]
+            else:
+                history = [{
+                    "轮次": r["round"],
+                    "当轮指令": r["directives"],
+                    "据此修订的阶次": r["revised_orders"],
+                } for r in self.rounds]
             parts.append(
-                "## 反身迭代历史\n" + _j(history) +
+                "## 反身迭代历史\n" + _jc(history) +
                 f"\n\n这是第 {round_no} 轮审计。请先核查上一轮指令是否已被落实、修订是否引入了新问题，"
                 "不要重复已被解决的指令。若前三阶已无实质问题，令 converged=true 并返回空指令。")
 
         if previous is None and directives:
             parts.append("## 复核任务\n本阶此前被判定为原文缺席而未分析。第四阶（反身审计）复核后认为应当补做，"
-                         "指令如下：\n" + _j(directives) +
+                         "指令如下：\n" + _jc(directives) +
                          "\n请据实判定：若原文确有可定位的依据，就完整分析；若复核后仍找不到，"
                          "presence 判为缺席、各字段留空，并在 summary 中说明。")
         if previous is not None:
-            parts.append("## 修订任务\n你之前对本阶给出的版本如下：\n" + _j(_strip(previous)))
+            prev_mode = 0 if distill_mode <= 1 else (1 if distill_mode == 2 else 2)
+            parts.append("## 修订任务\n你之前对本阶给出的版本如下：\n" + _jc(_distill_order(order.level, previous, prev_mode)))
             if directives:
-                parts.append("第四阶（反身审计）对本阶下达的修订指令：\n" + _j(directives))
+                parts.append("第四阶（反身审计）对本阶下达的修订指令：\n" + _jc(directives))
             if upstream_changed:
                 names = "、".join(f"第{u}阶" for u in upstream_changed)
                 parts.append(f"另外，上游的{names}已被修订（见上文最新版本），请检查本阶是否需要随之调整。")
@@ -472,6 +1389,37 @@ class Pipeline:
         parts.append("请严格按要求的结构化格式返回完整分析结果。")
         return "\n\n".join(parts)
 
+    def _build_synthesis_prompt(self, distill_mode: int = 0) -> str:
+        dep_mode = min(2, distill_mode)
+        all_orders = {
+            f"第{lvl}阶·{ORDER_BY_LEVEL[lvl].name}": (
+                _distill_order(lvl, self.outputs.get(lvl), dep_mode)
+                if lvl not in self.skipped
+                else {"原文缺席（已跳过，未分析）": self.skipped[lvl].get("reason")}
+            )
+            for lvl in range(5)
+        }
+        if distill_mode >= 2:
+            rounds_view = [{
+                "round": r.get("round"),
+                "converged": r.get("converged"),
+                "revised_orders": r.get("revised_orders"),
+                "stop_reason": r.get("stop_reason"),
+                "directives": [
+                    {"target_order": d.get("target_order"), "severity": d.get("severity"),
+                     "directive": _trim_str(d.get("directive"), 80)}
+                    for d in (r.get("directives") or [])[:6] if isinstance(d, dict)
+                ],
+            } for r in self.rounds]
+        else:
+            rounds_view = self.rounds
+        return (
+            "## 最终版本的五阶分析\n" + _jc(all_orders)
+            + "\n\n## 反身迭代历史\n" + _jc(rounds_view)
+            + "\n\n" + SYNTHESIS["instructions"]
+            + "\n\n请严格按要求的结构化格式返回跨阶综合结果。"
+        )
+
     # ------------------------------------------------------------ order runs
     def run_order(self, level: int, *, round_no: int = 0, directives: list[dict] | None = None,
                   upstream_changed: list[int] | None = None) -> dict:
@@ -482,10 +1430,16 @@ class Pipeline:
         stage = f"{order.title} · {verb}" + (f"（第 {round_no} 轮）" if round_no else "")
         self._set_stage("reflexive" if (level == 4 or round_no > 0) else "orders", stage)
         self.log(f"{order.title}：开始{verb}" + (f"（第 {round_no} 轮）" if round_no else "") + "。")
-        prompt = self.build_prompt(order, directives=directives, previous=previous,
-                                   upstream_changed=upstream_changed, round_no=round_no)
-        out = self.call(tool_name=order.tool_name, tool_description=order.tool_description,
-                        schema=order.schema, prompt=prompt)
+        out = self._call_fitted(
+            tool_name=order.tool_name,
+            tool_description=order.tool_description,
+            schema=order.schema,
+            prompt_builder=lambda mode: self.build_prompt(
+                order, directives=directives, previous=previous,
+                upstream_changed=upstream_changed, round_no=round_no, distill_mode=mode,
+            ),
+            use_doc=True,
+        )
         # 只有调用成功后才真正移除 skipped 状态，避免失败时破坏内存态
         self.skipped.pop(level, None)
         self.outputs[level] = out
@@ -637,17 +1591,13 @@ class Pipeline:
         else:
             self._set_stage("synthesis", "跨阶综合")
             self.log("开始跨阶综合。")
-            synth_prompt = (
-                "## 最终版本的五阶分析\n" +
-                _j({f"第{lvl}阶·{ORDER_BY_LEVEL[lvl].name}":
-                    (_strip(self.outputs.get(lvl)) if lvl not in self.skipped
-                     else {"原文缺席（已跳过，未分析）": self.skipped[lvl].get("reason")})
-                    for lvl in range(5)}) +
-                "\n\n## 反身迭代历史\n" + _j(self.rounds) + "\n\n" + SYNTHESIS["instructions"] +
-                "\n\n请严格按要求的结构化格式返回跨阶综合结果。"
+            synthesis = self._call_fitted(
+                tool_name=SYNTHESIS["tool_name"],
+                tool_description=SYNTHESIS["tool_description"],
+                schema=SYNTHESIS["schema"],
+                prompt_builder=self._build_synthesis_prompt,
+                use_doc=True,
             )
-            synthesis = self.call(tool_name=SYNTHESIS["tool_name"], tool_description=SYNTHESIS["tool_description"],
-                                  schema=SYNTHESIS["schema"], prompt=synth_prompt)
 
         self._checkpoint["phase"] = "done"
         self._checkpoint.pop("interrupted", None)

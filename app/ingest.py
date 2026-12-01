@@ -256,24 +256,80 @@ def parse_pasted(text: str, title: str | None = None) -> Document:
 
 
 # ---------------------------------------------------------------- chunking
-def chunk_text(text: str, size: int) -> list[str]:
-    """按段落边界切块，每块约 size 字符。"""
-    if len(text) <= size:
+def utf8_len(text: str) -> int:
+    return len((text or "").encode("utf-8"))
+
+
+def truncate_utf8(text: str, max_bytes: int, *, prefer_boundary: bool = True) -> str:
+    """按 UTF-8 字节上限干净截断字符串，绝不劈裂多字节字符；尽量落在段落或句子边界。"""
+    if not text or max_bytes <= 0:
+        return ""
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    cut = raw[:max_bytes].decode("utf-8", errors="ignore")
+    if prefer_boundary and len(cut) > 80:
+        floor = int(len(cut) * 0.7)
+        for sep in ("\n\n", "\n", "。", "！", "？", ". ", "! ", "? "):
+            idx = cut.rfind(sep)
+            if idx >= floor:
+                return cut[:idx + len(sep)].rstrip()
+    return cut
+
+
+def _fits(s: str, size: int, max_bytes: int) -> bool:
+    if len(s) > size:
+        return False
+    return not max_bytes or utf8_len(s) <= max_bytes
+
+
+def _slice_piece(p: str, size: int, max_bytes: int) -> tuple[str, str]:
+    """从超长段落中切出一段同时满足字符上限与 UTF-8 字节上限的前缀，优先在行尾/句末切分。"""
+    head = p[:size]
+    if max_bytes and utf8_len(head) > max_bytes:
+        head = truncate_utf8(head, max_bytes, prefer_boundary=True)
+    elif len(head) < len(p) and len(head) > 80:
+        floor = int(len(head) * 0.7)
+        for sep in ("\n", "。", "！", "？", "；", ". ", "! ", "? ", "; "):
+            idx = head.rfind(sep)
+            if idx >= floor:
+                head = head[:idx + len(sep)]
+                break
+    if not head:  # 极端：单个字符都超 max_bytes 时至少前进 1 字符避免死循环
+        head = p[:1]
+    return head, p[len(head):]
+
+
+def chunk_text(text: str, size: int, max_bytes: int = 0) -> list[str]:
+    """按段落边界切块：每块不超过 size 字符；当 max_bytes>0 时同时不超过 max_bytes UTF-8 字节。"""
+    size = max(1, int(size))
+    max_bytes = max(0, int(max_bytes or 0))
+    if _fits(text, size, max_bytes):
         return [text]
     paras = text.split("\n\n")
-    chunks, buf, n = [], [], 0
+    chunks: list[str] = []
+    buf: list[str] = []
+    n_chars = 0
+    n_bytes = 0
     for p in paras:
-        while len(p) > size:  # 超长段落硬切
+        while not _fits(p, size, max_bytes):
             if buf:
                 chunks.append("\n\n".join(buf))
-                buf, n = [], 0
-            chunks.append(p[:size])
-            p = p[size:]
-        if n + len(p) > size and buf:
+                buf, n_chars, n_bytes = [], 0, 0
+            head, p = _slice_piece(p, size, max_bytes)
+            chunks.append(head)
+        if not p:
+            continue
+        p_chars = len(p)
+        p_bytes = utf8_len(p) if max_bytes else 0
+        sep = 2 if buf else 0
+        if buf and ((n_chars + sep + p_chars > size) or (max_bytes and n_bytes + sep + p_bytes > max_bytes)):
             chunks.append("\n\n".join(buf))
-            buf, n = [], 0
+            buf, n_chars, n_bytes = [], 0, 0
+            sep = 0
         buf.append(p)
-        n += len(p) + 2
+        n_chars += sep + p_chars
+        n_bytes += sep + p_bytes
     if buf:
         chunks.append("\n\n".join(buf))
     return chunks

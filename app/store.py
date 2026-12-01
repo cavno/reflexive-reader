@@ -52,6 +52,8 @@ class JobStore:
         self.index_file = self.dir.parent / "index.json"
         self.sources = self.dir.parent / SOURCES_DIRNAME   # 原文库：<指纹>.txt
         self.sources.mkdir(parents=True, exist_ok=True)
+        self.digests = self.dir.parent / "digests"         # 长书分块摘要缓存（按内容指纹+切块规格去重）
+        self.digests.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._index: dict[str, dict] = {}        # id -> 摘要
         self._stats: dict[str, tuple] = {}       # id -> (mtime_ns, size)，用于识别外部改动
@@ -374,6 +376,61 @@ class JobStore:
         return {"dir": str(self.sources), "count": len(files),
                 "bytes": sum(f.stat().st_size for f in files) + sum(f.stat().st_size for f in legacy),
                 "legacy_count": len(legacy)}
+
+    # ---------------------------------------------------------------- 长书摘要缓存
+    @staticmethod
+    def _digest_key_ok(key: str) -> bool:
+        return bool(re.match(r"^[0-9a-f]{16,40}$", key or ""))
+
+    def load_digest_cache(self, key: str) -> dict:
+        """读取同文档+切块规格的共享分块摘要缓存（损坏或不存在时返回空字典）。"""
+        if not self._digest_key_ok(key):
+            return {}
+        path = self.digests / f"{key}.json"
+        with self._lock:
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                return data if isinstance(data, dict) else {}
+            except (OSError, ValueError):
+                return {}
+
+    def save_digest_cache(self, key: str, data: dict) -> None:
+        """原子写入共享分块摘要缓存（新块与已有块按 key 合并，避免并发覆盖丢失）。"""
+        if not self._digest_key_ok(key) or not isinstance(data, dict):
+            return
+        path = self.digests / f"{key}.json"
+        with self._lock:
+            existing: dict = {}
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    existing = raw
+            except (OSError, ValueError):
+                pass
+            merged = dict(existing)
+            for k, v in data.items():
+                if k == "notes" and isinstance(v, dict):
+                    notes = dict(merged.get("notes") or {})
+                    notes.update(v)
+                    merged["notes"] = notes
+                elif k == "pyramid" and isinstance(v, dict):
+                    pyr = copy.deepcopy(merged.get("pyramid") or {})
+                    for lv, grp in v.items():
+                        if isinstance(grp, dict):
+                            slot = dict(pyr.get(lv) or {})
+                            slot.update(grp)
+                            pyr[lv] = slot
+                    merged["pyramid"] = pyr
+                else:
+                    merged[k] = v
+            merged["updated_at"] = now()
+            try:
+                self.digests.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_suffix(f".{uuid.uuid4().hex[:6]}.tmp")
+                tmp.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
+                tmp.replace(path)
+            except OSError:
+                pass
 
     def cancel(self, job_id: str) -> None:
         self._cancel.add(job_id)

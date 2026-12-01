@@ -158,6 +158,19 @@ EDGE_CLI = textwrap.dedent(r'''
         if mode == "safety_stop":
             print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response": "", "stop_reason": "SAFETY"}}}}))
             sys.exit(0)
+        if mode in ("tool_denied_then_ok", "tool_denied_twice"):
+            if mode == "tool_denied_then_ok" and n >= 2:
+                print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response": "{{\"thesis\": \"禁工具后成功\"}}"}}}}))
+                sys.exit(0)
+            # 精确复现 断点剖析问题.txt：模型尝试 run_command("ls -la ...") 被无头模式自动拒绝
+            print(json.dumps({{"event": "init", "init": {{"model": "gemini-4-neon-high", "tools": ["run_command"]}}}}))
+            print(json.dumps({{"event": "step_update", "step_update": {{"step_index": 2, "state": "ERROR",
+                  "step_type": "tool", "tool_name": "run_command"}}}}))
+            print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response": "", "num_turns": 1,
+                  "denied_actions": [{{"tool_name": "run_command"}}],
+                  "usage": {{"input_tokens": 60516, "output_tokens": 520, "thinking_tokens": 463}}}}}}))
+            print('jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.', file=sys.stderr)
+            sys.exit(0)
     sys.exit(2)
 ''').lstrip()
 
@@ -217,6 +230,40 @@ def test_agy_empty_result_and_embedded_quota_not_misdiagnosed(edge_cli):
     with pytest.raises(LLMError) as ei:
         llm.make_client().call_tool(**KW)
     assert health.classify(ei.value) == "blocked" and len(calls()) == 1
+
+
+def test_agy_tool_auto_denied_recovery_and_prompts_never_invite_tool_calls(edge_cli):
+    from app.orders import FRAMEWORK_PRIMER, ORDER_BY_LEVEL
+    from app.pipeline import Pipeline
+
+    # 1. 系统提示与各阶任务绝不再包含诱导 CLI 找工具的“请调用工具”
+    assert "调用指定工具" not in FRAMEWORK_PRIMER
+    doc = parse_pasted("测试短文。", "测试")
+    pipe = Pipeline("test-job", doc, {"provider": "fake", "model": "fake"})
+    p4 = pipe.build_prompt(ORDER_BY_LEVEL[4], round_no=1)
+    assert "请调用工具" not in p4 and "order_4_reflexive" not in p4
+
+    # 2. 精确复现 断点剖析问题.txt：首轮尝试 run_command 被无头模式自动拒绝 → 自动发严禁工具警告并重试成功
+    calls = edge_cli("agy_cli", "tool_denied_then_ok")
+    c = llm.make_client()
+    events = []
+    c.on_event = lambda msg, level="warn": events.append(msg)
+    assert c.call_tool(**KW) == {"thesis": "禁工具后成功"}
+    log = calls()
+    assert len(log) == 2
+    first_content = json.loads(log[0]["stdin"])["message"]["content"]
+    second_content = json.loads(log[1]["stdin"])["message"]["content"]
+    assert "order_1_proof" not in first_content and "严禁调用任何工具" in first_content
+    assert "严重警告：严禁调用任何工具" in second_content and "run_command" in second_content
+    assert any("run_command" in e for e in events)
+
+    # 3. 若两次仍被拒绝，报错精确指出违规工具名与处理建议（而非模糊的“可能是输入过大”）
+    calls = edge_cli("agy_cli", "tool_denied_twice")
+    with pytest.raises(LLMError) as ei:
+        llm.make_client().call_tool(**KW)
+    msg = str(ei.value)
+    assert "run_command" in msg and "无头模式自动拒绝" in msg and "换模型继续" in msg
+    assert ei.value.detail and "denied=run_command" in ei.value.detail and len(calls()) == 2
 
 
 def test_agy_native_non_json_repairs_in_two_calls_and_keeps_native_schema(edge_cli):

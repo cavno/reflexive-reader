@@ -70,34 +70,44 @@ _KW = {
     "auth": ("api_key_invalid", "invalid api key", "invalid x-api-key", "incorrect api key", "invalid_api_key",
              "authentication", "unauthorized", "unauthenticated", "not logged in", "please run /login",
              "login required", "please log in", "auth login", "no auth", "set an auth method", "oauth",
-             "token expired", "token has been revoked", "credentials"),
+             "token expired", "token has been revoked", "credentials", "refresh_token", "re-authenticate",
+             "session expired", "not authenticated"),
     "forbidden": ("permission_denied", "permission denied", "location is not supported", "region",
                   "country", "not allowed", "forbidden", "access denied"),
     # 地区不受支持的明确说法（Gemini API / gemini-api：“User location is not supported for the API use”；
     # Antigravity：“not eligible … not currently available in your location”）。CLI 报错没有状态码，单独识别
     "region": ("location is not supported", "not available in your location", "not currently available in your",
-               "unsupported_country"),
+               "unsupported_country", "eligibility check failed"),
     "model": ("model_not_found", "does not exist", "not a valid model", "no endpoints found", "unknown model",
               "model not found", "invalid model", "no such model", "is not found for api version",
               "not supported for generatecontent"),
     "context": ("context_length", "context length", "maximum context", "context window", "prompt is too long",
                 "too many tokens", "request too large", "payload too large", "input is too long",
-                "exceeds the maximum"),
+                "exceeds the maximum", "exceeds the context", "token limit", "max_context"),
     "quota": ("insufficient_quota", "insufficient credits", "insufficient balance", "billing", "credit",
-              "balance", "payment required", "usage limit", "limit reached", "plan limit", "out of quota",
-              "exceeded your current quota", "quota exceeded", "quota"),
+              "balance", "payment required", "usage limit", "hit your limit", "limit reached", "plan limit",
+              "out of quota", "exceeded your current quota", "quota exceeded", "quota_exceeded", "quota",
+              "resource_exhausted", "exhausted your capacity", "usage_limit_reached", "try again at",
+              "daily limit", "weekly limit", "monthly limit", "spending limit", "out of credits",
+              "credits exhausted"),
     "per_minute": ("per minute", "perminute", "per_minute", "requests per", "tokens per", "rpm", "tpm",
-                   "rate limit", "rate_limit", "too many requests", "slow down"),
-    "overloaded": ("overloaded", "unavailable", "capacity", "try again later", "high demand"),
-    "timeout": ("timed out", "timeout", "deadline exceeded", "deadline_exceeded"),
+                   "rate limit", "rate_limit", "slow down"),
+    "too_many": ("too many requests",),
+    "overloaded": ("overloaded", "unavailable", "capacity", "try again later", "high demand",
+                   "service unavailable", "temporarily unavailable", "bad gateway", "at capacity"),
+    "timeout": ("timed out", "timeout", "deadline exceeded", "deadline_exceeded", "etimedout",
+                "took too long", "exceeded deadline"),
     "network": ("网络错误", "connecterror", "connection refused", "connection reset", "name or service not known",
                 "getaddrinfo", "enotfound", "econnrefused", "econnreset", "proxy", "ssl", "certificate",
-                "network is unreachable"),
+                "network is unreachable", "stream disconnected", "connection closed", "broken pipe",
+                "socket hang up", "unexpected eof", "fetch failed", "econnaborted", "ehostunreach",
+                "reconnecting"),
     "blocked": ("blockreason", "safety", "content_filter", "content policy", "refusal", "prohibited_content",
                 "moderation"),
     "bad_request": ("unknown option", "unexpected argument", "unrecognized", "unknown argument", "unknown flag",
                     "invalid_request", "invalid argument", "invalid_argument"),
-    "invalid": ("不是 json", "无法解析", "未返回内容", "未返回结构化结果", "not valid json"),
+    "invalid": ("不是 json", "无法解析", "未返回内容", "未返回结构化结果", "not valid json",
+                "返回空内容", "输出为空"),
 }
 
 
@@ -106,7 +116,12 @@ def _has(low: str, group: str) -> bool:
 
 
 def _status_from_text(msg: str) -> int | None:
-    m = re.search(r"HTTP (\d{3})", msg)
+    m = re.search(r"(?:HTTP|unexpected\s+status|status(?:\s+code)?)\s*[:=]?\s*([45]\d{2})\b", msg, re.I)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"\b(401|402|403|404|408|413|429|500|502|503|504|524|529)\s+"
+                  r"(?:unauthorized|payment|forbidden|not found|timeout|payload|too many|internal|bad gateway|"
+                  r"service unavailable|gateway timeout)", msg, re.I)
     return int(m.group(1)) if m else None
 
 
@@ -174,6 +189,8 @@ def classify(exc: BaseException | str, *, status: int | None = None) -> str:
         return "rate_limited"
     if _has(low, "quota"):
         return "quota_exhausted"
+    if _has(low, "too_many"):
+        return "rate_limited"
     if _has(low, "overloaded"):
         return "overloaded"
     if _has(low, "timeout"):

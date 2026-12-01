@@ -190,6 +190,22 @@ input[type=range] { width: 100%; accent-color: var(--ink); }
 .events div { padding: 1px 0; }
 .events .warn { color: var(--o3); }
 .events .error { color: var(--o4); white-space: pre-wrap; }
+.resume-box {
+  margin-top: 12px; padding: 11px 14px; border-radius: 8px;
+  background: hsl(42 45% 92% / .85); border: 1px solid var(--rule);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px;
+}
+.resume-msg { font-size: 13px; color: var(--ink); display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; flex: 1; min-width: 220px; }
+.resume-msg b { color: var(--o2); white-space: nowrap; }
+.resume-act { display: flex; gap: 8px; flex-wrap: wrap; }
+.err-detail { margin-top: 10px; font-size: 12px; color: var(--ink-2); }
+.err-detail summary { cursor: pointer; user-select: none; color: var(--ink-3); }
+.err-detail pre {
+  margin: 6px 0 0; padding: 10px 12px; border-radius: 6px; background: var(--paper-2);
+  font-family: var(--mono); font-size: 11.5px; line-height: 1.5; max-height: 220px;
+  overflow: auto; white-space: pre-wrap; word-break: break-word;
+}
+.cmp-card-act { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 
 /* tabs */
 .tabs { display: flex; gap: 2px; margin: 30px 0 0; border-bottom: 1px solid var(--rule); overflow-x: auto; scrollbar-width: none; }

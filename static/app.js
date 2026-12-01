@@ -475,7 +475,10 @@ function header(job) {
   const chips = [d.media_type, o0.medium, o0.adler_kind, `${(d.char_count || 0).toLocaleString()} 字符`, d.meta?.author || (o0.author && o0.author !== "未知" ? o0.author : "")].filter(Boolean);
   const prov = job.options?.provider;
   if (prov || job.options?.model) chips.push(`${providerLabel(prov)} · ${modelLabel(job.options?.model, isCliId(prov))}`);
+  const handoffs = job.resume_info?.handoffs || [];
+  if (handoffs.length) chips.push(`↪ 接力续跑 ${handoffs.length} 次`);
   const running = ["queued", "running"].includes(job.status);
+  const resumable = job.status === "error" && !job.example;
   const sibN = siblingsOf(docHashOf(job)).length;
   const libChips = (lib.shelf ? `<span class="chip shelf" title="书架">▤ ${esc(lib.shelf)}</span>` : "")
     + (lib.tags || []).map((t) => `<span class="chip tagc">#${esc(t)}</span>`).join("");
@@ -487,6 +490,8 @@ function header(job) {
       ${o0.thesis ? `<p class="thesis">${esc(o0.thesis)}</p>` : ""}
       ${lib.note && !S.orgOpen ? `<p class="lib-note">备注：${esc(lib.note)}</p>` : ""}
       <div class="toolbar">
+        ${resumable && isAdmin() ? `<button class="btn small" id="resume-btn" type="button" title="保留已完成的分块摘要与阶次，从上次中断处无缝继续">▶ 继续剖析</button>
+        <button class="btn ghost small" id="resume-switch-btn" type="button" title="保留已完成进度，改用另一个有额度的模型接力完成剩余步骤">换模型继续…</button>` : ""}
         ${!job.example && isAdmin() ? `<button class="btn ghost small" id="star-btn" type="button">${lib.starred ? "★ 已收藏" : "☆ 收藏"}</button>
         <button class="btn ghost small" id="org-btn" type="button">整理（书架/标签/备注）</button>
         <button class="btn ghost small" id="vis-btn" type="button" title="${job.visibility === "private" ? "当前访客看不到；点击后对访客公开" : "当前访客可以浏览；点击后只有管理员可见"}">${job.visibility === "private" ? "设为访客可见" : "设为仅管理员可见"}</button>` : ""}
@@ -496,7 +501,7 @@ function header(job) {
         <button class="btn ghost small" id="exp-pdf" type="button" title="A4 排版，内容与页面一致">导出 PDF</button>` : ""}
         ${sibN > 1 ? `<button class="btn ghost small" id="cmp-btn" type="button" title="同一原文在不同模型上的独立剖析">⇆ 对比 ${sibN} 个模型</button>` : ""}
         ${!running && isAdmin() ? `<button class="btn ghost small" id="rerun-btn" type="button" title="复用已保存的原文，用其他模型再剖析一次">用其他模型重新剖析</button>` : ""}
-        ${running && isAdmin() ? `<button class="btn ghost small" id="cancel-btn">取消任务</button>` : ""}
+        ${running && isAdmin() ? `<button class="btn ghost small" id="cancel-btn" type="button" title="立即中止当前调用并保存断点，稍后可随时点“继续剖析”恢复">暂停 / 停止</button>` : ""}
         ${!job.example && !running && isAdmin() ? `<button class="btn ghost small" id="del-btn">删除</button>` : ""}
       </div>
       ${S.orgOpen && !job.example && isAdmin() ? orgPanel(job) : ""}
@@ -509,9 +514,23 @@ function progress(job) {
   if (!["queued", "running", "error"].includes(job.status)) return "";
   const live = job.status !== "error";
   const evs = (job.events || []).slice(-40);
+  const ri = job.resume_info || {};
+  const resumeBar = !live && !job.example && isAdmin() ? `<div class="resume-box">
+    <div class="resume-msg">
+      <b>✓ 断点已保留</b>
+      <span>${esc(ri.summary || "可从上次中断的步骤继续，无需从头重跑。")}</span>
+      ${ri.interrupted_stage ? `<span class="muted">（中断于：${esc(ri.interrupted_stage)}）</span>` : ""}
+    </div>
+    <div class="resume-act">
+      <button class="btn small" type="button" data-resume="${esc(job.id)}">▶ 从中断处继续</button>
+      <button class="btn ghost small" type="button" data-resume-switch="${esc(job.id)}">换模型继续…</button>
+    </div>
+  </div>` : "";
+  const rawDetail = !live && job.error_detail && isAdmin() ? `<details class="err-detail"><summary>查看原始诊断输出（便于排查 CLI / 接口问题）</summary><pre>${esc(job.error_detail)}</pre></details>` : "";
   return `<div class="progress">
     <div class="top"><span>${live ? "⏳ " : "⚠ "}${esc(job.stage || "")}</span><span>${live ? pct(job.progress) + "%" : `${job.error_kind ? `${hsChip({ status: job.error_kind, http_status: job.error_status })} ` : ""}${esc(job.error || "")}`}</span></div>
     <div class="pbar ${live ? "live" : ""}"><i style="width:${pct(job.progress)}%"></i></div>
+    ${resumeBar}${rawDetail}
     <div class="events" id="events">${evs.map((e) => `<div class="${e.level}">${fmtTime(e.t).split(" ")[1] || ""}　${esc(e.msg)}</div>`).join("")}</div>
   </div>`;
 }
@@ -1334,6 +1353,56 @@ async function rerunDialog(job) {
   go(`compare/${res.doc_hash}`);
 }
 
+async function resumeJob(jobOrId, { switchModel = false } = {}) {
+  let job = typeof jobOrId === "string"
+    ? (S.job?.id === jobOrId ? S.job : S.cmp?.jobs?.find((x) => x.id === jobOrId) || await api(`/api/jobs/${jobOrId}`))
+    : jobOrId;
+  if (!job) return;
+  job = await ensureSource(job);
+  if (!job) return;
+
+  const payload = {};
+  if (switchModel) {
+    const combos = readyCombos();
+    if (!combos.length) { alert("服务端没有就绪的模型服务商。"); return; }
+    const curKey = hkey(job.options?.provider || "", job.options?.model === "default" ? "" : (job.options?.model || ""));
+    const ri = job.resume_info || {};
+    const fd = await askDialog({
+      title: "从断点继续剖析 · 选择接力模型",
+      body: `<p class="muted" style="font-size:12.5px">${esc(ri.summary || "已完成的摘要与阶次将被保留，只执行尚未完成的剩余步骤。")}</p>
+        <p class="muted" style="font-size:12.5px">若原订阅 CLI 额度尚未恢复，可改选其他可用模型接力完成剩余步骤（切换记录会保存在运行日志中）。</p>
+        <div class="cmp-picks">${combos.map((c, idx) => {
+          const k = hkey(c.p, c.m);
+          const isCur = k === curKey;
+          const checked = isCur || (!combos.some((x) => hkey(x.p, x.m) === curKey) && idx === 0);
+          return `<label class="cmp-pick"><input type="radio" name="t" value="${esc(k)}" ${checked ? "checked" : ""}><span>${esc(c.label)}${isCur ? ` <span class="muted">（原模型）</span>` : ""}</span>${hsChip(healthOf(c.p, c.m), { brief: true })}</label>`;
+        }).join("")}</div>`,
+      okText: "继续剖析",
+    });
+    if (!fd) return;
+    const picked = fd.get("t");
+    if (!picked) return;
+    const [provider, model] = splitKey(picked);
+    payload.provider = provider;
+    payload.model = model;
+  }
+
+  const res = await api(`/api/jobs/${job.id}/resume`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  toast(res.switched ? "已切换模型从断点继续剖析（保留全部已完成进度）。" : "已从上次中断处继续剖析（跳过已完成步骤）。");
+  await loadHistory();
+  if (S.view === "compare") {
+    await loadCompare(false);
+  } else {
+    S.job = await api(`/api/jobs/${job.id}`);
+    await renderJob(false);
+    schedulePoll();
+  }
+}
+
 // ------------------------------------------------------------------ 多模型对比视图
 const LETTERS = "ABCDEFGHIJKL";
 const cmpName = (j) => { const p = j.options?.provider; return `${providerLabel(p)} · ${modelLabel(j.options?.model, isCliId(p))}`; };
@@ -1438,7 +1507,11 @@ function renderCompare(jobs) {
       <div class="row"><span>调用 / 令牌</span>${u.calls || 0} 次 · 入 ${tok(u.input_tokens)} / 出 ${tok(u.output_tokens)}${cost}</div>
       <div class="row"><span>反身审计</span>${(j.rounds || []).length} 轮${conv ? " · 已收敛" : ""}</div>
       <div class="row"><span>严格分阶</span>${j.options?.strict === false ? "关" : "开"}</div>
-      <button class="linkish" type="button" data-job="${esc(j.id)}">打开完整报告 →</button></div>`;
+      <div class="cmp-card-act">
+        <button class="linkish" type="button" data-job="${esc(j.id)}">打开完整报告 →</button>
+        ${j.status === "error" && !j.example && isAdmin() ? `<button class="btn small" type="button" data-resume="${esc(j.id)}">▶ 继续</button>
+        <button class="btn ghost small" type="button" data-resume-switch="${esc(j.id)}">换模型</button>` : ""}
+      </div></div>`;
   }).join("");
 
   const verdicts = jobs.map((j) => {
@@ -1876,6 +1949,12 @@ document.addEventListener("click", async (e) => {
   if (cp) { e.stopPropagation(); go(`compare/${cp.dataset.compare}`); return; }
   if (e.target.id === "cmp-btn") { go(`compare/${docHashOf(S.job)}`); return; }
   if (e.target.id === "rerun-btn") { try { await rerunDialog(S.job); } catch (err) { alert(err.message); } return; }
+  if (e.target.id === "resume-btn") { try { await busy(e.target, "恢复中…", () => resumeJob(S.job)); } catch (err) { alert(err.message); } return; }
+  if (e.target.id === "resume-switch-btn") { try { await resumeJob(S.job, { switchModel: true }); } catch (err) { alert(err.message); } return; }
+  const dr = e.target.closest("[data-resume]");
+  if (dr) { e.stopPropagation(); try { await busy(dr, "恢复中…", () => resumeJob(dr.dataset.resume)); } catch (err) { alert(err.message); } return; }
+  const drs = e.target.closest("[data-resume-switch]");
+  if (drs) { e.stopPropagation(); try { await resumeJob(drs.dataset.resumeSwitch, { switchModel: true }); } catch (err) { alert(err.message); } return; }
   if (e.target.id === "cmp-rerun") { const j = S.cmp?.jobs?.[0]; if (j) { try { await rerunDialog(j); } catch (err) { alert(err.message); } } return; }
   if (e.target.id === "exp-html") { try { await exportHTML(S.job, e.target); } catch (err) { alert(`导出失败：${err.message}`); } return; }
   if (e.target.id === "exp-pdf") { try { await exportPDF(S.job, e.target); } catch (err) { alert(`导出失败：${err.message}`); } return; }
@@ -1905,7 +1984,11 @@ document.addEventListener("click", async (e) => {
   if (row && !e.target.closest("input, button, a, label")) { openJob(row.dataset.open); return; }
 
   // —— 报告页
-  if (e.target.id === "cancel-btn") { await api(`/api/jobs/${S.job.id}/cancel`, { method: "POST" }); return; }
+  if (e.target.id === "cancel-btn") {
+    await api(`/api/jobs/${S.job.id}/cancel`, { method: "POST" });
+    toast("正在停止当前调用并保存断点，稍后可随时点“继续剖析”恢复。");
+    return;
+  }
   if (e.target.id === "del-btn" && confirm("删除这份剖析记录？删除后无法恢复，建议先导出 JSON 备份。")) {
     await api(`/api/jobs/${S.job.id}`, { method: "DELETE" }); history.replaceState(null, "", "#"); await loadHistory(); renderEmpty();
     return;

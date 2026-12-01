@@ -17,7 +17,7 @@ from . import auth, export_pdf, health, runtime
 from .ingest import Document, IngestError, parse_file, parse_pasted, parse_url
 from .labels import LABELS
 from .library import FORMAT_LABELS, LibraryError, doc_hash, markdown_data_block, parse_import
-from .pipeline import framework_public
+from .pipeline import framework_public, summarize_checkpoint
 from .report_md import job_to_markdown
 from .runner import submit
 from .store import store
@@ -282,6 +282,65 @@ def rerun_job(job_id: str, req: RerunRequest) -> dict:
     return {"job_id": ids[0], "job_ids": ids, "doc_hash": doc_hash(text)}
 
 
+class ResumeRequest(BaseModel):
+    provider: str = ""
+    model: str = ""
+    max_rounds: int = 0
+
+
+@app.post("/api/jobs/{job_id}/resume")
+def resume_job(job_id: str, req: ResumeRequest | None = None) -> dict:
+    """从上次中断的检查点继续剖析（复用已完成的分块摘要、阶次与反身轮次），可选切换其他模型接力。"""
+    req = req or ResumeRequest()
+    job = store.get(job_id)
+    if not job:
+        raise HTTPException(404, "记录不存在。")
+    if job.get("example"):
+        raise HTTPException(400, "内置示例不能继续执行。")
+    if job.get("status") in ("queued", "running"):
+        raise HTTPException(409, "任务已在运行或排队中。")
+    if job.get("status") == "done" and job.get("synthesis"):
+        raise HTTPException(400, "该任务已全部完成，无需继续。")
+
+    text = store.read_text(job_id)
+    if not text:
+        raise HTTPException(400, "这条记录没有保存原文，无法从断点继续。请先在报告页补全原文。")
+
+    opts = job.get("options") or {}
+    old_p = str(opts.get("provider") or settings.provider)
+    old_m = str(opts.get("model") or "")
+    target_p_raw = (req.provider or "").strip() or old_p
+    p = _pick_provider(target_p_raw)
+    if (req.provider or "").strip() and not (req.model or "").strip():
+        m = settings.model_for(p)
+    else:
+        m = (req.model or "").strip() or old_m or settings.model_for(p)
+
+    switched = (p != old_p) or (m != old_m)
+    if switched:
+        ev_msg = (f"从断点继续剖析（切换模型接力：{settings.label_for(old_p)} {old_m or 'default'} → "
+                  f"{settings.label_for(p)} {m or 'default'}）。")
+    else:
+        ev_msg = f"从断点继续剖析（{settings.label_for(p)} {m or 'default'}）。"
+
+    resumed, err_msg, code = store.prepare_resume(
+        job_id,
+        provider=p,
+        model=m,
+        max_rounds=req.max_rounds,
+        event_msg=ev_msg,
+    )
+    if not resumed:
+        raise HTTPException(code, err_msg)
+
+    d = resumed.get("document") or {}
+    doc = Document(title=d.get("title") or job_id, source=d.get("source") or "",
+                   media_type=d.get("media_type") or "text", text=text, meta=d.get("meta") or {})
+    submit(job_id, doc, resumed.get("options") or {}, resume=True)
+    return {"ok": True, "job_id": job_id, "provider": p, "model": m,
+            "switched": switched, "resume_info": summarize_checkpoint(resumed)}
+
+
 # ---------------------------------------------------------------- 模型状态
 @app.get("/api/health")
 def health_overview() -> dict:
@@ -348,9 +407,9 @@ def export_pdf_endpoint(request: Request, req: PdfRequest) -> Response:
 
 # ---------------------------------------------------------------- 读取记录（访客只能看到“已完成且访客可见”的记录）
 def _guest_view(job: dict) -> dict:
-    """访客看到的记录：去掉运行日志、错误详情、管理员备注与可见性设置；原文不公开时连同摘录一并去掉。"""
+    """访客看到的记录：去掉运行日志、错误详情、断点状态、管理员备注与可见性设置；原文不公开时连同摘录一并去掉。"""
     job = dict(job)
-    for k in ("events", "error", "error_kind", "error_status", "visibility"):
+    for k in ("events", "error", "error_kind", "error_status", "error_detail", "checkpoint", "visibility"):
         job.pop(k, None)
     if isinstance(job.get("library"), dict):
         job["library"] = {k: v for k, v in job["library"].items() if k != "note"}
@@ -398,7 +457,8 @@ def list_jobs(request: Request) -> list[dict]:
 def get_job(request: Request, job_id: str) -> dict:
     job = _job_for(request, job_id)
     if auth.is_admin(request):
-        job["has_source"] = store.has_text(job_id)  # 是否能“用其他模型重新剖析”
+        job["has_source"] = store.has_text(job_id)  # 是否能“用其他模型重新剖析 / 从断点继续”
+        job["resume_info"] = summarize_checkpoint(job)
     return job
 
 

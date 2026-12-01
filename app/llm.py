@@ -30,15 +30,22 @@ import httpx
 from .config import settings
 
 
+class Cancelled(Exception):
+    """任务被用户主动暂停或取消（已保存断点，可随时继续）。"""
+
+
 class LLMError(Exception):
     """统一的模型调用错误。status = 上游 HTTP 状态码（如有）；kind = 明确的错误类别
     （取值见 health.STATUSES，如 not_configured / timeout / network / blocked / invalid_output），
-    由抛出处在“确知原因”时填写；未填写时由 health.classify 依据状态码与关键词推断。"""
+    由抛出处在“确知原因”时填写；未填写时由 health.classify 依据状态码与关键词推断。
+    detail = 可选的原始诊断输出（CLI stderr/stdout 片段等），供前端折叠查看排错。"""
 
-    def __init__(self, message: str = "", *, status: int | None = None, kind: str | None = None):
+    def __init__(self, message: str = "", *, status: int | None = None, kind: str | None = None,
+                 detail: str | None = None):
         super().__init__(message)
         self.status = status
         self.kind = kind
+        self.detail = detail
 
 
 class _BadRequest(Exception):
@@ -69,28 +76,87 @@ def short_error(text: str) -> str:
     return " ".join((text or "").split())[:600]
 
 
+def _unwrap_dict(obj: Any) -> dict | None:
+    if isinstance(obj, dict):
+        return obj
+    if isinstance(obj, list) and len(obj) == 1 and isinstance(obj[0], dict):
+        return obj[0]
+    return None
+
+
+def _scan_json_object(s: str) -> tuple[dict | None, str]:
+    """用 JSONDecoder.raw_decode 扫描文本中所有可能的 JSON 对象，取跨度最大的合法 dict。
+    容忍前后废话、前言里夹杂的 {变量}、以及字符串值内部嵌套的 ``` 代码块。"""
+    dec = json.JSONDecoder()
+    best: dict | None = None
+    best_span = -1
+    last_err = ""
+    i = 0
+    n = len(s)
+    while i < n:
+        pos = s.find("{", i)
+        if pos < 0:
+            break
+        try:
+            obj, end = dec.raw_decode(s, pos)
+            d = _unwrap_dict(obj)
+            if d is not None and (end - pos) > best_span:
+                best = d
+                best_span = end - pos
+            i = max(pos + 1, end)
+        except json.JSONDecodeError as exc:
+            last_err = str(exc)
+            i = pos + 1
+    return best, last_err
+
+
 def extract_json(text: str) -> dict:
-    """从模型文本中稳健地取出 JSON 对象（容忍 ```json 代码块与前后废话）。"""
+    """从模型文本中稳健地取出 JSON 对象（容忍 ```json 代码块、前后废话、前言花括号与内嵌代码块）。"""
     s = (text or "").strip()
-    m = re.search(r"```(?:json)?\s*(.*?)```", s, re.S)
-    if m:
-        s = m.group(1).strip()
+    if not s:
+        raise LLMError("模型未返回内容（输出为空）。", kind="invalid_output")
+
+    # 1. 整体直接解析
     try:
         obj = json.loads(s)
-    except json.JSONDecodeError:
-        start, end = s.find("{"), s.rfind("}")
-        if start < 0 or end <= start:
-            raise LLMError(f"模型输出不是 JSON：{s[:300]}", kind="invalid_output")
-        try:
-            obj = json.loads(s[start:end + 1])
-        except json.JSONDecodeError as exc:
-            raise LLMError(f"模型输出的 JSON 无法解析（可能被截断）：{exc}；片段：{s[:300]}",
-                           kind="invalid_output") from exc
-    if isinstance(obj, list) and len(obj) == 1 and isinstance(obj[0], dict):
-        obj = obj[0]
-    if not isinstance(obj, dict):
+        d = _unwrap_dict(obj)
+        if d is not None:
+            return d
         raise LLMError("模型输出的 JSON 不是对象。", kind="invalid_output")
-    return obj
+    except json.JSONDecodeError:
+        pass
+
+    # 2. 尝试所有 ```json / ``` 代码块（倒序优先，避免前面的说明代码块干扰；也兼容贪婪外层围栏）
+    candidates: list[str] = []
+    fenced = list(re.finditer(r"```(?:json|JSON)?\s*(.*?)```", s, re.S))
+    for m in reversed(fenced):
+        blk = m.group(1).strip()
+        if blk:
+            candidates.append(blk)
+    greedy = re.search(r"```(?:json|JSON)?\s*(\{.*\})\s*```", s, re.S)
+    if greedy:
+        candidates.append(greedy.group(1).strip())
+    for cand in candidates:
+        try:
+            d = _unwrap_dict(json.loads(cand))
+            if d is not None:
+                return d
+        except json.JSONDecodeError:
+            d, _ = _scan_json_object(cand)
+            if d is not None:
+                return d
+
+    # 3. 全文扫描合法 JSON 对象（解决前后废话、前言里的 {x} 花括号、以及未闭合 ``` 的情况）
+    best, last_err = _scan_json_object(s)
+    if best is not None:
+        return best
+
+    # 4. 区分“无 JSON 起始符”与“有 JSON 起始符但语法错误/被截断”
+    if "{" not in s:
+        raise LLMError(f"模型输出不是 JSON：{s[:300]}", kind="invalid_output")
+    trunc = "（可能被截断）" if s.count("{") > s.count("}") else ""
+    raise LLMError(f"模型输出的 JSON 无法解析{trunc}：{last_err or '格式错误'}；片段：{s[:300]}",
+                   kind="invalid_output")
 
 
 def _err_code(err: Any) -> int | None:
@@ -120,6 +186,36 @@ class _BaseClient:
         self.model = (model or settings.model_for(self.provider)).strip()
         self.usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0,
                       "cache_creation_input_tokens": 0, "calls": 0}
+        self.cancel_check = None  # 可选回调 () -> bool：运行中随时感知用户暂停/取消
+        self.on_event = None      # 可选回调 (msg: str, level: str) -> None：汇报瞬态重试等日志
+
+    def _is_cancelled(self) -> bool:
+        return bool(self.cancel_check and self.cancel_check())
+
+    def _emit(self, msg: str, level: str = "warn") -> None:
+        if self.on_event:
+            try:
+                self.on_event(msg, level)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _sleep(self, seconds: float) -> None:
+        """可中断的退避等待：等待重试期间若用户暂停/取消，立刻退出。"""
+        if seconds <= 0:
+            if self._is_cancelled():
+                raise Cancelled()
+            return
+        if not self.cancel_check:
+            time.sleep(seconds)
+            return
+        end = time.monotonic() + seconds
+        while True:
+            if self._is_cancelled():
+                raise Cancelled()
+            rem = end - time.monotonic()
+            if rem <= 0:
+                return
+            time.sleep(min(0.25, rem))
 
     def _track(self, inp: int = 0, out: int = 0, cache_read: int = 0, cache_write: int = 0) -> None:
         self.usage["calls"] += 1
@@ -134,6 +230,8 @@ class _BaseClient:
         last_status: int | None = None
         last_kind: str | None = None
         for attempt in range(self.max_attempts):
+            if self._is_cancelled():
+                raise Cancelled()
             try:
                 with httpx.Client(timeout=settings.request_timeout) as client:
                     resp = client.post(url, headers=headers, json=body)
@@ -145,15 +243,27 @@ class _BaseClient:
                 last_err = f"{'请求超时' if timeout else '网络错误'}：{type(exc).__name__} {exc}"
                 last_status, last_kind = None, ("timeout" if timeout else "network")
                 if attempt + 1 < self.max_attempts:
-                    time.sleep(min(60, 2 ** attempt + random.random()))
+                    wait = min(60, 2 ** attempt + random.random())
+                    self._emit(f"{self.label} {last_err[:120]}，{wait:.0f} 秒后自动重试（第 {attempt + 2}/{self.max_attempts} 次）…")
+                    self._sleep(wait)
                 continue
             if resp.status_code in RETRY_STATUS:
-                last_err = f"HTTP {resp.status_code}: {short_error(resp.text)[:300]}"
+                short = short_error(resp.text)[:300]
+                last_err = f"HTTP {resp.status_code}: {short}"
                 last_status, last_kind = resp.status_code, None
+                # 429 明确是账户余额/配额耗尽（而非每分钟限流）：立刻停下保存断点，不再白白等待重试
+                low = short.lower()
+                if resp.status_code == 429 and any(
+                    k in low for k in ("insufficient_quota", "exceeded your current quota", "insufficient credits",
+                                       "insufficient balance", "billing")
+                ) and not any(k in low for k in ("per minute", "per_minute", "rpm", "tpm", "rate limit")):
+                    raise LLMError(f"{self.label} 额度耗尽：{last_err}", status=429, kind="quota_exhausted")
                 retry_after = resp.headers.get("retry-after")
                 wait = float(retry_after) if retry_after and retry_after.isdigit() else 2 ** attempt + random.random()
                 if attempt + 1 < self.max_attempts:
-                    time.sleep(min(90, wait))
+                    wait = min(90, wait)
+                    self._emit(f"{self.label} 触发临时错误（HTTP {resp.status_code}），{wait:.0f} 秒后自动重试（第 {attempt + 2}/{self.max_attempts} 次）…")
+                    self._sleep(wait)
                 continue
             if resp.status_code in (400, 422) or (resp.status_code == 404 and "parameter" in resp.text.lower()):
                 raise _BadRequest(resp.status_code, resp.text[:4000])

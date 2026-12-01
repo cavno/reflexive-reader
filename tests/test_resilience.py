@@ -641,6 +641,7 @@ def test_agy_large_book_enforces_budget_pyramid_distillation_and_shared_cache(tm
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("AGY_AUDIT_LOG", str(log_path))
     monkeypatch.setattr(settings, "provider", "agy_cli")
+    monkeypatch.setattr(settings, "agy_session_mode", False)  # 测试无状态退化路径（如 AGY_SESSION_MODE=0 或超 1M 窗口）
     monkeypatch.setattr(settings, "agy_max_input_bytes", 38_000)
     monkeypatch.setattr(settings, "cli_call_cooldown", 0)  # 测试不等待真实时钟
 
@@ -660,6 +661,7 @@ def test_agy_large_book_enforces_budget_pyramid_distillation_and_shared_cache(tm
     assert j1["status"] == "done", j1.get("error")
     assert j1["synthesis"] and j1["checkpoint"]["digest"]["done"] is True
     assert j1["checkpoint"]["digest"].get("pyramid"), "超预算分块摘要应自动触发金字塔压缩"
+    assert j1.get("fidelity", {}).get("lossless") is False  # 如实标注非无损全量
 
     calls1 = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     assert len(calls1) >= 10
@@ -856,3 +858,405 @@ def test_adaptive_pacing_triggers_only_on_heavy_subscription_cli_calls(monkeypat
         pipe._pace_after_call(45_000)
     pipe._pace_before_call()
     assert sleeps[-1] == 5.0
+
+
+# ---------------------------------------------------------------- 真·全量无损流式会话引擎（路线 B2 + B1）
+STATEFUL_AGY = r'''
+#!{python}
+import json, os, sys, uuid
+from pathlib import Path
+sys.path.insert(0, {root!r})
+from app.llm import _fake_from_schema
+
+args = sys.argv[1:]
+def opt(flag):
+    return args[args.index(flag) + 1] if flag in args else None
+
+mode = os.environ.get("STATEFUL_MODE", "ok")
+state_dir = Path(os.environ["STATEFUL_DIR"])
+state_dir.mkdir(parents=True, exist_ok=True)
+log_path = Path(os.environ["STATEFUL_LOG"])
+ctrl_path = Path(os.environ["STATEFUL_CTRL"])
+ctrl = json.loads(ctrl_path.read_text(encoding="utf-8")) if ctrl_path.exists() else {{}}
+
+resume_id = opt("--resume")
+effort = opt("--effort")
+schema_path = opt("--json-schema")
+schema = json.loads(Path(schema_path).read_text(encoding="utf-8")) if schema_path else None
+
+raw_lines = [ln for ln in sys.stdin.read().splitlines() if ln.strip()]
+line_bytes = [len((ln + "\n").encode("utf-8")) for ln in raw_lines]
+msgs = [json.loads(ln)["message"]["content"] for ln in raw_lines]
+
+# 若不支持 --resume 模式，首次带 --resume 或灌书前报错
+if mode == "no_resume" and resume_id:
+    print("Error: unknown flag: --resume", file=sys.stderr)
+    sys.exit(2)
+
+# 加载或创建持久会话历史（真实模拟 agy 1.5.21 的 --resume 上下文记忆）
+if resume_id:
+    sess_file = state_dir / f"{{resume_id}}.json"
+    if not sess_file.exists():
+        print(f"error: conversation {{resume_id}} not found or expired", file=sys.stderr)
+        sys.exit(1)
+    history = json.loads(sess_file.read_text(encoding="utf-8"))
+    conv_id = resume_id
+else:
+    conv_id = str(uuid.uuid4())
+    history = []
+
+# 按批次模拟中途限额中断（测试灌书断点续灌）
+call_idx = int(ctrl.get("calls", 0)) + 1
+ctrl["calls"] = call_idx
+if ctrl.get("fail_on_call") == call_idx:
+    ctrl["fail_on_call"] = 0
+    ctrl_path.write_text(json.dumps(ctrl), encoding="utf-8")
+    print("RESOURCE_EXHAUSTED: quota exceeded on batch", file=sys.stderr)
+    sys.exit(1)
+ctrl_path.write_text(json.dumps(ctrl), encoding="utf-8")
+
+# 如果任何单行超过 128 KiB，严格模拟真实 agy 截断故障
+if any(b > 131072 for b in line_bytes):
+    bad_b = max(line_bytes)
+    print(json.dumps({{"event": "result", "result": {{
+        "status": "SUCCESS", "conversation_id": conv_id,
+        "structured_output": {{"error": "input_truncated", "message": f"<truncated {{bad_b - 131072}} bytes>"}},
+    }}}}, ensure_ascii=False))
+    sys.exit(0)
+
+# 逐轮执行：前 len-1 轮（或无 schema 的灌书轮）回复 OK，末轮有 schema 则返回严格符合 schema 的结构化对象
+print(json.dumps({{"event": "init", "conversation_id": conv_id, "init": {{"cwd": os.getcwd()}}}}))
+needles = ["ALPHA_CH1", "BETA_CH25", "GAMMA_CH50", "OMEGA_CH70"]
+
+for i, content in enumerate(msgs, 1):
+    history.append({{"role": "user", "content": content}})
+    is_last = (i == len(msgs))
+    if is_last and schema is not None:
+        all_text = "\n".join(h["content"] for h in history)
+        seen_needles = [k for k in needles if k in all_text]
+        out = _fake_from_schema(schema)
+        pad = "全量无损上下文深度剖析论证段落。" * 10
+        props = schema.get("properties") or {{}}
+        if "order_profile" in props:
+            out["thesis"] = f"MARKE_O0:{{','.join(seen_needles)}}"
+            for k in ("o1", "o2", "o3", "o4"):
+                out["order_profile"][k].update(presence="显性", score=0.85, rationale=pad)
+        elif "propositions" in props:
+            out["summary"] = f"MARKER_O1_FULL_DETAIL:{{pad}}"
+        elif "state_variables" in props:
+            out["summary"] = f"MARKER_O2_FULL_DETAIL:{{pad}}"
+        elif "uncertain_elements" in props:
+            out["summary"] = f"MARKER_O3_FULL_DETAIL:{{pad}}"
+        elif "revision_directives" in props:
+            out["revision_directives"] = []
+            out["converged"] = True
+            out["summary"] = f"O4_NEEDLES={{','.join(seen_needles)}}"
+        elif "executive_summary" in props:
+            out["executive_summary"] = f"SYNTH_NEEDLES={{','.join(seen_needles)}}"
+        history.append({{"role": "assistant", "content": json.dumps(out, ensure_ascii=False)}})
+        res = {{
+            "conversation_id": conv_id, "status": "SUCCESS", "num_turns": i,
+            "structured_output": out, "response": json.dumps(out, ensure_ascii=False),
+            "usage": {{"input_tokens": 1000 * i, "output_tokens": 200 * i, "thinking_tokens": 50 * i,
+                      "cache_read_tokens": 800 * i if (resume_id or i > 1) else 0}},
+        }}
+        print(json.dumps({{"event": "result", "result": res}}, ensure_ascii=False))
+    else:
+        history.append({{"role": "assistant", "content": "OK"}})
+        res = {{
+            "conversation_id": conv_id, "status": "SUCCESS", "num_turns": i,
+            "response": "OK\n",
+            "usage": {{"input_tokens": 1000 * i, "output_tokens": 20 * i, "thinking_tokens": 10 * i,
+                      "cache_read_tokens": 800 * (i - 1) if i > 1 else 0}},
+        }}
+        print(json.dumps({{"event": "result", "result": res}}, ensure_ascii=False))
+
+(state_dir / f"{{conv_id}}.json").write_text(json.dumps(history, ensure_ascii=False), encoding="utf-8")
+
+all_hist = "\n".join(h["content"] for h in history)
+with log_path.open("a", encoding="utf-8") as fp:
+    fp.write(json.dumps({{
+        "call_idx": call_idx,
+        "conv_id": conv_id,
+        "resume_id": resume_id or "",
+        "effort": effort or "",
+        "cwd": os.getcwd(),
+        "msg_count": len(msgs),
+        "line_bytes": line_bytes,
+        "has_schema": schema is not None,
+        "schema_keys": sorted((schema.get("properties") or {{}}).keys()) if schema else [],
+        "seen_needles": [k for k in needles if k in all_hist],
+        "has_o1_full": "MARKER_O1_FULL_DETAIL" in all_hist,
+        "has_sync_header": any("需同步的完整前序阶次分析" in m for m in msgs),
+    }}, ensure_ascii=False) + "\n")
+sys.exit(0)
+'''.lstrip()
+
+
+def _install_stateful_agy(tmp_path: Path, monkeypatch, *, mode: str = "ok", fail_on_call: int = 0):
+    root = Path(__file__).resolve().parent.parent
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    exe = bindir / "agy"
+    exe.write_text(STATEFUL_AGY.format(python=sys.executable, root=str(root)), encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    state_dir = tmp_path / "agy_sessions"
+    log_path = tmp_path / "stateful_calls.jsonl"
+    ctrl_path = tmp_path / "stateful_ctrl.json"
+    ctrl_path.write_text(json.dumps({"calls": 0, "fail_on_call": fail_on_call}), encoding="utf-8")
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("STATEFUL_MODE", mode)
+    monkeypatch.setenv("STATEFUL_DIR", str(state_dir))
+    monkeypatch.setenv("STATEFUL_LOG", str(log_path))
+    monkeypatch.setenv("STATEFUL_CTRL", str(ctrl_path))
+    monkeypatch.setattr(settings, "provider", "agy_cli")
+    monkeypatch.setattr(settings, "agy_session_mode", True)
+    monkeypatch.setattr(settings, "agy_max_input_bytes", 38_000)
+    monkeypatch.setattr(settings, "cli_call_cooldown", 0)
+    return state_dir, log_path, ctrl_path
+
+
+def _make_marker_book() -> str:
+    chapters = []
+    for ch in range(1, 71):
+        tag = ""
+        if ch == 1:
+            tag = " [ALPHA_CH1] "
+        elif ch == 25:
+            tag = " [BETA_CH25] "
+        elif ch == 50:
+            tag = " [GAMMA_CH50] "
+        elif ch == 70:
+            tag = " [OMEGA_CH70] "
+        chapters.append(
+            f"第{ch}章{tag}关于制度演化、证明理性、动态反馈与反身框架的详实论述。"
+            + ("文本系统性地记录了历史实证材料与因果机制推演过程。" * 28)
+        )
+    return "\n\n".join(chapters)
+
+
+def test_agy_lossless_session_full_book_ingestion_mid_resume_and_cross_order_reuse(tmp_path, monkeypatch):
+    """路线 B2 端到端验证：
+    1) 整本书（~135 KB > 38 KB 单行上限）按段流式无损灌入同一会话（--effort low），不走摘要、不压语义卡片；
+    2) 第 2 批灌书时模拟额度耗尽中断 → 续跑时通过 --resume 从断点段接着灌，绝不重灌前 3 段；
+    3) 0~4 阶与综合全部通过 --resume 共享 100% 全量原文 + 100% 完整前序，四阶能完整看到首尾 4 个暗号；
+    4) 报告保真元数据与导出 Markdown 准确标注“无损全量”。
+    """
+    from app.report_md import job_to_markdown
+
+    monkeypatch.setattr(store_mod, "LEGACY_DIRS", [])
+    st = store_mod.JobStore(tmp_path / "data" / "jobs")
+    monkeypatch.setattr("app.pipeline.store", st)
+    _, log_path, _ = _install_stateful_agy(tmp_path, monkeypatch, mode="ok", fail_on_call=2)
+
+    doc = parse_pasted(_make_marker_book(), "全量无损会话测试书")
+    job = st.create({"title": doc.title, "source": doc.source, "media_type": doc.media_type,
+                     "char_count": doc.char_count, "meta": {}, "excerpt": doc.text[:100]},
+                    {"max_rounds": 1, "provider": "agy_cli"}, [o.public() for o in ORDERS])
+    jid = job["id"]
+
+    # 第一次运行：第 1 批（3 段）成功持久化 conversation_id，第 2 批命中额度耗尽中断
+    run_job(jid, doc, {"max_rounds": 1, "provider": "agy_cli"})
+    j1 = st.get(jid)
+    assert j1["status"] == "error" and j1["error_kind"] == "quota_exhausted"
+    sess1 = j1["checkpoint"]["session"]
+    assert sess1["done"] is False and sess1["ingested_segments"] == 3 and sess1["conversation_id"]
+    ri = summarize_checkpoint(j1)
+    assert ri["resumable"] and "全文无损灌入 3/" in ri["summary"]
+
+    # 续跑：复用第 1 批已灌入的 3 段与同一个持久工作目录，接着灌剩余段并完成全部 0~4 阶与综合
+    run_job(jid, doc, {"max_rounds": 1, "provider": "agy_cli"}, resume=True)
+    j2 = st.get(jid)
+    assert j2["status"] == "done", j2.get("error")
+    assert j2["checkpoint"]["session"]["done"] is True
+    assert j2["fidelity"]["document_mode"] == "full_session"
+    assert j2["fidelity"]["prior_mode"] == "lossless"
+    assert j2["fidelity"]["lossless"] is True
+
+    calls = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    # 所有调用共享同一个持久会话 ID 与隔离工作目录，每一条 NDJSON 行严格 <= 38 KB（<< 128 KiB）
+    assert len({c["conv_id"] for c in calls}) == 1
+    assert len({c["cwd"] for c in calls}) == 1
+    assert all(all(b <= 38_000 for b in c["line_bytes"]) for c in calls)
+    # 灌书调用使用 --effort low，且零 digest_chunk 摘要调用
+    ingest_calls = [c for c in calls if not c["has_schema"]]
+    assert len(ingest_calls) >= 2 and all(c["effort"] == "low" for c in ingest_calls)
+    assert all("section_summary" not in c["schema_keys"] for c in calls)
+    # 四阶与跨阶综合均在同一个会话里完整看到了全书 4 个首尾暗号与 100% 完整前序
+    o4_call = next(c for c in calls if "revision_directives" in c["schema_keys"])
+    synth_call = next(c for c in calls if "executive_summary" in c["schema_keys"])
+    assert o4_call["resume_id"] == calls[0]["conv_id"]
+    assert o4_call["seen_needles"] == ["ALPHA_CH1", "BETA_CH25", "GAMMA_CH50", "OMEGA_CH70"]
+    assert o4_call["has_o1_full"] is True and synth_call["has_o1_full"] is True
+    assert "ALPHA_CH1,BETA_CH25,GAMMA_CH50,OMEGA_CH70" in j2["orders"]["4"]["current"]["summary"]
+    # 零“高密度语义卡片”降级
+    events_all = " ".join(e["msg"] for e in j2["events"])
+    assert "高密度语义卡片" not in events_all and "精简结构" not in events_all
+    md = job_to_markdown(j2)
+    assert "上下文保真：全量原文无损直读（流式会话） ｜ 100% 完整无损前序（无损全量）" in md
+
+
+def test_agy_session_expired_auto_rebuilds_and_syncs_orders_losslessly(tmp_path, monkeypatch):
+    """模拟次日续跑时原 agy conversation_id 已过期：
+    自动重建新会话、重灌全文并把已完成阶次（0、1 阶）100% 无损同步进新会话，随后无缝完成 2~4 阶与综合。
+    """
+    monkeypatch.setattr(store_mod, "LEGACY_DIRS", [])
+    st = store_mod.JobStore(tmp_path / "data" / "jobs")
+    monkeypatch.setattr("app.pipeline.store", st)
+    state_dir, log_path, _ = _install_stateful_agy(tmp_path, monkeypatch, mode="ok")
+
+    doc = parse_pasted(_make_marker_book(), "会话过期自愈测试书")
+    fake_c = FakeClient("fake")
+    o0 = fake_c.call_tool(tool_name="order_0_genre", schema=ORDERS[0].schema)
+    for k in ("o1", "o2", "o3", "o4"):
+        o0["order_profile"][k].update(presence="显性", score=0.8)
+    o1 = fake_c.call_tool(tool_name="order_1_proof", schema=ORDERS[1].schema)
+    o1["summary"] = "MARKER_O1_FULL_DETAIL: 完整未压缩的一阶论证记录"
+
+    job = st.create({"title": doc.title, "source": doc.source, "media_type": doc.media_type,
+                     "char_count": doc.char_count, "meta": {}, "excerpt": doc.text[:100]},
+                    {"max_rounds": 1, "provider": "agy_cli"}, [o.public() for o in ORDERS])
+    jid = job["id"]
+    # 预置一个指向已过期 conversation_id 的断点（且 state_dir 中没有该文件 → --resume 必然返回 conversation not found）
+    from app.cli_llm import AgyCLIClient
+    segs = AgyCLIClient().split_document_segments(doc.text, system="")
+    st.mutate(jid, lambda j: (
+        j["orders"].update({
+            "0": {"versions": [{"round": 0, "output": o0, "directives": [], "upstream_changed": []}], "current": o0},
+            "1": {"versions": [{"round": 0, "output": o1, "directives": [], "upstream_changed": []}], "current": o1},
+        }),
+        j.__setitem__("checkpoint", {
+            "version": 1,
+            "session": {
+                "mode": "agy_stream", "provider": "agy_cli", "model": "",
+                "total_segments": len(segs), "ingested_segments": len(segs),
+                "conversation_id": "expired-conv-deadbeef",
+                "synced_orders": {"0": "v1", "1": "v1"}, "done": True,
+            },
+            "digest": {"mode": "session", "total_segments": len(segs), "done": True},
+        }),
+        j.update(status="error", error="上次中断"),
+    ))
+
+    # 让 total_segments 与真实 system 对齐，确保先尝试 --resume 旧会话再触发重建
+    from app.orders import FRAMEWORK_PRIMER
+    real_segs = AgyCLIClient().split_document_segments(doc.text, system=FRAMEWORK_PRIMER.format(language=settings.output_language))
+    st.mutate(jid, lambda j: j["checkpoint"]["session"].update(
+        total_segments=len(real_segs), ingested_segments=len(real_segs),
+    ))
+    assert not (state_dir / "expired-conv-deadbeef.json").exists()
+
+    run_job(jid, doc, {"max_rounds": 1, "provider": "agy_cli"}, resume=True)
+    done = st.get(jid)
+    assert done["status"] == "done", done.get("error")
+    assert done["fidelity"]["lossless"] is True
+    assert done["checkpoint"]["session"]["conversation_id"] != "expired-conv-deadbeef"
+    assert any("会话已过期" in e["msg"] and "重建无损全量会话" in e["msg"] for e in done["events"])
+
+    calls = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    # 0、1 阶未重跑；第 2 阶调用时自动把 0、1 阶完整无损同步进了新会话
+    o2_call = next(c for c in calls if "state_variables" in c["schema_keys"])
+    assert o2_call["has_sync_header"] is True and o2_call["has_o1_full"] is True
+    assert o2_call["seen_needles"] == ["ALPHA_CH1", "BETA_CH25", "GAMMA_CH50", "OMEGA_CH70"]
+    assert all("order_profile" not in c["schema_keys"] and "propositions" not in c["schema_keys"] for c in calls)
+
+
+def test_agy_resume_unsupported_falls_back_to_b1_multiline_lossless(tmp_path, monkeypatch):
+    """若旧版 agy CLI 不支持 --resume，自动无缝切入路线 B1（单进程多行 stream-json 无损发送），
+    每行仍严格 <= agy_max_input_bytes 且全书 4 个首尾暗号与完整前序 100% 无损送达。
+    """
+    monkeypatch.setattr(store_mod, "LEGACY_DIRS", [])
+    st = store_mod.JobStore(tmp_path / "data" / "jobs")
+    monkeypatch.setattr("app.pipeline.store", st)
+    _, log_path, _ = _install_stateful_agy(tmp_path, monkeypatch, mode="no_resume")
+
+    doc = parse_pasted(_make_marker_book(), "B1 多行无损降级测试书")
+    job = st.create({"title": doc.title, "source": doc.source, "media_type": doc.media_type,
+                     "char_count": doc.char_count, "meta": {}, "excerpt": doc.text[:100]},
+                    {"max_rounds": 1, "provider": "agy_cli"}, [o.public() for o in ORDERS])
+    run_job(job["id"], doc, {"max_rounds": 1, "provider": "agy_cli"})
+    done = st.get(job["id"])
+    assert done["status"] == "done", done.get("error")
+    assert done["fidelity"]["document_mode"] == "full_multiturn"
+    assert done["fidelity"]["prior_mode"] == "lossless"
+    assert done["fidelity"]["lossless"] is True
+    assert any("单进程多行 stream-json 无损模式（B1）" in e["msg"] for e in done["events"])
+
+    calls = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    o4_call = next(c for c in calls if "revision_directives" in c["schema_keys"])
+    assert o4_call["msg_count"] >= 4  # 自动拆成多条 NDJSON 行无损送达
+    assert all(b <= 38_000 for b in o4_call["line_bytes"])
+    assert o4_call["seen_needles"] == ["ALPHA_CH1", "BETA_CH25", "GAMMA_CH50", "OMEGA_CH70"]
+    assert o4_call["has_o1_full"] is True
+
+
+def test_agy_multiturn_parser_uses_final_turn_and_tracks_cumulative_usage(tmp_path, monkeypatch):
+    """单进程多行 stream-json 协议单元测试：
+    忽略前序 OK 轮、精确提取末轮 JSON、按末轮累计值记账（绝不重复累加多轮 usage）。
+    """
+    _install_stateful_agy(tmp_path, monkeypatch, mode="ok")
+    c = llm.make_client()
+    big_doc = "<document>\n[ALPHA_CH1]\n" + ("这是多轮无损流式解析测试正文。" * 2500) + "\n[OMEGA_CH70]\n</document>"
+    out = c.call_tool(
+        system="SYS", document=big_doc, prompt="## 本阶：测试\n请返回结构化结果。",
+        tool_name="order_1_proof", tool_description="证明", schema=ORDERS[1].schema,
+    )
+    assert "MARKER_O1_FULL_DETAIL" in out["summary"]
+    # 累计 usage 取自最后一轮（1000 * turns），不应把第 1..N 轮重复叠加成 N*(N+1)/2 倍
+    log_path = tmp_path / "stateful_calls.jsonl"
+    rec = json.loads(log_path.read_text(encoding="utf-8").splitlines()[-1])
+    assert rec["msg_count"] >= 3
+    assert all(b <= 38_000 for b in rec["line_bytes"])
+    assert c.usage["input_tokens"] == 1000 * rec["msg_count"]
+    assert c.usage["calls"] == 1
+
+
+def test_agy_session_model_handoff_opens_fresh_session_and_syncs_orders(tmp_path, monkeypatch):
+    """中途在 agy_cli 下换模型继续（model-A → model-B）：
+    自动为新模型重建独立无损会话，并将已完成阶次（0、1 阶）完整同步进新会话，绝不混用旧模型会话。
+    """
+    monkeypatch.setattr(store_mod, "LEGACY_DIRS", [])
+    st = store_mod.JobStore(tmp_path / "data" / "jobs")
+    monkeypatch.setattr("app.pipeline.store", st)
+    _, log_path, _ = _install_stateful_agy(tmp_path, monkeypatch, mode="ok")
+
+    doc = parse_pasted(_make_marker_book(), "换模型会话接力测试")
+    fake_c = FakeClient("fake")
+    o0 = fake_c.call_tool(tool_name="order_0_genre", schema=ORDERS[0].schema)
+    for k in ("o1", "o2", "o3", "o4"):
+        o0["order_profile"][k].update(presence="显性", score=0.8)
+    o1 = fake_c.call_tool(tool_name="order_1_proof", schema=ORDERS[1].schema)
+    o1["summary"] = "MARKER_O1_FULL_DETAIL: 模型A产出的完整一阶"
+
+    job = st.create({"title": doc.title, "source": doc.source, "media_type": doc.media_type,
+                     "char_count": doc.char_count, "meta": {}, "excerpt": doc.text[:100]},
+                    {"max_rounds": 1, "provider": "agy_cli", "model": "model-B"}, [o.public() for o in ORDERS])
+    jid = job["id"]
+    st.mutate(jid, lambda j: (
+        j["orders"].update({
+            "0": {"versions": [{"round": 0, "output": o0, "directives": [], "upstream_changed": []}], "current": o0},
+            "1": {"versions": [{"round": 0, "output": o1, "directives": [], "upstream_changed": []}], "current": o1},
+        }),
+        j.__setitem__("checkpoint", {
+            "version": 1,
+            "session": {
+                "mode": "agy_stream", "provider": "agy_cli", "model": "model-A",
+                "total_segments": 6, "ingested_segments": 6,
+                "conversation_id": "conv-of-model-a", "synced_orders": {"0": "v1", "1": "v1"}, "done": True,
+            },
+            "digest": {"mode": "session", "total_segments": 6, "done": True},
+        }),
+        j.update(status="error", error="模型 A 额度耗尽"),
+    ))
+
+    run_job(jid, doc, {"max_rounds": 1, "provider": "agy_cli", "model": "model-B"}, resume=True)
+    done = st.get(jid)
+    assert done["status"] == "done", done.get("error")
+    assert done["checkpoint"]["session"]["model"] == "model-B"
+    assert done["checkpoint"]["session"]["conversation_id"] != "conv-of-model-a"
+    assert done["fidelity"]["lossless"] is True
+
+    calls = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    o2_call = next(c for c in calls if "state_variables" in c["schema_keys"])
+    assert o2_call["has_sync_header"] is True and o2_call["has_o1_full"] is True
+    assert o2_call["seen_needles"] == ["ALPHA_CH1", "BETA_CH25", "GAMMA_CH50", "OMEGA_CH70"]

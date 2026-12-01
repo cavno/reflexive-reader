@@ -39,8 +39,13 @@ from typing import Any
 from .config import CLI_STRIP_ENV, settings
 from .llm import Cancelled, LLMError, _BaseClient, extract_json, schema_instruction
 
-NO_TOOLS_NOTE = ("【执行约束】你现在只是一个文本分析器：不要运行任何命令、不要读写或搜索任何文件、不要联网，"
-                 "所需材料已全部包含在本消息中，直接作答。")
+NO_TOOLS_NOTE = (
+    "【执行约束 · 严禁调用任何工具】你现在只是一个纯文本结构化分析器：严禁调用 run_command、"
+    "view_file、list_dir、find_by_name、grep_search 或任何终端/文件/浏览器工具；"
+    "不要运行任何命令、不要检查工作目录、不要读写或搜索任何文件、不要联网。"
+    "本任务没有自定义分析工具可供调用，所需材料已全部包含在本消息中，请直接以纯文本输出一个完整的 JSON 对象。"
+)
+NO_TOOLS_TOP = "【重要模式声明】纯文本结构化分析模式：严禁调用任何命令行、文件或浏览器工具，直接输出 JSON 文本。"
 
 # 常见失败信号 → 中文提示（按顺序匹配，更具体的错误放前面，避免宽泛词误伤）
 FAILURE_HINTS = (
@@ -372,8 +377,8 @@ class _CLIClient(_BaseClient):
 
     @staticmethod
     def compose(system: str, document: str | None, prompt: str, extra: str = "") -> str:
-        """把系统设定、原文、阶次任务拼成一条消息（经 stdin 传入）。"""
-        parts = [f"<system_instructions>\n{system}\n</system_instructions>"] if system else []
+        """把系统设定、原文、阶次任务拼成一条消息（经 stdin 传入）；首尾夹心声明严禁调用 CLI 工具。"""
+        parts = [f"<system_instructions>\n{NO_TOOLS_TOP}\n\n{system}\n</system_instructions>"] if system else []
         if document:
             parts.append(document)
         parts.append(f"<task>\n{prompt}{extra}\n</task>")
@@ -398,9 +403,36 @@ class _CLIClient(_BaseClient):
                     continue
                 raise
 
+    def _build_repair_prompt(self, task: str, schema: dict, exc: "_NotJSON") -> str:
+        if exc.tool_denied:
+            tools_str = "、".join(exc.tool_denied)
+            self._emit(f"{self.label} 模型尝试调用内置工具（{tools_str}）被无头模式自动拒绝，正在追加严禁工具约束后重试…")
+            warn = (
+                f"【严重警告：严禁调用任何工具】你上一次尝试调用了工具（{tools_str}），"
+                "在无头模式下所有工具均被自动拒绝并导致空输出！绝对不要运行任何命令、不要检查工作目录、"
+                "不要调用任何工具，直接把完整的 JSON 对象作为纯文本回复输出。"
+            )
+            return f"{warn}\n\n{task}{schema_instruction(schema)}\n\n{warn}"
+        return (f"{task}{schema_instruction(schema)}\n\n【注意】你上一次的输出无法解析为 JSON（{exc}）。"
+                "请直接输出一个完整、合法的 JSON 对象，不要包含多余说明，也不要调用任何工具。")
+
+    def _final_not_json_error(self, exc1: "_NotJSON", exc2: "_NotJSON") -> LLMError:
+        detail = exc2.detail or exc1.detail or self._last_raw_detail or None
+        denied = exc2.tool_denied or exc1.tool_denied
+        if denied:
+            tools_str = "、".join(denied)
+            return LLMError(
+                f"{self.label} 模型两次尝试调用内置工具（{tools_str}）被无头模式自动拒绝，未产生输出。"
+                "已保存断点：可点“换模型继续”切换其他模型接力，或在“网页设置”更换该 CLI 的模型后点“继续剖析”。",
+                kind="invalid_output",
+                detail=detail,
+            )
+        return LLMError(f"{self.label} 两次输出都不是合法 JSON：{exc2}", kind="invalid_output", detail=detail)
+
     def call_tool(self, *, system: str, document: str | None, prompt: str, tool_name: str,
                   tool_description: str, schema: dict, max_tokens: int | None = None) -> dict:
-        task = f"{prompt}\n\n（本次输出对应结构：{tool_name} —— {tool_description}）"
+        # CLI 后端没有自定义分析工具（order_* 等），不向模型暴露 snake_case 工具名，避免诱发模型去搜目录或调命令
+        task = f"{prompt}\n\n（输出结构说明：{tool_description}；请直接输出符合要求的 JSON 对象。）"
         native_not_json: _NotJSON | None = None
         if self.native_schema:
             try:
@@ -408,38 +440,28 @@ class _CLIClient(_BaseClient):
             except _SchemaUnsupported:
                 self.native_schema = False  # 本 CLI 版本/模型不支持原生 Schema：之后都用提示词 JSON
             except _NotJSON as exc:
-                # CLI 接受了原生 Schema，但本次输出为空/非 JSON/被截断：
+                # CLI 接受了原生 Schema，但本次输出为空/非 JSON/被截断/违规调工具：
                 # 不永久关闭 native_schema，只做一次带显式 Schema 与修复指令的重试（避免 1 次故障烧 3 倍额度）
                 native_not_json = exc
 
         if native_not_json is not None:
-            fix = (f"{task}{schema_instruction(schema)}\n\n【注意】你上一次的输出无法解析为 JSON（{native_not_json}）。"
-                   "请直接输出一个完整、合法的 JSON 对象，不要包含多余说明，也不要调用任何工具。")
+            fix = self._build_repair_prompt(task, schema, native_not_json)
             self.repaired = getattr(self, "repaired", 0) + 1
             try:
                 return self._run_transient(lambda: self._call_text(system, document, fix))
             except _NotJSON as exc2:
-                raise LLMError(
-                    f"{self.label} 两次输出都不是合法 JSON：{exc2}",
-                    kind="invalid_output",
-                    detail=exc2.detail or native_not_json.detail or self._last_raw_detail or None,
-                ) from None
+                raise self._final_not_json_error(native_not_json, exc2) from None
 
         try:
             return self._run_transient(lambda: self._call_text(system, document, task + schema_instruction(schema)))
         except _NotJSON as exc:
-            # 修复重试一次：明确告知上次输出不是合法 JSON
-            fix = (f"{task}{schema_instruction(schema)}\n\n【注意】你上一次的输出无法解析为 JSON（{exc}）。"
-                   "这一次只输出一个完整、合法的 JSON 对象，不要调用任何工具。")
+            # 修复重试一次：明确告知上次输出不是合法 JSON（或违规调工具）
+            fix = self._build_repair_prompt(task, schema, exc)
             self.repaired = getattr(self, "repaired", 0) + 1  # 供健康检测标记“降级可用”
             try:
                 return self._run_transient(lambda: self._call_text(system, document, fix))
             except _NotJSON as exc2:
-                raise LLMError(
-                    f"{self.label} 两次输出都不是合法 JSON：{exc2}",
-                    kind="invalid_output",
-                    detail=exc2.detail or exc.detail or self._last_raw_detail or None,
-                ) from None
+                raise self._final_not_json_error(exc, exc2) from None
 
     # 子类实现
     def _call_native(self, system: str, document: str | None, task: str, schema: dict) -> dict:
@@ -463,9 +485,10 @@ class _SchemaUnsupported(Exception):
 
 
 class _NotJSON(Exception):
-    def __init__(self, message: str = "", *, detail: str = ""):
+    def __init__(self, message: str = "", *, detail: str = "", tool_denied: list[str] | None = None):
         super().__init__(message)
         self.detail = detail
+        self.tool_denied = list(tool_denied or [])
 
 
 # ---------------------------------------------------------------- Claude Code
@@ -696,6 +719,7 @@ class AgyCLIClient(_CLIClient):
         result: dict | None = None
         stream_texts: list[str] = []
         stream_errors: list[str] = []
+        denied_tools: list[str] = []
         events_seen: list[str] = []
         raw_events_tail: list[str] = []
         for line in (proc.stdout or "").splitlines():
@@ -728,6 +752,13 @@ class AgyCLIClient(_CLIClient):
             ):
                 result = _agy_merge_result(result, ev)  # 兼容：某些版本/参数下直接输出 json 信封
             else:
+                if ev_name == "step_update":
+                    su = ev.get("step_update")
+                    if isinstance(su, dict) and str(su.get("step_type") or "").lower() == "tool":
+                        if str(su.get("state") or "").upper() in ("ERROR", "DENIED", "CANCELLED"):
+                            tname = str(su.get("tool_name") or (su.get("tool_info") or {}).get("name") or "tool")
+                            if tname and tname not in denied_tools:
+                                denied_tools.append(tname)
                 delta = _agy_delta_text(ev)
                 if delta:
                     stream_texts.append(delta)
@@ -758,6 +789,18 @@ class AgyCLIClient(_CLIClient):
                 kind="blocked",
                 detail="\n".join(raw_events_tail),
             )
+        # 识别无头模式下模型违规调工具导致的自动拒绝（result.denied_actions / stderr auto-denied）
+        da = result.get("denied_actions")
+        if isinstance(da, list):
+            for item in da:
+                tname = (item.get("tool_name") or item.get("tool") or item.get("action") or item.get("name")) \
+                    if isinstance(item, dict) else str(item or "")
+                tname = str(tname or "").strip()
+                if tname and tname not in denied_tools:
+                    denied_tools.append(tname)
+        stderr_low = (proc.stderr or "").lower()
+        if not denied_tools and ("auto-denied" in stderr_low or ("no output produced" in stderr_low and "permission" in stderr_low)):
+            denied_tools.append("内置工具")
         # 避免空的 result={} 被默认当成 SUCCESS 而误报“模型输出不是 JSON：”
         if not raw_status and not result.get("structured_output") and not result.get("response") and not stream_joined:
             raise self._fail(proc, f"result 事件为空（输入 {len(composed):,} 字符；事件：{','.join(events_seen[-6:]) or '无'}）")
@@ -766,9 +809,11 @@ class AgyCLIClient(_CLIClient):
         out_env["_input_chars"] = len(composed)
         out_env["_usage_tuple"] = (in_tok, out_tok, think_tok)
         out_env["_stop_reason"] = stop_reason
+        out_env["_denied_tools"] = denied_tools
         summary_diag = (
             f"input_chars={len(composed)}, tokens(in={in_tok},out={out_tok},think={think_tok}), "
             f"turns={result.get('num_turns')}, status={raw_status or 'missing'}"
+            + (f", denied={','.join(denied_tools)}" if denied_tools else "")
             + (f", stop={stop_reason}" if stop_reason else "")
             + f", events={','.join(events_seen[-8:]) or 'none'}"
         )
@@ -809,6 +854,13 @@ class AgyCLIClient(_CLIClient):
             except LLMError:
                 continue
         if not candidates:
+            denied_tools = list(data.get("_denied_tools") or [])
+            if denied_tools:
+                raise _NotJSON(
+                    f"模型尝试调用工具（{'、'.join(denied_tools)}）被无头模式自动拒绝，未产生输出",
+                    detail=diag,
+                    tool_denied=denied_tools,
+                )
             in_tok, out_tok, think_tok = data.get("_usage_tuple") or (0, 0, 0)
             stop_reason = str(data.get("_stop_reason") or "")
             if out_tok == 0 and think_tok > 0 or stop_reason == "MAX_TOKENS":

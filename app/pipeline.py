@@ -469,7 +469,7 @@ class Pipeline:
                      f"核心问题：{order.question}\n\n{order.instructions}")
         if order.level > 0:
             parts.append(STRICT_RULES)
-        parts.append(f"请调用工具 `{order.tool_name}` 返回结果。")
+        parts.append("请严格按要求的结构化格式返回完整分析结果。")
         return "\n\n".join(parts)
 
     # ------------------------------------------------------------ order runs
@@ -644,7 +644,7 @@ class Pipeline:
                      else {"原文缺席（已跳过，未分析）": self.skipped[lvl].get("reason")})
                     for lvl in range(5)}) +
                 "\n\n## 反身迭代历史\n" + _j(self.rounds) + "\n\n" + SYNTHESIS["instructions"] +
-                f"\n\n请调用工具 `{SYNTHESIS['tool_name']}` 返回结果。"
+                "\n\n请严格按要求的结构化格式返回跨阶综合结果。"
             )
             synthesis = self.call(tool_name=SYNTHESIS["tool_name"], tool_description=SYNTHESIS["tool_description"],
                                   schema=SYNTHESIS["schema"], prompt=synth_prompt)

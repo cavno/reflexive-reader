@@ -31,7 +31,7 @@ SOURCES_DIRNAME = "sources"
 HASH_RE = re.compile(r"^[0-9a-f]{16}$")
 EXAMPLES_DIR = ROOT / "examples"
 LEGACY_DIRS = [ROOT / "data" / "jobs"]
-INDEX_VERSION = 4  # 3：摘要新增 doc_hash / structure / presence / error_kind；4：新增 visibility
+INDEX_VERSION = 5  # 3：摘要新增 doc_hash / structure / presence / error_kind；4：新增 visibility；5：新增 resumable
 LIVE = ("queued", "running")
 
 
@@ -149,7 +149,12 @@ class JobStore:
                 job["id"] = jid
             dirty = self._backfill_hash(job, self.dir / f"{jid}.txt")
             if job.get("status") in LIVE:
-                job["status"], job["error"] = "error", "服务重启时任务中断。"
+                prev_stage = job.get("stage") or ""
+                job["status"] = "error"
+                job["error"] = "服务重启时任务中断（已保存断点，可点击“继续剖析”恢复）。"
+                if prev_stage:
+                    cp = job.setdefault("checkpoint", {})
+                    cp["interrupted"] = {"at": now(), "stage": prev_stage, "reason": "server_restart"}
                 dirty = True
             if dirty:
                 self._write(job)
@@ -373,8 +378,62 @@ class JobStore:
     def cancel(self, job_id: str) -> None:
         self._cancel.add(job_id)
 
+    def clear_cancel(self, job_id: str) -> None:
+        self._cancel.discard(job_id)
+
     def is_cancelled(self, job_id: str) -> bool:
         return job_id in self._cancel
+
+    def prepare_resume(self, job_id: str, *, provider: str = "", model: str = "",
+                       max_rounds: int = 0, event_msg: str = "") -> tuple[dict | None, str, int]:
+        """原子地将中断任务切换为排队恢复状态，避免并发重复点击。
+        返回 (job副本或None, 错误消息, HTTP状态码)。"""
+        with self._lock:
+            job = self._full(job_id)
+            if not job:
+                return None, "记录不存在。", 404
+            if job.get("example"):
+                return None, "内置示例不能恢复执行。", 400
+            if job.get("status") in LIVE:
+                return None, "任务已在运行或排队中。", 409
+            if job.get("status") == "done" and job.get("synthesis"):
+                return None, "该任务已全部完成，无需继续。", 400
+
+            self._cancel.discard(job_id)
+            opts = job.setdefault("options", {})
+            old_p = str(opts.get("provider") or "")
+            old_m = str(opts.get("model") or "")
+            new_p = provider or old_p
+            new_m = model if provider or model else old_m
+            if (new_p != old_p or new_m != old_m) and (new_p or new_m):
+                opts.setdefault("original_provider", old_p)
+                opts.setdefault("original_model", old_m)
+                opts["provider"] = new_p
+                opts["model"] = new_m
+                cp = job.setdefault("checkpoint", {})
+                cp.setdefault("handoffs", []).append({
+                    "at": now(),
+                    "from_provider": old_p,
+                    "from_model": old_m,
+                    "to_provider": new_p,
+                    "to_model": new_m,
+                    "from_stage": (cp.get("interrupted") or {}).get("stage") or job.get("stage") or "",
+                })
+            if max_rounds > 0:
+                opts["max_rounds"] = max(1, min(6, int(max_rounds)))
+
+            job["status"] = "queued"
+            job["stage"] = "排队中（准备从断点继续）"
+            job["error"] = None
+            job["error_kind"] = None
+            job["error_status"] = None
+            job["error_detail"] = None
+            if event_msg:
+                job.setdefault("events", []).append({"t": now(), "msg": event_msg, "level": "info"})
+            job["updated_at"] = now()
+            self._live[job_id] = job
+            self._save(job)
+            return copy.deepcopy(job), "", 200
 
     # ---------------------------------------------------------------- 资料库整理
     def update_library(self, job_id: str, patch: dict) -> dict:

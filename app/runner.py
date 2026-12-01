@@ -16,7 +16,7 @@ _slots = threading.BoundedSemaphore(settings.max_concurrent_jobs)
 _cli_locks: dict[str, threading.Lock] = {p: threading.Lock() for p in CLI_PROVIDERS}
 
 
-def _worker(job_id: str, doc: Document, options: dict) -> None:
+def _worker(job_id: str, doc: Document, options: dict, resume: bool = False) -> None:
     provider = options.get("provider") or settings.provider
     lock = _cli_locks.get(provider)
     try:
@@ -24,14 +24,15 @@ def _worker(job_id: str, doc: Document, options: dict) -> None:
             lock.acquire()
         with _slots:
             if store.is_cancelled(job_id):
-                store.update(job_id, status="error", error="已取消。", stage="已取消")
+                store.update(job_id, status="error", error="已暂停/取消（已保存断点，可随时点击“继续剖析”恢复）。",
+                             stage="已暂停")
                 return
-            run_job(job_id, doc, options)
+            run_job(job_id, doc, options, resume=resume)
     finally:
         if lock:
             lock.release()
 
 
-def submit(job_id: str, doc: Document, options: dict) -> None:
-    store.update(job_id, stage="排队中（等待空闲槽位）")
-    threading.Thread(target=_worker, args=(job_id, doc, options), daemon=True).start()
+def submit(job_id: str, doc: Document, options: dict, *, resume: bool = False) -> None:
+    store.update(job_id, stage="排队中（准备从断点继续）" if resume else "排队中（等待空闲槽位）")
+    threading.Thread(target=_worker, args=(job_id, doc, options, resume), daemon=True).start()

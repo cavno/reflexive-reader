@@ -172,6 +172,7 @@ def summarize(job: dict) -> dict:
         "structure": _clean_str(syn.get("order_structure_verdict") or o0.get("order_structure"), 120),
         "presence": _presence_map(job),
         "error_kind": job.get("error_kind") or "",
+        "resumable": job.get("status") == "error" and not bool(job.get("example")),
         # 记录上单独设置的可见性（public / private）；空串 = 跟随 .env 的 DEFAULT_VISIBILITY（见 auth.visibility_of）
         "visibility": job.get("visibility") if job.get("visibility") in VISIBILITIES else "",
         **{k: lib[k] for k in ("shelf", "tags", "starred")},

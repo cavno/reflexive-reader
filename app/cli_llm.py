@@ -28,18 +28,21 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from .config import CLI_STRIP_ENV, settings
-from .llm import LLMError, _BaseClient, extract_json, schema_instruction
+from .llm import Cancelled, LLMError, _BaseClient, extract_json, schema_instruction
 
 NO_TOOLS_NOTE = ("【执行约束】你现在只是一个文本分析器：不要运行任何命令、不要读写或搜索任何文件、不要联网，"
                  "所需材料已全部包含在本消息中，直接作答。")
 
-# 常见失败信号 → 中文提示（按顺序匹配，命中第一个即用）
+# 常见失败信号 → 中文提示（按顺序匹配，更具体的错误放前面，避免宽泛词误伤）
 FAILURE_HINTS = (
     (("location is not supported", "not available in your location", "not currently available in your",
       "unsupported_country", "eligibility check failed"),
@@ -54,14 +57,37 @@ FAILURE_HINTS = (
      "或运行 gemini-api whoami 查看 gemini-api 实际读到的是哪一个密钥"),
     (("not logged in", "please run /login", "login required", "please log in", "auth login",
       "no auth", "set an auth method", "authentication", "unauthorized", "401", "invalid api key",
-      "oauth"),
+      "oauth", "refresh_token", "token expired", "token has been revoked"),
      "CLI 未登录或登录已过期：请以运行本程序的同一个系统用户，在终端执行一次 claude / codex login / agy 完成登录"),
-    (("usage limit", "rate limit", "quota", "limit reached", "too many requests", "429", "resource_exhausted",
-      "exceeded"),
-     "订阅额度或速率已达上限：等待额度重置后再试，或换用更轻的模型（*_CLI_MODEL），或减少反身迭代轮数"),
-    (("prompt is too long", "context length", "context window", "too many tokens", "maximum context"),
-     "原文超出该模型上下文：在 .env 中调小 MAX_DIRECT_CHARS（如 120000）让程序先分块摘要"),
+    (("prompt is too long", "context length", "context_length", "context window", "too many tokens",
+      "maximum context", "exceeds the context", "input is too long", "request too large", "payload too large"),
+     "原文超出该模型上下文：在“网页设置”或 .env 中调小 MAX_DIRECT_CHARS（如 100000~120000）让程序先分块摘要"),
+    (("deadline exceeded", "deadline_exceeded", "timed out", "timeout", "etimedout"),
+     "请求超时：已保存断点，可直接点“继续剖析”；若频繁超时可在“网页设置”中调大 CLI_TIMEOUT 或调小 MAX_DIRECT_CHARS"),
+    (("usage limit", "hit your limit", "rate limit", "rate_limit", "quota", "limit reached",
+      "too many requests", "429", "resource_exhausted", "exhausted your capacity", "usage_limit_reached",
+      "try again at", "insufficient_quota", "quota exceeded", "limit exceeded"),
+     "订阅额度或速率已达上限：已保存断点，等额度重置后点“继续剖析”即可从中断处续跑，或点“换模型继续”切换其他模型接力"),
+    (("stream disconnected", "connection reset", "econnreset", "connection closed", "broken pipe",
+      "socket hang up", "unexpected eof", "fetch failed", "connection refused", "econnrefused",
+      "network is unreachable"),
+     "网络连接中断或上游流断开：已保存断点，点“继续剖析”即可从中断处续跑，无需从头开始"),
 )
+
+_ERROR_LINE_KEYS = ("error", "exception", "failed", "limit", "quota", "429", "500", "502", "503", "504",
+                    "unauthorized", "401", "403", "disconnected", "exceeded", "invalid", "denied",
+                    "refused", "resource_exhausted", "timed out", "timeout", "unavailable", "overloaded",
+                    "not logged in", "authentication", "try again")
+
+# 仅在短回复里检测“CLI/模型把错误文本写进了普通回复”——避免误伤正常的长篇分析散文
+_EMBEDDED_ERROR_KEYS = ("resource_exhausted", "usage limit", "hit your limit", "rate limit", "quota exceeded",
+                        "insufficient_quota", "too many requests", "not logged in", "please run /login",
+                        "authentication required", "unauthorized", "permission_denied", "location is not supported",
+                        "not currently available in your", "eligibility check failed", "context_length_exceeded",
+                        "prompt is too long", "maximum context length", "service unavailable", "model is overloaded",
+                        "try again at", "exhausted your capacity", "token expired", "invalid api key")
+
+_TRANSIENT_KINDS = frozenset({"rate_limited", "overloaded", "server_error", "network"})
 
 
 def failure_hint(text: str) -> str:
@@ -70,6 +96,57 @@ def failure_hint(text: str) -> str:
         if any(k in low for k in keys):
             return hint
     return ""
+
+
+def _strip_echoed_prompt(text: str) -> str:
+    """Codex CLI（codex exec）会在 stderr 中完整回显 stdin 传入的提示词，
+    紧接着才打印 `warning: Codex could not ...` 与真正报错。
+    先剥离回显的提示词（到最后一次 NO_TOOLS_NOTE 或 </task> 为止），避免报错被提示词冲掉。"""
+    if not text:
+        return ""
+    for marker in (NO_TOOLS_NOTE, "</task>"):
+        idx = text.rfind(marker)
+        if idx >= 0:
+            after = text[idx + len(marker):].strip()
+            if after:
+                return after
+    return text
+
+
+def _extract_error_lines(text: str, limit: int = 900) -> str:
+    """从冗长的 CLI 日志中优先摘出真正的报错行；剥离回显提示词，并始终保留末尾（而非从头截断）。"""
+    clean = _strip_echoed_prompt(text or "")
+    if not clean:
+        return ""
+    lines = [ln.strip() for ln in clean.splitlines() if ln.strip()]
+    picked = [ln for ln in lines if any(k in ln.lower() for k in _ERROR_LINE_KEYS)]
+    if picked:
+        joined = " | ".join(picked[-8:])
+        s = " ".join(joined.split())
+        return s[-limit:] if len(s) > limit else s
+    s = " ".join(clean[-2000:].split())
+    return s[-limit:] if len(s) > limit else s
+
+
+def _detect_embedded_error(label: str, text: str) -> LLMError | None:
+    """某些 CLI 在触发额度/地区/认证/上下文限制时仍以退出码 0 把报错写进 response 文本。
+    在当成“输出不是 JSON”重试前先识别，避免白白重试或误归为 invalid_output。"""
+    s = (text or "").strip()
+    if not s or len(s) > 1500:
+        return None
+    low = s.lower()
+    if not any(k in low for k in _EMBEDDED_ERROR_KEYS):
+        return None
+    from .health import classify
+    kind = classify(s)
+    if kind in ("unknown", "invalid_output"):
+        return None
+    hint = failure_hint(s)
+    return LLMError(
+        f"{label} 调用失败{('：' + hint) if hint else ''}。输出：{s[:600]}",
+        kind=kind,
+        detail=s[:2000],
+    )
 
 
 def strict_schema(schema: dict) -> dict:
@@ -128,10 +205,44 @@ def load_json_blob(text: str) -> dict:
     raise LLMError(f"CLI 输出无法解析为 JSON：{s[:400]}", kind="invalid_output")
 
 
+def _terminate_proc(proc: subprocess.Popen) -> None:
+    """尽量干净地终止子进程及其整个进程组，避免 node/CLI 子进程残留占锁。"""
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGTERM)
+        else:
+            proc.terminate()
+    except OSError:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=2.0)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except OSError:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 class _CLIClient(_BaseClient):
-    """CLI 后端公共部分：子进程执行、环境变量清理、超时、错误提示、JSON 修复重试。"""
+    """CLI 后端公共部分：可中断子进程执行、环境变量清理、超时、瞬态退避重试、错误提示、JSON 修复重试。"""
 
     command = ""
+    cli_retry_attempts = 3  # 仅对瞬态故障（限流/过载/服务端错误/断流）自动重试；额度耗尽立刻失败保存断点
     _seq = itertools.count(1)
 
     def __init__(self, model: str | None = None):
@@ -148,6 +259,7 @@ class _CLIClient(_BaseClient):
             os.makedirs(base, exist_ok=True)
         self.workdir = Path(tempfile.mkdtemp(prefix=f"rr-{self.provider}-", dir=base))
         self.native_schema = True
+        self._last_raw_detail = ""
 
     def __del__(self):
         workdir = getattr(self, "workdir", None)
@@ -158,23 +270,105 @@ class _CLIClient(_BaseClient):
     def _env(self) -> dict:
         return cli_env(self.provider)
 
+    def _retry_delay(self, attempt: int) -> float:
+        return (3.0, 8.0, 15.0)[min(attempt, 2)]
+
     def _run(self, args: list[str], stdin: str) -> subprocess.CompletedProcess:
+        if self._is_cancelled():
+            raise Cancelled()
+        cmd = [self.exe, *args]
         try:
-            return subprocess.run([self.exe, *args], input=stdin, capture_output=True, text=True,
-                                  encoding="utf-8", errors="replace", cwd=self.workdir, env=self._env(),
-                                  timeout=settings.cli_timeout)
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=self.workdir,
+                env=self._env(),
+                start_new_session=(os.name == "posix"),
+            )
         except FileNotFoundError:
             raise LLMError(f"无法启动 {self.exe}：文件不存在或没有执行权限", kind="not_configured") from None
-        except subprocess.TimeoutExpired:
-            raise LLMError(f"{self.label} 超过 {settings.cli_timeout} 秒未完成：可在 .env 调大 CLI_TIMEOUT，"
-                           "或调小 MAX_DIRECT_CHARS 减少每次送入的原文", kind="timeout") from None
+
+        out_buf: list[bytes] = []
+        err_buf: list[bytes] = []
+        stdin_bytes = (stdin or "").encode("utf-8", errors="replace")
+
+        def _feed() -> None:
+            try:
+                if proc.stdin:
+                    if stdin_bytes:
+                        proc.stdin.write(stdin_bytes)
+                    proc.stdin.close()
+            except OSError:
+                pass
+
+        def _drain(stream, bucket: list[bytes]) -> None:
+            try:
+                if stream:
+                    bucket.append(stream.read())
+                    stream.close()
+            except OSError:
+                pass
+
+        t_in = threading.Thread(target=_feed, daemon=True)
+        t_out = threading.Thread(target=_drain, args=(proc.stdout, out_buf), daemon=True)
+        t_err = threading.Thread(target=_drain, args=(proc.stderr, err_buf), daemon=True)
+        t_in.start()
+        t_out.start()
+        t_err.start()
+
+        deadline = time.monotonic() + settings.cli_timeout
+        try:
+            while proc.poll() is None:
+                if self._is_cancelled():
+                    _terminate_proc(proc)
+                    raise Cancelled()
+                if time.monotonic() > deadline:
+                    _terminate_proc(proc)
+                    raise LLMError(
+                        f"{self.label} 超过 {settings.cli_timeout} 秒未完成：可在“网页设置”或 .env 调大 CLI_TIMEOUT，"
+                        "或调小 MAX_DIRECT_CHARS 减少每次送入的原文（已保存断点，稍后可点“继续剖析”）",
+                        kind="timeout",
+                    )
+                time.sleep(0.15)
+        finally:
+            t_out.join(timeout=2.0)
+            t_err.join(timeout=2.0)
+            t_in.join(timeout=1.0)
+
+        stdout = b"".join(out_buf).decode("utf-8", errors="replace")
+        stderr = b"".join(err_buf).decode("utf-8", errors="replace")
+        return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
     def _fail(self, proc: subprocess.CompletedProcess, detail: str = "") -> LLMError:
-        tail = " ".join(((detail or "") + " " + (proc.stderr or "")[-1500:] + " " + (proc.stdout or "")[-800:])
-                        .split())[:900]
+        clean_err = _strip_echoed_prompt(proc.stderr or "")
+        clean_out = _strip_echoed_prompt(proc.stdout or "")
+        err_part = _extract_error_lines(clean_err, 750)
+        out_part = _extract_error_lines(clean_out, 400)
+        pieces = [p for p in (detail.strip(), err_part, out_part) if p]
+        merged = " ".join(" ".join(pieces).split())
+        # 优先保留 detail + stderr 末尾报错，绝不再把真正报错截在 900 字符之外
+        if len(merged) > 900:
+            head = detail.strip()[:260]
+            tail = f"{head} … {merged[-(900 - len(head) - 3):]}" if head and not merged.endswith(head) else merged[-900:]
+        else:
+            tail = merged
         hint = failure_hint(tail)
-        return LLMError(f"{self.label} 调用失败（退出码 {proc.returncode}）{('：' + hint) if hint else ''}。"
-                        f"输出：{tail or '（无）'}")
+        raw_parts = []
+        if detail.strip():
+            raw_parts.append(f"[detail] {detail.strip()[:800]}")
+        if clean_err.strip():
+            raw_parts.append(f"[stderr] {clean_err.strip()[-2000:]}")
+        if clean_out.strip():
+            raw_parts.append(f"[stdout] {clean_out.strip()[-1000:]}")
+        raw_detail = "\n".join(raw_parts)[:3500]
+        self._last_raw_detail = raw_detail
+        return LLMError(
+            f"{self.label} 调用失败（退出码 {proc.returncode}）{('：' + hint) if hint else ''}。"
+            f"输出：{tail or '（无）'}",
+            detail=raw_detail or None,
+        )
 
     @staticmethod
     def compose(system: str, document: str | None, prompt: str, extra: str = "") -> str:
@@ -186,25 +380,66 @@ class _CLIClient(_BaseClient):
         parts.append(NO_TOOLS_NOTE)
         return "\n\n".join(parts)
 
+    def _run_transient(self, fn):
+        """对瞬态故障（限流/过载/5xx/网络断流）做有限次指数退避重试；
+        对硬性错误（订阅额度耗尽/未登录/地区不支持/上下文超限/不支持 Schema）立刻抛出。"""
+        from .health import classify
+
+        limit = max(1, min(self.max_attempts, self.cli_retry_attempts))
+        for attempt in range(limit):
+            try:
+                return fn()
+            except LLMError as exc:
+                kind = classify(exc)
+                if kind in _TRANSIENT_KINDS and attempt + 1 < limit:
+                    wait = self._retry_delay(attempt)
+                    self._emit(f"{self.label} 遇到临时故障（{kind}），{wait:.0f} 秒后自动重试（第 {attempt + 2}/{limit} 次）…")
+                    self._sleep(wait)
+                    continue
+                raise
+
     def call_tool(self, *, system: str, document: str | None, prompt: str, tool_name: str,
                   tool_description: str, schema: dict, max_tokens: int | None = None) -> dict:
         task = f"{prompt}\n\n（本次输出对应结构：{tool_name} —— {tool_description}）"
+        native_not_json: _NotJSON | None = None
         if self.native_schema:
             try:
-                return self._call_native(system, document, task, schema)
+                return self._run_transient(lambda: self._call_native(system, document, task, schema))
             except _SchemaUnsupported:
                 self.native_schema = False  # 本 CLI 版本/模型不支持原生 Schema：之后都用提示词 JSON
+            except _NotJSON as exc:
+                # CLI 接受了原生 Schema，但本次输出为空/非 JSON/被截断：
+                # 不永久关闭 native_schema，只做一次带显式 Schema 与修复指令的重试（避免 1 次故障烧 3 倍额度）
+                native_not_json = exc
+
+        if native_not_json is not None:
+            fix = (f"{task}{schema_instruction(schema)}\n\n【注意】你上一次的输出无法解析为 JSON（{native_not_json}）。"
+                   "请直接输出一个完整、合法的 JSON 对象，不要包含多余说明，也不要调用任何工具。")
+            self.repaired = getattr(self, "repaired", 0) + 1
+            try:
+                return self._run_transient(lambda: self._call_text(system, document, fix))
+            except _NotJSON as exc2:
+                raise LLMError(
+                    f"{self.label} 两次输出都不是合法 JSON：{exc2}",
+                    kind="invalid_output",
+                    detail=exc2.detail or native_not_json.detail or self._last_raw_detail or None,
+                ) from None
+
         try:
-            return self._call_text(system, document, task + schema_instruction(schema))
+            return self._run_transient(lambda: self._call_text(system, document, task + schema_instruction(schema)))
         except _NotJSON as exc:
             # 修复重试一次：明确告知上次输出不是合法 JSON
             fix = (f"{task}{schema_instruction(schema)}\n\n【注意】你上一次的输出无法解析为 JSON（{exc}）。"
-                   "这一次只输出一个完整、合法的 JSON 对象。")
+                   "这一次只输出一个完整、合法的 JSON 对象，不要调用任何工具。")
             self.repaired = getattr(self, "repaired", 0) + 1  # 供健康检测标记“降级可用”
             try:
-                return self._call_text(system, document, fix)
+                return self._run_transient(lambda: self._call_text(system, document, fix))
             except _NotJSON as exc2:
-                raise LLMError(f"{self.label} 两次输出都不是合法 JSON：{exc2}", kind="invalid_output") from None
+                raise LLMError(
+                    f"{self.label} 两次输出都不是合法 JSON：{exc2}",
+                    kind="invalid_output",
+                    detail=exc2.detail or exc.detail or self._last_raw_detail or None,
+                ) from None
 
     # 子类实现
     def _call_native(self, system: str, document: str | None, task: str, schema: dict) -> dict:
@@ -213,11 +448,14 @@ class _CLIClient(_BaseClient):
     def _call_text(self, system: str, document: str | None, task: str) -> dict:
         raise NotImplementedError
 
-    def _parse_text(self, text: str) -> dict:
+    def _parse_text(self, text: str, *, detail: str = "") -> dict:
+        emb = _detect_embedded_error(self.label, text)
+        if emb is not None:
+            raise emb
         try:
             return extract_json(text)
         except LLMError as exc:
-            raise _NotJSON(str(exc)[:300]) from None
+            raise _NotJSON(str(exc)[:300], detail=detail or (text or "")[:2000]) from None
 
 
 class _SchemaUnsupported(Exception):
@@ -225,7 +463,9 @@ class _SchemaUnsupported(Exception):
 
 
 class _NotJSON(Exception):
-    pass
+    def __init__(self, message: str = "", *, detail: str = ""):
+        super().__init__(message)
+        self.detail = detail
 
 
 # ---------------------------------------------------------------- Claude Code
@@ -273,11 +513,12 @@ class ClaudeCLIClient(_CLIClient):
         out = data.get("structured_output")
         if isinstance(out, dict):
             return out
-        # 没有 structured_output：尝试从文本结果中提取，否则退回提示词模式
-        try:
-            return extract_json(str(data.get("result") or ""))
-        except LLMError:
-            raise _SchemaUnsupported() from None
+        if isinstance(out, str) and out.strip():
+            try:
+                return extract_json(out)
+            except LLMError:
+                pass
+        return self._parse_text(str(data.get("result") or ""))
 
     def _call_text(self, system, document, task):
         data = self._invoke(system, document, task, None)
@@ -304,20 +545,24 @@ class CodexCLIClient(_CLIClient):
         args += self.extra + ["-"]  # “-” = 从 stdin 读取完整提示
         proc = self._run(args, self.compose(system, document, task))
         text = out_path.read_text(encoding="utf-8", errors="replace").strip() if out_path.exists() else ""
+        # 少数版本或异常刷新下 -o 文件为空但 stdout 有完整输出：尝试兜底读取 stdout
+        if not text and proc.returncode == 0 and (proc.stdout or "").strip():
+            text = (proc.stdout or "").strip()
         self._track()
         if proc.returncode != 0 or not text:
-            err = self._fail(proc)
-            if schema is not None and any(k in str(err).lower() for k in ("schema", "response_format")):
+            err = self._fail(proc, "" if proc.returncode != 0 else "输出文件为空")
+            low = str(err).lower()
+            if (schema is not None
+                    and any(k in low for k in ("invalid_json_schema", "output-schema", "output_schema",
+                                               "response_format", "invalid schema"))
+                    and not any(k in low for k in ("usage limit", "quota", "429", "unauthorized", "context"))):
                 raise _SchemaUnsupported()
             raise err
         return text
 
     def _call_native(self, system, document, task, schema):
         text = self._invoke(system, document, task, schema)
-        try:
-            return extract_json(text)
-        except LLMError:
-            raise _SchemaUnsupported() from None
+        return self._parse_text(text)
 
     def _call_text(self, system, document, task):
         return self._parse_text(self._invoke(system, document, task, None))
@@ -361,6 +606,68 @@ class GeminiCLIClient(_CLIClient):
 
 
 # ---------------------------------------------------------------- Antigravity CLI
+def _agy_text_value(val: Any) -> str:
+    """递归提取字符串、字典（text/content/value）或分段列表（跳过 thought 块）中的纯文本。"""
+    if isinstance(val, str):
+        return val
+    if isinstance(val, list):
+        parts = []
+        for item in val:
+            if isinstance(item, dict):
+                t = str(item.get("type") or "").lower()
+                if item.get("thought") or "thought" in t or "thinking" in t or "tool" in t:
+                    continue
+            s = _agy_text_value(item)
+            if s:
+                parts.append(s)
+        return "".join(parts)
+    if isinstance(val, dict):
+        t = str(val.get("type") or "").lower()
+        if val.get("thought") or "thought" in t or "thinking" in t:
+            return ""
+        for k in ("text_delta", "delta", "text", "content", "value", "response", "output"):
+            if k in val:
+                s = _agy_text_value(val[k])
+                if s:
+                    return s
+    return ""
+
+
+def _agy_delta_text(ev: dict) -> str:
+    """从 agy stream-json 的增量事件中提取模型正文（忽略思考 thought 片段）。"""
+    etype = str(ev.get("event") or ev.get("type") or "").lower()
+    if etype == "step_update":
+        su = ev.get("step_update")
+        if not isinstance(su, dict):
+            return ""
+        stype = str(su.get("step_type") or "").lower()
+        if "thought" in stype or "thinking" in stype or "tool" in stype:
+            return ""
+        for k in ("text_delta", "delta", "text", "content", "message", "output"):
+            if k in su:
+                s = _agy_text_value(su[k])
+                if s:
+                    return s
+    elif etype in ("assistant", "message", "content_block_delta", "text", "output"):
+        for k in ("text_delta", "delta", "text", "content", "message", "output"):
+            if k in ev:
+                s = _agy_text_value(ev[k])
+                if s:
+                    return s
+    return ""
+
+
+def _agy_merge_result(prev: dict | None, nxt: dict) -> dict:
+    """合并多次 result 事件，避免尾部空 result 覆盖掉先前已给出的 structured_output / response。"""
+    if not prev:
+        return dict(nxt)
+    merged = dict(prev)
+    for k, v in nxt.items():
+        if v not in (None, "", {}, []) or k not in merged:
+            merged[k] = v
+    return merged
+
+
 class AgyCLIClient(_CLIClient):
     """Antigravity CLI（agy）：Google AI Pro / Ultra 个人订阅在命令行中的官方入口。
 
@@ -383,9 +690,14 @@ class AgyCLIClient(_CLIClient):
         if self.model:
             args += ["--model", self.model]
         args += self.extra
-        message = {"event": "user", "message": {"content": self.compose(system, document, task)}}
+        composed = self.compose(system, document, task)
+        message = {"event": "user", "message": {"content": composed}}
         proc = self._run(args, json.dumps(message, ensure_ascii=False) + "\n")
-        result = None
+        result: dict | None = None
+        stream_texts: list[str] = []
+        stream_errors: list[str] = []
+        events_seen: list[str] = []
+        raw_events_tail: list[str] = []
         for line in (proc.stdout or "").splitlines():
             line = line.strip()
             if not line.startswith("{"):
@@ -394,21 +706,121 @@ class AgyCLIClient(_CLIClient):
                 ev = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if isinstance(ev, dict) and ev.get("event") == "result":
-                result = ev.get("result") or {}
-            elif isinstance(ev, dict) and "status" in ev and "response" in ev:
-                result = ev  # 兼容：某些版本/参数下直接输出 json 信封
+            if not isinstance(ev, dict):
+                continue
+            ev_name = str(ev.get("event") or ev.get("type") or "")
+            if ev_name:
+                events_seen.append(ev_name)
+            raw_events_tail.append(line[:280])
+            if len(raw_events_tail) > 6:
+                raw_events_tail.pop(0)
+            if ev_name == "result":
+                r = ev.get("result")
+                result = _agy_merge_result(result, r if isinstance(r, dict) else ev)
+            elif ev_name == "error" or ev.get("error"):
+                err_val = ev.get("error") or ev.get("message") or ""
+                if isinstance(err_val, dict):
+                    err_val = err_val.get("message") or json.dumps(err_val, ensure_ascii=False)
+                if err_val:
+                    stream_errors.append(str(err_val))
+            elif ("status" in ev or "structured_output" in ev) and any(
+                k in ev for k in ("response", "structured_output", "error")
+            ):
+                result = _agy_merge_result(result, ev)  # 兼容：某些版本/参数下直接输出 json 信封
+            else:
+                delta = _agy_delta_text(ev)
+                if delta:
+                    stream_texts.append(delta)
+
         # 只用 stderr 与 error 字段判断“是否不支持 Schema”（stdout 的 init 事件本身就含 json_schema 字样）
-        self._last_detail = ((proc.stderr or "") + " " + str((result or {}).get("error") or "")).lower()
+        self._last_detail = ((proc.stderr or "") + " " + " ".join(stream_errors) + " "
+                             + str((result or {}).get("error") or "")).lower()
+        stream_joined = "".join(stream_texts).strip()
         if result is None:
-            raise self._fail(proc, "未收到 result 事件")
+            if proc.returncode == 0 and stream_joined and not stream_errors:
+                result = {"status": "SUCCESS", "response": stream_joined}
+            else:
+                raise self._fail(proc, "；".join(stream_errors) or "未收到 result 事件")
         u = result.get("usage") or {}
-        self._track(u.get("input_tokens"),
-                    int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0),
-                    u.get("cache_read_tokens"))
-        if str(result.get("status") or "SUCCESS").upper() != "SUCCESS" or proc.returncode != 0:
-            raise self._fail(proc, str(result.get("error") or result.get("status") or ""))
-        return result
+        in_tok = int(u.get("input_tokens") or 0)
+        out_tok = int(u.get("output_tokens") or 0)
+        think_tok = int(u.get("thinking_tokens") or 0)
+        self._track(in_tok, out_tok + think_tok, u.get("cache_read_tokens"))
+        raw_status = str(result.get("status") or "").strip().upper()
+        stop_reason = str(result.get("stop_reason") or result.get("finish_reason") or "").strip().upper()
+        has_err = bool(result.get("error") or result.get("is_error") or stream_errors)
+        if proc.returncode != 0 or has_err or (raw_status and raw_status != "SUCCESS"):
+            err_msg = str(result.get("error") or "；".join(stream_errors) or raw_status or "")
+            raise self._fail(proc, err_msg)
+        if stop_reason in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION", "REFUSAL"):
+            raise LLMError(
+                f"{self.label} 拒绝处理该内容（stop_reason={stop_reason}）。",
+                kind="blocked",
+                detail="\n".join(raw_events_tail),
+            )
+        # 避免空的 result={} 被默认当成 SUCCESS 而误报“模型输出不是 JSON：”
+        if not raw_status and not result.get("structured_output") and not result.get("response") and not stream_joined:
+            raise self._fail(proc, f"result 事件为空（输入 {len(composed):,} 字符；事件：{','.join(events_seen[-6:]) or '无'}）")
+        out_env = dict(result)
+        out_env["_stream_text"] = stream_joined
+        out_env["_input_chars"] = len(composed)
+        out_env["_usage_tuple"] = (in_tok, out_tok, think_tok)
+        out_env["_stop_reason"] = stop_reason
+        summary_diag = (
+            f"input_chars={len(composed)}, tokens(in={in_tok},out={out_tok},think={think_tok}), "
+            f"turns={result.get('num_turns')}, status={raw_status or 'missing'}"
+            + (f", stop={stop_reason}" if stop_reason else "")
+            + f", events={','.join(events_seen[-8:]) or 'none'}"
+        )
+        out_env["_diag_short"] = summary_diag
+        detail_lines = [summary_diag, f"result_keys={sorted(k for k in result.keys() if not k.startswith('_'))}"]
+        if (proc.stderr or "").strip():
+            detail_lines.append(f"[stderr] {(proc.stderr or '').strip()[-1200:]}")
+        if raw_events_tail:
+            detail_lines.append("[stream_tail]\n" + "\n".join(raw_events_tail))
+        out_env["_diag"] = "\n".join(detail_lines)[:3000]
+        return out_env
+
+    def _extract_payload(self, data: dict) -> dict:
+        out = data.get("structured_output")
+        if isinstance(out, dict) and out:
+            return out
+        if isinstance(out, str) and out.strip():
+            try:
+                return extract_json(out)
+            except LLMError:
+                pass
+        candidates: list[str] = []
+        for k in ("response", "text", "output", "content", "message"):
+            v = _agy_text_value(data.get(k)).strip()
+            if v and v not in candidates:
+                candidates.append(v)
+        stream_text = str(data.get("_stream_text") or "").strip()
+        if stream_text and stream_text not in candidates:
+            candidates.append(stream_text)
+        diag = str(data.get("_diag") or "")
+        diag_short = str(data.get("_diag_short") or diag[:240])
+        for cand in candidates:
+            emb = _detect_embedded_error(self.label, cand)
+            if emb is not None:
+                raise emb
+            try:
+                return extract_json(cand)
+            except LLMError:
+                continue
+        if not candidates:
+            in_tok, out_tok, think_tok = data.get("_usage_tuple") or (0, 0, 0)
+            stop_reason = str(data.get("_stop_reason") or "")
+            if out_tok == 0 and think_tok > 0 or stop_reason == "MAX_TOKENS":
+                cause = "思考耗尽了输出额度，可换用更轻的模型或在网页设置调小 MAX_DIRECT_CHARS / CHUNK_CHARS"
+            elif in_tok == 0 and out_tok == 0:
+                cause = ("CLI 未返回任何生成内容（可能超长单行输入被截断、触发目录信任/权限等待或静默限额；"
+                         "请展开下方原始诊断输出排查，或在网页设置调小 MAX_DIRECT_CHARS / CHUNK_CHARS）")
+            else:
+                cause = "可能是输入过大、触发安全拦截或 CLI 版本返回字段变化（请展开下方原始诊断输出查看）"
+            raise _NotJSON(f"返回空内容（{diag_short}；{cause}）", detail=diag)
+        first = candidates[0]
+        return self._parse_text(first, detail=f"{diag}\n[response] {first[:1600]}")
 
     def _call_native(self, system, document, task, schema):
         try:
@@ -418,16 +830,11 @@ class AgyCLIClient(_CLIClient):
             if "json-schema" in low or "json schema" in low or "json_schema" in low:
                 raise _SchemaUnsupported() from None
             raise
-        out = data.get("structured_output")
-        if isinstance(out, dict):
-            return out
-        try:
-            return extract_json(str(data.get("response") or ""))
-        except LLMError:
-            raise _SchemaUnsupported() from None
+        return self._extract_payload(data)
 
     def _call_text(self, system, document, task):
-        return self._parse_text(str(self._invoke(system, document, task, None).get("response") or ""))
+        data = self._invoke(system, document, task, None)
+        return self._extract_payload(data)
 
 
 # ---------------------------------------------------------------- Gemini API CLI
@@ -453,6 +860,7 @@ class GeminiAPICLIClient(_CLIClient):
     provider = "gemini_api_cli"
     label = "Gemini API CLI"
     command = "gemini-api"
+    cli_retry_attempts = 1  # gemini-api CLI 内部已自带 429/5xx 重试，避免重复退避
 
     def __init__(self, model: str | None = None):
         super().__init__(model)

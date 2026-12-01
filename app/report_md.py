@@ -106,8 +106,12 @@ def job_to_markdown(job: dict) -> str:
     doc = job.get("document", {})
     out = [f"# 五阶反身剖析：{doc.get('title', '')}\n",
            f"- 来源：{doc.get('source', '')}（{doc.get('media_type', '')}，{doc.get('char_count', 0):,} 字符）",
-           f"- 模型：{(job.get('options') or {}).get('provider', '')} {(job.get('options') or {}).get('model', '')}".rstrip(),
-           f"- 状态：{job.get('status')}　反身审计轮数：{len(job.get('rounds', []))}\n"]
+           f"- 模型：{(job.get('options') or {}).get('provider', '')} {(job.get('options') or {}).get('model', '')}".rstrip()]
+    fid = job.get("fidelity") if isinstance(job.get("fidelity"), dict) else None
+    if fid and (fid.get("document_label") or fid.get("prior_label")):
+        badge = "无损全量" if fid.get("lossless") else "含压缩/摘要"
+        out.append(f"- 上下文保真：{fid.get('document_label', '')} ｜ {fid.get('prior_label', '')}（{badge}）")
+    out.append(f"- 状态：{job.get('status')}　反身审计轮数：{len(job.get('rounds', []))}\n")
     verdict = (job.get("synthesis") or {}).get("order_structure_verdict") or \
         ((job.get("orders", {}).get("0") or {}).get("current") or {}).get("order_structure")
     if verdict:

@@ -225,7 +225,8 @@ class _BaseClient:
     provider = ""
     label = ""
     max_attempts = 6  # 自检时会调小，避免长时间等待
-    max_input_bytes = 0  # 0 = 不设单条消息 UTF-8 字节硬上限；agy_cli 等有单消息截断上限的子类会覆写
+    max_input_bytes = 0      # 单条消息传输层 UTF-8 字节上限（如 agy 单行 128 KiB 限制）
+    prompt_budget_bytes = 0  # 流水线级单次调用预算（0 = 不做语义卡片压缩，如 API 或支持多轮无损流式的 agy）
 
     def __init__(self, model: str | None = None):
         # 配置检查在 make_client 中完成；这里只确定模型（未指定时用该服务商在 .env 中的默认模型）

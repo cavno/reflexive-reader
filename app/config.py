@@ -231,6 +231,11 @@ class Settings:
     cli_keep_api_keys: bool = field(default_factory=lambda: _env("CLI_KEEP_API_KEYS") in ("1", "true", "yes"))
     # agy stream-json 单条消息硬截断红线在 ~128 KiB（131,072 字节）；默认 100,000 字节留出 JSON 转义安全裕度
     agy_max_input_bytes: int = field(default_factory=lambda: max(32_000, _int("AGY_MAX_INPUT_BYTES", 100_000)))
+    # agy 无损全量流式会话模式（默认开启）：利用多行 stream-json + --resume 突破 128 KiB 单条截断，
+    # 整书在模型上下文窗口内 100% 原文直读 + 100% 完整前序，绝不压缩为语义卡片；设为 0 退回单条无状态模式
+    agy_session_mode: bool = field(default_factory=lambda: _env("AGY_SESSION_MODE", "1") not in ("0", "false", "no"))
+    # agy 无损会话整书直读字符上限（默认 55 万字 ≈ 52 万 tokens，为 1M 窗口留足五阶分析、修订与思考余量）
+    agy_session_max_chars: int = field(default_factory=lambda: max(50_000, _int("AGY_SESSION_MAX_CHARS", 550_000)))
     # 其他订阅 CLI（codex / claude / gemini）单次 stdin 安全字节上限，避免超大书撑爆上下文
     cli_max_input_bytes: int = field(default_factory=lambda: max(64_000, _int("CLI_MAX_INPUT_BYTES", 320_000)))
     # 订阅 CLI 重型调用之间的基础节流冷却（秒）：降低连发长书请求触碰每分钟速率边界的概率（0 = 关闭）

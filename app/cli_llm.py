@@ -35,9 +35,10 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .config import CLI_STRIP_ENV, settings
+from .ingest import chunk_text, utf8_len
 from .llm import Cancelled, LLMError, _BaseClient, extract_json, schema_instruction, validate_tool_output
 
 NO_TOOLS_NOTE = (
@@ -265,19 +266,34 @@ class _CLIClient(_BaseClient):
         if base:
             os.makedirs(base, exist_ok=True)
         self.workdir = Path(tempfile.mkdtemp(prefix=f"rr-{self.provider}-", dir=base))
+        self._own_workdir = True
         self.native_schema = True
         self._last_raw_detail = ""
         if self.provider == "agy_cli":
             self.max_input_bytes = settings.agy_max_input_bytes
+            self.prompt_budget_bytes = 0 if settings.agy_session_mode else settings.agy_max_input_bytes
         elif self.provider == "gemini_api_cli":
             self.max_input_bytes = 0
+            self.prompt_budget_bytes = 0
         else:
             self.max_input_bytes = settings.cli_max_input_bytes
+            self.prompt_budget_bytes = settings.cli_max_input_bytes
+
+    def bind_session_workdir(self, path: Path) -> None:
+        """绑定按任务持久化的隔离工作目录（供 --resume 跨进程/跨重启续接会话），析构时不删除。"""
+        old = getattr(self, "workdir", None)
+        if old and getattr(self, "_own_workdir", True):
+            shutil.rmtree(old, ignore_errors=True)
+        p = Path(path)
+        p.mkdir(parents=True, exist_ok=True)
+        self.workdir = p
+        self._own_workdir = False
 
     def __del__(self):
-        workdir = getattr(self, "workdir", None)
-        if workdir:
-            shutil.rmtree(workdir, ignore_errors=True)
+        if getattr(self, "_own_workdir", True):
+            workdir = getattr(self, "workdir", None)
+            if workdir:
+                shutil.rmtree(workdir, ignore_errors=True)
 
     # ------------------------------------------------------------ process
     def _env(self) -> dict:
@@ -413,6 +429,8 @@ class _CLIClient(_BaseClient):
             try:
                 return fn()
             except LLMError as exc:
+                if isinstance(exc, (SessionExpiredError, ResumeUnsupportedError)):
+                    raise
                 kind = classify(exc)
                 if kind in _TRANSIENT_KINDS:
                     self.transient_hits += 1
@@ -521,6 +539,14 @@ class _NotJSON(Exception):
         super().__init__(message)
         self.detail = detail
         self.tool_denied = list(tool_denied or [])
+
+
+class SessionExpiredError(LLMError):
+    """CLI 持久会话已过期或不存在，调用方可重建无损会话并自动续跑。"""
+
+
+class ResumeUnsupportedError(LLMError):
+    """当前 CLI 版本不支持 --resume 会话续接，调用方可降级为单进程多行 stream-json 无损模式。"""
 
 
 # ---------------------------------------------------------------- Claude Code
@@ -723,38 +749,241 @@ def _agy_merge_result(prev: dict | None, nxt: dict) -> dict:
     return merged
 
 
+def _strip_effort_flag(extra: list[str]) -> list[str]:
+    """移除用户 extra 参数里已有的 --effort，避免灌书轮传入 --effort low 时产生重复参数。"""
+    out: list[str] = []
+    skip_next = False
+    for tok in extra:
+        if skip_next:
+            skip_next = False
+            continue
+        if tok == "--effort":
+            skip_next = True
+            continue
+        if tok.startswith("--effort="):
+            continue
+        out.append(tok)
+    return out
+
+
 class AgyCLIClient(_CLIClient):
     """Antigravity CLI（agy）：Google AI Pro / Ultra 个人订阅在命令行中的官方入口。
 
-    `agy -p` 只接受命令行参数里的提示（单个参数在 Linux 上限约 128KB，装不下整本书），
-    因此改用官方的 `--input-format stream-json`：把整条消息作为一行 JSON 写进 stdin，
-    关闭 stdin 后 agy 完成这一轮即退出；从 `--output-format stream-json` 的 result 事件取结果。
-    结构化输出用 `--json-schema <文件路径>`，结果在 result.structured_output。
+    协议能力（基于 agy 1.5.21 实测）：
+    - `--input-format stream-json --output-format stream-json`：每行一条 NDJSON user 消息，每行执行一轮；
+      单条 user 消息存在 ~128 KiB（131,072 字节）硬截断上限，但多行连续发送可无损突破 128 KiB 并共享 KV Cache；
+    - `--json-schema <文件>`：对 stream-json 仅作用于最后一轮结果（前几轮可无损灌书仅回复 OK）；
+    - `--resume <conversation_id>`：跨进程续接同一上下文窗口并保持高 KV Cache 命中率；
+    - `--effort low`：灌书轮压低思考开销，分析轮沿用用户配置的思考强度。
     """
 
     provider = "agy_cli"
     label = "Antigravity CLI"
     command = "agy"
     # agy --input-format stream-json 单条 user 消息存在 ~128 KiB UTF-8 截断上限（超出末尾会被 <truncated N bytes> 切掉）；
-    # 预留 JSON 转义开销后，将单次原始消息体积严格控制在 100 KB UTF-8 以内，确保任务指令与输出 Schema 完整送达
+    # 预留 JSON 转义开销后，将单条 NDJSON 消息严格控制在 100 KB UTF-8 以内，超出自动无损拆分为多轮 stream-json
     max_input_bytes = 100_000
 
-    def _invoke(self, system: str, document: str | None, task: str, schema: dict | None) -> dict:
+    def __init__(self, model: str | None = None):
+        super().__init__(model)
+        self.last_conversation_id: str = ""
+        self.effort_supported: bool = True
+        self.resume_supported: bool = True
+
+    @staticmethod
+    def _ndjson_line(content: str) -> str:
+        return json.dumps({"event": "user", "message": {"content": content}}, ensure_ascii=False) + "\n"
+
+    @classmethod
+    def _ndjson_bytes(cls, content: str) -> int:
+        return utf8_len(cls._ndjson_line(content))
+
+    def _safe_line_budget(self) -> int:
+        return max(32_000, int(self.max_input_bytes or settings.agy_max_input_bytes or 100_000))
+
+    def _pack_for_ndjson(self, text: str, overhead_bytes: int = 2_400) -> list[str]:
+        """将任意长文本按段落/句末边界无损切分为若干安全片段，确保每段包装成 NDJSON 行后严格 <= max_input_bytes。"""
+        limit = self._safe_line_budget()
+        raw_cap = max(8_000, min(82_000, int((limit - overhead_bytes) * 0.86)))
+        pieces = chunk_text(text, max(2_000, raw_cap), max_bytes=raw_cap)
+        safe: list[str] = []
+        queue = list(pieces)
+        while queue:
+            part = queue.pop(0)
+            if self._ndjson_bytes(part) + overhead_bytes <= limit or len(part) <= 200:
+                safe.append(part)
+                continue
+            # 密集 JSON 引号导致转义膨胀时，按比例再细分该片段，保证 100% 不超限
+            cur_raw = max(1, utf8_len(part))
+            est_line = max(1, self._ndjson_bytes(part))
+            smaller = max(4_000, int(cur_raw * (limit - overhead_bytes) / est_line * 0.82))
+            if smaller >= cur_raw:
+                smaller = max(2_000, cur_raw // 2)
+            sub = chunk_text(part, max(1_000, smaller), max_bytes=smaller)
+            if len(sub) <= 1:
+                mid = max(1, len(part) // 2)
+                sub = [part[:mid], part[mid:]]
+            queue = sub + queue
+        return safe
+
+    def split_document_segments(self, text: str, system: str = "") -> list[str]:
+        """将整本书原文切分为可安全写入单行 NDJSON 的无损片段（每段包装后严格 <= agy_max_input_bytes << 128 KiB）。"""
+        overhead = max(4_800, (self._ndjson_bytes(system) if system else 0) + 2_600)
+        return self._pack_for_ndjson(text, overhead_bytes=overhead)
+
+    @staticmethod
+    def _split_task_context_and_core(task: str) -> tuple[str, str]:
+        """将长 task 拆成「前序材料前缀」与「核心本阶指令尾部」，确保核心指令与 Schema 永远完整留在最后一轮。"""
+        anchors = ("\n## 本阶：", "\n任务：综合", "\n【严格分阶", "\n【输出格式要求】")
+        best = -1
+        for anc in anchors:
+            idx = task.rfind(anc)
+            if idx > 0:
+                best = idx
+                break
+        if best > 0:
+            return task[:best].strip(), task[best:].strip()
+        return "", task
+
+    def _build_messages(self, system: str, document: str | None, task: str, *, resume_id: str = "") -> list[str]:
+        """构造一条或多条严格低于单行字节上限的 user 消息列表：
+        - 装得进单行时保持 1 行（零额外轮次）；
+        - 装不下且启用多轮无损流式模式时，自动无损拆为多行 stream-json（前若干行仅回复 OK，末行执行任务并返回 JSON）。
+        """
+        limit = self._safe_line_budget()
+        if resume_id:
+            single = f"{NO_TOOLS_TOP}\n\n<task>\n{task}\n</task>\n\n{NO_TOOLS_NOTE}"
+            if self._ndjson_bytes(single) <= limit:
+                return [single]
+            prefix, core = self._split_task_context_and_core(task)
+            msgs: list[str] = []
+            if prefix:
+                parts = self._pack_for_ndjson(prefix, overhead_bytes=2_600)
+                total_p = len(parts)
+                for i, p in enumerate(parts, 1):
+                    msgs.append(
+                        f"{NO_TOOLS_TOP}\n下面先发送本轮任务所需的前序材料（第 {i}/{total_p} 部分）。"
+                        f"请完整记入上下文，不要总结、不要分析、不要调用工具，仅回复 OK。\n\n"
+                        f"<context_part index=\"{i}\" of=\"{total_p}\">\n{p}\n</context_part>"
+                    )
+            final_body = f"{NO_TOOLS_TOP}\n\n<task>\n{core}\n</task>\n\n{NO_TOOLS_NOTE}"
+            if self._ndjson_bytes(final_body) <= limit:
+                msgs.append(final_body)
+                return msgs
+            # 极端情况：连 core 本身也超过单行上限，再安全分段并确保最后一行携带收尾指令
+            core_parts = self._pack_for_ndjson(core, overhead_bytes=2_600)
+            for i, p in enumerate(core_parts[:-1], 1):
+                msgs.append(
+                    f"{NO_TOOLS_TOP}\n继续发送任务内容（第 {i}/{len(core_parts)} 部分），请完整记住仅回复 OK：\n\n{p}"
+                )
+            msgs.append(f"{NO_TOOLS_TOP}\n\n<task>\n{core_parts[-1]}\n</task>\n\n{NO_TOOLS_NOTE}")
+            return msgs
+
+        composed = self.compose(system, document, task)
+        if self._ndjson_bytes(composed) <= limit or not settings.agy_session_mode:
+            return [composed]
+
+        # 路线 B1：单进程多行 stream-json 无损发送（整书原文 + 完整前序 + 完整任务指令，绝不压缩削足适履）
+        msgs = []
+        sys_block = f"<system_instructions>\n{NO_TOOLS_TOP}\n\n{system}\n</system_instructions>" if system else NO_TOOLS_TOP
+        if document:
+            doc_parts = self._pack_for_ndjson(document, overhead_bytes=utf8_len(sys_block) + 2_600)
+            total_d = len(doc_parts)
+            for i, part in enumerate(doc_parts, 1):
+                lead = (
+                    f"{sys_block}\n\n以下是本次分析的完整原文档（共 {total_d} 段，分段无损发送）。"
+                    f"每收到一段请完整记入上下文，不要总结、不要分析、不要调用任何工具，仅回复 OK。\n\n"
+                    if i == 1 else
+                    f"{NO_TOOLS_TOP}\n继续接收原文档第 {i}/{total_d} 段（请完整记住，不要总结、不要调用工具，仅回复 OK）：\n\n"
+                )
+                msgs.append(f"{lead}<document_part index=\"{i}\" of=\"{total_d}\">\n{part}\n</document_part>")
+        else:
+            msgs.append(
+                f"{sys_block}\n\n接下来将分段发送完整分析材料与任务指令，请先记住以上系统规范并仅回复 OK。"
+            )
+
+        prefix, core = self._split_task_context_and_core(task)
+        if prefix:
+            single_task = f"{NO_TOOLS_TOP}\n\n以上原文档已全部发送完毕，请基于完整原文完成以下任务：\n\n<task>\n{task}\n</task>\n\n{NO_TOOLS_NOTE}"
+            if self._ndjson_bytes(single_task) <= limit:
+                msgs.append(single_task)
+                return msgs
+            ctx_parts = self._pack_for_ndjson(prefix, overhead_bytes=2_600)
+            total_c = len(ctx_parts)
+            for i, part in enumerate(ctx_parts, 1):
+                msgs.append(
+                    f"{NO_TOOLS_TOP}\n下面发送完整前序分析材料（第 {i}/{total_c} 部分）。"
+                    f"请完整记入上下文，不要总结、不要分析、不要调用工具，仅回复 OK。\n\n"
+                    f"<context_part index=\"{i}\" of=\"{total_c}\">\n{part}\n</context_part>"
+                )
+            final_task = (
+                f"{NO_TOOLS_TOP}\n\n以上原文档与完整前序材料已全部发送完毕。请直接基于完整上下文执行本轮任务：\n\n"
+                f"<task>\n{core}\n</task>\n\n{NO_TOOLS_NOTE}"
+            )
+            if self._ndjson_bytes(final_task) <= limit:
+                msgs.append(final_task)
+                return msgs
+            core_parts = self._pack_for_ndjson(core, overhead_bytes=2_600)
+            for i, part in enumerate(core_parts[:-1], 1):
+                msgs.append(f"{NO_TOOLS_TOP}\n继续发送任务指令（第 {i}/{len(core_parts)} 部分），请记住并仅回复 OK：\n\n{part}")
+            msgs.append(f"{NO_TOOLS_TOP}\n\n<task>\n{core_parts[-1]}\n</task>\n\n{NO_TOOLS_NOTE}")
+            return msgs
+
+        final_task = (
+            f"{NO_TOOLS_TOP}\n\n以上材料已全部发送完毕。请直接基于完整上下文执行本轮任务：\n\n"
+            f"<task>\n{task}\n</task>\n\n{NO_TOOLS_NOTE}"
+        )
+        if self._ndjson_bytes(final_task) <= limit:
+            msgs.append(final_task)
+            return msgs
+        t_parts = self._pack_for_ndjson(task, overhead_bytes=2_600)
+        for i, part in enumerate(t_parts[:-1], 1):
+            msgs.append(f"{NO_TOOLS_TOP}\n分段发送任务（第 {i}/{len(t_parts)} 部分），请记住并仅回复 OK：\n\n{part}")
+        msgs.append(f"{NO_TOOLS_TOP}\n\n<task>\n{t_parts[-1]}\n</task>\n\n{NO_TOOLS_NOTE}")
+        return msgs
+
+    def _invoke_messages(
+        self,
+        messages: list[str],
+        schema: dict | None = None,
+        *,
+        resume_id: str = "",
+        effort: str | None = None,
+    ) -> dict:
+        use_effort = effort if (effort and self.effort_supported) else None
+        extra_args = _strip_effort_flag(self.extra) if use_effort else list(self.extra)
         args = ["--input-format", "stream-json", "--output-format", "stream-json"]
+        if resume_id:
+            args += ["--resume", resume_id]
+        if use_effort:
+            args += ["--effort", use_effort]
         if schema is not None:
             schema_path = self.workdir / f"schema-{next(self._seq)}.json"
             schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
             args += ["--json-schema", str(schema_path)]
         if self.model:
             args += ["--model", self.model]
-        args += self.extra
-        composed = self.compose(system, document, task)
-        message = {"event": "user", "message": {"content": composed}}
-        payload_line = json.dumps(message, ensure_ascii=False) + "\n"
-        stdin_bytes = len(payload_line.encode("utf-8"))
-        proc = self._run(args, payload_line)
-        result: dict | None = None
-        stream_texts: list[str] = []
+        args += extra_args
+
+        payload_lines = [self._ndjson_line(m) for m in messages]
+        line_sizes = [utf8_len(ln) for ln in payload_lines]
+        stdin_text = "".join(payload_lines)
+        stdin_bytes = sum(line_sizes)
+        total_chars = sum(len(m) for m in messages)
+
+        proc = self._run(args, stdin_text)
+
+        # 若旧版 agy 不支持 --effort，自动关闭并重试一次（不影响主流程）
+        if use_effort and proc.returncode != 0:
+            err_low = (proc.stderr or "").lower()
+            if "effort" in err_low and any(k in err_low for k in ("unknown", "unrecognized", "unexpected", "invalid")):
+                self.effort_supported = False
+                return self._invoke_messages(messages, schema, resume_id=resume_id, effort=None)
+
+        turn_results: list[dict] = []
+        turn_stream_texts: list[str] = []
+        cur_deltas: list[str] = []
+        conv_id = ""
         stream_errors: list[str] = []
         denied_tools: list[str] = []
         events_seen: list[str] = []
@@ -772,12 +1001,19 @@ class AgyCLIClient(_CLIClient):
             ev_name = str(ev.get("event") or ev.get("type") or "")
             if ev_name:
                 events_seen.append(ev_name)
+            if ev.get("conversation_id") and not conv_id:
+                conv_id = str(ev["conversation_id"])
             raw_events_tail.append(line[:280])
             if len(raw_events_tail) > 6:
                 raw_events_tail.pop(0)
             if ev_name == "result":
                 r = ev.get("result")
-                result = _agy_merge_result(result, r if isinstance(r, dict) else ev)
+                r_dict = dict(r) if isinstance(r, dict) else dict(ev)
+                if r_dict.get("conversation_id") and not conv_id:
+                    conv_id = str(r_dict["conversation_id"])
+                turn_results.append(r_dict)
+                turn_stream_texts.append("".join(cur_deltas).strip())
+                cur_deltas = []
             elif ev_name == "error" or ev.get("error"):
                 err_val = ev.get("error") or ev.get("message") or ""
                 if isinstance(err_val, dict):
@@ -787,8 +1023,14 @@ class AgyCLIClient(_CLIClient):
             elif ("status" in ev or "structured_output" in ev) and any(
                 k in ev for k in ("response", "structured_output", "error")
             ):
-                result = _agy_merge_result(result, ev)  # 兼容：某些版本/参数下直接输出 json 信封
+                turn_results.append(dict(ev))  # 兼容：某些版本/参数下直接输出 json 信封
+                turn_stream_texts.append("".join(cur_deltas).strip())
+                cur_deltas = []
             else:
+                if ev_name == "init" and isinstance(ev.get("init"), dict):
+                    cid = ev["init"].get("conversation_id")
+                    if cid and not conv_id:
+                        conv_id = str(cid)
                 if ev_name == "step_update":
                     su = ev.get("step_update")
                     if isinstance(su, dict) and str(su.get("step_type") or "").lower() == "tool":
@@ -798,12 +1040,61 @@ class AgyCLIClient(_CLIClient):
                                 denied_tools.append(tname)
                 delta = _agy_delta_text(ev)
                 if delta:
-                    stream_texts.append(delta)
+                    cur_deltas.append(delta)
+
+        # 探测 --resume 不支持或会话已过期（优先于普通失败抛出，以便流水线自动降级或重建）
+        combined_err_low = ((proc.stderr or "") + " " + " ".join(stream_errors)).lower()
+        if resume_id and proc.returncode != 0:
+            if (any(k in combined_err_low for k in ("resume", "conversation"))
+                    and any(k in combined_err_low for k in ("unknown flag", "unrecognized", "unexpected argument", "unknown option"))):
+                self.resume_supported = False
+                raise ResumeUnsupportedError(
+                    f"{self.label} 不支持 --resume 参数：{(proc.stderr or '').strip()[:300]}",
+                    detail=(proc.stderr or "")[:1500],
+                )
+            if (any(k in combined_err_low for k in ("conversation", "session", "resume"))
+                    and any(k in combined_err_low for k in ("not found", "expired", "does not exist", "no such",
+                                                            "invalid", "cannot find", "404", "deleted", "unknown"))
+                    and not any(k in combined_err_low for k in ("quota", "rate limit", "usage limit", "unauthorized", "login"))):
+                raise SessionExpiredError(
+                    f"{self.label} 会话（{resume_id[:12]}）已过期或不可用：{(proc.stderr or '').strip()[:300]}",
+                    detail=(proc.stderr or "")[:1500],
+                )
+
+        # 多轮时若中途某一轮失败，优先定位该失败轮；否则取最终轮结果（避免被前几轮的 OK 污染）
+        failed_turn: dict | None = None
+        for r in turn_results:
+            st = str(r.get("status") or "").strip().upper()
+            if r.get("error") or r.get("is_error") or (st and st != "SUCCESS"):
+                failed_turn = r
+                break
+
+        result: dict | None = None
+        stream_joined = ""
+        if failed_turn is not None:
+            result = failed_turn
+            stream_joined = ""
+        elif len(messages) > 1:
+            if turn_results:
+                result = turn_results[-1]
+                stream_joined = turn_stream_texts[-1]
+        elif turn_results:
+            for r in turn_results:
+                result = _agy_merge_result(result, r)
+            stream_joined = "".join(t for t in turn_stream_texts if t)
+            if cur_deltas:
+                stream_joined = (stream_joined + "".join(cur_deltas)).strip()
+        else:
+            stream_joined = "".join(cur_deltas).strip()
+
+        if conv_id:
+            self.last_conversation_id = conv_id
+        elif resume_id:
+            self.last_conversation_id = resume_id
 
         # 只用 stderr 与 error 字段判断“是否不支持 Schema”（stdout 的 init 事件本身就含 json_schema 字样）
         self._last_detail = ((proc.stderr or "") + " " + " ".join(stream_errors) + " "
                              + str((result or {}).get("error") or "")).lower()
-        stream_joined = "".join(stream_texts).strip()
         if result is None:
             if proc.returncode == 0 and stream_joined and not stream_errors:
                 result = {"status": "SUCCESS", "response": stream_joined}
@@ -819,7 +1110,16 @@ class AgyCLIClient(_CLIClient):
         has_err = bool(result.get("error") or result.get("is_error") or stream_errors)
         if proc.returncode != 0 or has_err or (raw_status and raw_status != "SUCCESS"):
             err_msg = str(result.get("error") or "；".join(stream_errors) or raw_status or "")
+            if resume_id and any(k in err_msg.lower() for k in ("conversation", "session")) and any(
+                k in err_msg.lower() for k in ("not found", "expired", "does not exist", "invalid")
+            ):
+                raise SessionExpiredError(f"{self.label} 会话已过期：{err_msg[:300]}", detail=err_msg[:1500])
             raise self._fail(proc, err_msg)
+        if len(messages) > 1 and len(turn_results) < len(messages):
+            raise self._fail(
+                proc,
+                f"多轮流式传输提前终止（仅完成 {len(turn_results)}/{len(messages)} 轮）",
+            )
         if stop_reason in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION", "REFUSAL"):
             raise LLMError(
                 f"{self.label} 拒绝处理该内容（stop_reason={stop_reason}）。",
@@ -840,16 +1140,20 @@ class AgyCLIClient(_CLIClient):
             denied_tools.append("内置工具")
         # 避免空的 result={} 被默认当成 SUCCESS 而误报“模型输出不是 JSON：”
         if not raw_status and not result.get("structured_output") and not result.get("response") and not stream_joined:
-            raise self._fail(proc, f"result 事件为空（输入 {len(composed):,} 字符；事件：{','.join(events_seen[-6:]) or '无'}）")
+            raise self._fail(proc, f"result 事件为空（输入 {total_chars:,} 字符；事件：{','.join(events_seen[-6:]) or '无'}）")
         out_env = dict(result)
         out_env["_stream_text"] = stream_joined
-        out_env["_input_chars"] = len(composed)
+        out_env["_input_chars"] = total_chars
         out_env["_usage_tuple"] = (in_tok, out_tok, think_tok)
         out_env["_stop_reason"] = stop_reason
         out_env["_denied_tools"] = denied_tools
+        out_env["_conversation_id"] = self.last_conversation_id
         summary_diag = (
-            f"input_chars={len(composed)}, stdin_bytes={stdin_bytes}, tokens(in={in_tok},out={out_tok},think={think_tok}), "
+            f"input_chars={total_chars}, stdin_bytes={stdin_bytes}, msg_turns={len(messages)}, "
+            f"max_line={max(line_sizes) if line_sizes else 0}, "
+            f"tokens(in={in_tok},out={out_tok},think={think_tok}), "
             f"turns={result.get('num_turns')}, status={raw_status or 'missing'}"
+            + (f", conv={self.last_conversation_id[:8]}" if self.last_conversation_id else "")
             + (f", denied={','.join(denied_tools)}" if denied_tools else "")
             + (f", stop={stop_reason}" if stop_reason else "")
             + f", events={','.join(events_seen[-8:]) or 'none'}"
@@ -862,6 +1166,11 @@ class AgyCLIClient(_CLIClient):
             detail_lines.append("[stream_tail]\n" + "\n".join(raw_events_tail))
         out_env["_diag"] = "\n".join(detail_lines)[:3000]
         return out_env
+
+    def _invoke(self, system: str, document: str | None, task: str, schema: dict | None,
+                *, resume_id: str = "") -> dict:
+        messages = self._build_messages(system, document, task, resume_id=resume_id)
+        return self._invoke_messages(messages, schema, resume_id=resume_id)
 
     def _extract_payload(self, data: dict) -> dict:
         out = data.get("structured_output")
@@ -904,7 +1213,7 @@ class AgyCLIClient(_CLIClient):
                 cause = "思考耗尽了输出额度，可换用更轻的模型或在网页设置调小 MAX_DIRECT_CHARS / CHUNK_CHARS"
             elif in_tok == 0 and out_tok == 0:
                 cause = ("CLI 未返回任何生成内容（可能超长单行输入被截断、触发目录信任/权限等待或静默限额；"
-                         "请展开下方原始诊断输出排查，或在网页设置调小 MAX_DIRECT_CHARS / CHUNK_CHARS）")
+                         "请展开下方原始诊断输出排查，或在网页设置调小 AGY_MAX_INPUT_BYTES）")
             else:
                 cause = "可能是输入过大、触发安全拦截或 CLI 版本返回字段变化（请展开下方原始诊断输出查看）"
             raise _NotJSON(f"返回空内容（{diag_short}；{cause}）", detail=diag)
@@ -914,7 +1223,9 @@ class AgyCLIClient(_CLIClient):
     def _call_native(self, system, document, task, schema):
         try:
             data = self._invoke(system, document, task, schema)
-        except LLMError:
+        except LLMError as exc:
+            if isinstance(exc, (SessionExpiredError, ResumeUnsupportedError)):
+                raise
             low = getattr(self, "_last_detail", "")
             if "json-schema" in low or "json schema" in low or "json_schema" in low:
                 raise _SchemaUnsupported() from None
@@ -924,6 +1235,127 @@ class AgyCLIClient(_CLIClient):
     def _call_text(self, system, document, task):
         data = self._invoke(system, document, task, None)
         return self._extract_payload(data)
+
+    def ingest_session_segments(
+        self,
+        *,
+        system: str,
+        doc_title: str,
+        doc_header: str,
+        segments: list[str],
+        start_index: int = 0,
+        conversation_id: str = "",
+        batch_size: int = 3,
+        on_batch_done: Callable[[str, int], None] | None = None,
+    ) -> str:
+        """路线 B2：按批次将全书原文无损灌入同一 agy 持久会话（--effort low 仅回复 OK），每批完成后回调持久化断点。"""
+        total = len(segments)
+        conv_id = (conversation_id or "").strip()
+        idx = max(0, int(start_index))
+        step = max(1, int(batch_size))
+        while idx < total:
+            if self._is_cancelled():
+                raise Cancelled()
+            end = min(total, idx + step)
+            batch_msgs: list[str] = []
+            for pos in range(idx, end):
+                seg_no = pos + 1
+                seg = segments[pos]
+                tail_hint = (
+                    "\n</document>\n（全文已全部发送完毕，请完整保留在上下文中，仅回复 OK 等待后续各阶剖析指令。）"
+                    if seg_no == total else ""
+                )
+                if seg_no == 1 and not conv_id:
+                    batch_msgs.append(
+                        f"<system_instructions>\n{NO_TOOLS_TOP}\n\n{system}\n</system_instructions>\n\n"
+                        f"以下是即将进行五阶反身剖析的完整原文档（共 {total} 段，按顺序无损发送）。\n"
+                        f"{doc_header}"
+                        f"【分段接收规则】每收到一段原文后，请完整记入上下文，不要总结、不要分析、不要调用任何工具，仅回复 OK。\n\n"
+                        f"<document_part index=\"1\" of=\"{total}\">\n{seg}\n</document_part>{tail_hint}\n\n{NO_TOOLS_NOTE}"
+                    )
+                else:
+                    batch_msgs.append(
+                        f"{NO_TOOLS_TOP}\n继续接收《{doc_title}》第 {seg_no}/{total} 段原文"
+                        f"（请完整记入上下文，不要总结、不要分析、不要调用工具，仅回复 OK）：\n\n"
+                        f"<document_part index=\"{seg_no}\" of=\"{total}\">\n{seg}\n</document_part>{tail_hint}"
+                    )
+            self._run_transient(
+                lambda _msgs=batch_msgs, _cid=conv_id: self._invoke_messages(
+                    _msgs, schema=None, resume_id=_cid, effort="low",
+                )
+            )
+            new_cid = self.last_conversation_id or conv_id
+            if not new_cid:
+                raise ResumeUnsupportedError(
+                    f"{self.label} 未返回 conversation_id，无法建立持久会话。",
+                )
+            conv_id = new_cid
+            idx = end
+            if on_batch_done:
+                on_batch_done(conv_id, idx)
+        return conv_id
+
+    def call_tool_in_session(
+        self,
+        *,
+        conversation_id: str,
+        prompt: str,
+        tool_name: str,
+        tool_description: str,
+        schema: dict,
+    ) -> dict:
+        """路线 B2：在已有全量无损会话中通过 --resume <conversation_id> + --json-schema 执行当前阶次。"""
+        task = f"{prompt}\n\n（输出结构说明：{tool_description}；请直接输出符合要求的 JSON 对象。）"
+        native_not_json: _NotJSON | None = None
+        if self.native_schema:
+            try:
+                def _native() -> dict:
+                    try:
+                        data = self._invoke("", None, task, schema, resume_id=conversation_id)
+                    except LLMError as exc:
+                        if isinstance(exc, (SessionExpiredError, ResumeUnsupportedError)):
+                            raise
+                        low = getattr(self, "_last_detail", "")
+                        if "json-schema" in low or "json schema" in low or "json_schema" in low:
+                            raise _SchemaUnsupported() from None
+                        raise
+                    return self._extract_payload(data)
+
+                out = self._run_transient(_native)
+                return validate_tool_output(out, schema, self.label)
+            except _SchemaUnsupported:
+                self.native_schema = False
+            except _NotJSON as exc:
+                native_not_json = exc
+
+        if native_not_json is not None:
+            fix = self._build_repair_prompt(task, schema, native_not_json)
+            self.repaired = getattr(self, "repaired", 0) + 1
+            try:
+                out = self._run_transient(
+                    lambda: self._extract_payload(self._invoke("", None, fix, None, resume_id=conversation_id))
+                )
+                return validate_tool_output(out, schema, self.label)
+            except _NotJSON as exc2:
+                raise self._final_not_json_error(native_not_json, exc2) from None
+
+        try:
+            out = self._run_transient(
+                lambda: self._extract_payload(
+                    self._invoke("", None, task + schema_instruction(schema), None, resume_id=conversation_id)
+                )
+            )
+            return validate_tool_output(out, schema, self.label)
+        except _NotJSON as exc:
+            fix = self._build_repair_prompt(task, schema, exc)
+            self.repaired = getattr(self, "repaired", 0) + 1
+            try:
+                out = self._run_transient(
+                    lambda: self._extract_payload(self._invoke("", None, fix, None, resume_id=conversation_id))
+                )
+                return validate_tool_output(out, schema, self.label)
+            except _NotJSON as exc2:
+                raise self._final_not_json_error(exc, exc2) from None
 
 
 # ---------------------------------------------------------------- Gemini API CLI

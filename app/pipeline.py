@@ -17,9 +17,11 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import re
 import time
 import traceback
+from pathlib import Path
 from typing import Any, Callable
 
 from .config import SUBSCRIPTION_CLI_PROVIDERS, settings
@@ -28,6 +30,19 @@ from .library import doc_hash
 from .llm import Cancelled, LLMError, is_error_payload, make_client, schema_instruction
 from .orders import DIGEST, FRAMEWORK_PRIMER, ORDER_BY_LEVEL, ORDERS, PRESENCE_LEVELS, SYNTHESIS, Order
 from .store import now as store_now, store
+
+FIDELITY_DOC_LABELS = {
+    "full_session": "全量原文无损直读（流式会话）",
+    "full_direct": "全量原文直读",
+    "full_multiturn": "全量原文无损直读（多轮流式）",
+    "chunked_digest": "超窗口分块摘要",
+    "chunked_pyramid": "超窗口多级金字塔摘要",
+}
+FIDELITY_PRIOR_LABELS = {
+    "lossless": "100% 完整无损前序",
+    "distilled_lean": "精简结构前序",
+    "distilled_card": "高密度语义卡片前序",
+}
 
 
 def presence_of(order0: dict | None, level: int) -> str | None:
@@ -537,6 +552,7 @@ def summarize_checkpoint(job: dict | None) -> dict:
     resumable = status == "error" and not bool(job.get("example"))
     cp = job.get("checkpoint") if isinstance(job.get("checkpoint"), dict) else {}
     digest = cp.get("digest") if isinstance(cp.get("digest"), dict) else {}
+    session = cp.get("session") if isinstance(cp.get("session"), dict) else {}
     orders = job.get("orders") if isinstance(job.get("orders"), dict) else {}
     rounds = job.get("rounds") if isinstance(job.get("rounds"), list) else []
     refl = cp.get("reflexive") if isinstance(cp.get("reflexive"), dict) else {}
@@ -545,8 +561,19 @@ def summarize_checkpoint(job: dict | None) -> dict:
     completed: list[str] = []
     next_step = ""
 
-    # 1. 长文摘要与多级金字塔进度
-    if digest.get("mode") == "chunked":
+    # 1. 全量无损流式会话灌入 / 长文摘要与多级金字塔进度
+    if session.get("mode") == "agy_stream":
+        s_total = int(session.get("total_segments") or 0)
+        s_done = int(session.get("ingested_segments") or 0)
+        if s_total > 0:
+            if session.get("done"):
+                completed.append(f"全量原文已无损加载（{s_total} 段）")
+            elif s_done > 0:
+                completed.append(f"全文无损灌入 {s_done}/{s_total} 段")
+                next_step = f"全文无损灌入第 {min(s_done + 1, s_total)}/{s_total} 段"
+            else:
+                next_step = f"全文无损灌入第 1/{s_total} 段"
+    elif digest.get("mode") == "chunked":
         total = int(digest.get("total_chunks") or 0)
         done_n = len(digest.get("notes") or {})
         if total > 0:
@@ -647,13 +674,24 @@ class Pipeline:
         # 绑定即时取消感知与瞬态重试日志回调
         self.client.cancel_check = lambda: store.is_cancelled(self.job_id)
         self.client.on_event = lambda msg, level="warn": self.log(msg, level)
+        # agy 无损会话模式：绑定按任务持久化的隔离工作目录，确保跨进程/重启后 --resume 100% 命中会话
+        if (self.provider == "agy_cli" and settings.agy_session_mode
+                and callable(getattr(self.client, "bind_session_workdir", None))):
+            safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(self.job_id or "job"))[:64] or "job"
+            if settings.cli_workdir:
+                sess_dir = Path(os.path.expanduser(settings.cli_workdir)) / f"job-{safe_id}"
+            else:
+                sess_dir = store.dir.parent / "cli_sessions" / f"{self.provider}-{safe_id}"
+            self.client.bind_session_workdir(sess_dir)
         self.system = FRAMEWORK_PRIMER.format(language=self.language)
         self.outputs: dict[int, dict] = {}
         self.skipped: dict[int, dict] = {}  # 严格分阶下被判“原文缺席”而跳过的阶次
+        self._order_ver_count: dict[int, int] = {}
         strict = self.options.get("strict")
         self.strict = settings.strict_orders if strict in (None, "") else bool(strict)
         self.rounds: list[dict] = []
         self.doc_block = ""
+        self._doc_header = ""
         self._steps_total = 4 + 1 + 1  # 初始四阶 + 至少一次四阶 + 综合
         self._steps_done = 0
         self._phase = "init"
@@ -662,6 +700,14 @@ class Pipeline:
         self._checkpoint: dict[str, Any] = {"version": 1}
         self._existing_synthesis: dict | None = None
         self._existing_orders: dict[str, dict] = {}
+        # 上下文保真透明元数据（绝不暗中降质）
+        self._fidelity: dict[str, Any] = {
+            "document_mode": "full_direct",
+            "document_label": FIDELITY_DOC_LABELS["full_direct"],
+            "prior_mode": "lossless",
+            "prior_label": FIDELITY_PRIOR_LABELS["lossless"],
+            "lossless": True,
+        }
         # 大书稳定性运行态：自适应字节预算收紧 + 订阅 CLI 重型调用节流
         self._budget_override: int = 0
         self._adaptive_cooldown: float = 0.0
@@ -678,6 +724,8 @@ class Pipeline:
         self._base_usage = dict(job.get("usage") or {})
         self._checkpoint = copy.deepcopy(job.get("checkpoint") or {"version": 1})
         self._checkpoint.setdefault("version", 1)
+        if isinstance(job.get("fidelity"), dict):
+            self._fidelity.update(job["fidelity"])
         self._existing_synthesis = job.get("synthesis")
         self._existing_orders = copy.deepcopy(job.get("orders") or {})
         self.rounds = copy.deepcopy(job.get("rounds") or [])
@@ -763,6 +811,8 @@ class Pipeline:
                 self.skipped[lvl] = copy.deepcopy(slot["skipped"])
             elif isinstance(slot.get("current"), dict):
                 self.outputs[lvl] = copy.deepcopy(slot["current"])
+                vers = slot.get("versions") if isinstance(slot.get("versions"), list) else []
+                self._order_ver_count[lvl] = max(1, len(vers))
 
         # 兼容升级前中断的旧记录：若没有 checkpoint.reflexive，但四阶已产出下一轮审计，自动推导恢复点
         if not self._checkpoint.get("reflexive"):
@@ -804,6 +854,23 @@ class Pipeline:
         self._checkpoint["phase"] = phase
         store.update(self.job_id, stage=stage, usage=self._total_usage())
 
+    def _set_fidelity(self, *, document_mode: str | None = None, prior_mode: str | None = None) -> None:
+        """如实记录并持久化本次剖析的上下文保真状态（全文直读/会话/分块 与 100%无损/压缩前序），绝不暗中降质。"""
+        if document_mode and document_mode in FIDELITY_DOC_LABELS:
+            self._fidelity["document_mode"] = document_mode
+            self._fidelity["document_label"] = FIDELITY_DOC_LABELS[document_mode]
+        if prior_mode and prior_mode in FIDELITY_PRIOR_LABELS:
+            # 仅往“更保守”方向更新 prior_mode（只要有某一阶发生语义压缩，就如实标出）
+            rank = {"lossless": 0, "distilled_lean": 1, "distilled_card": 2}
+            cur = self._fidelity.get("prior_mode") or "lossless"
+            if rank.get(prior_mode, 0) >= rank.get(cur, 0):
+                self._fidelity["prior_mode"] = prior_mode
+                self._fidelity["prior_label"] = FIDELITY_PRIOR_LABELS[prior_mode]
+        doc_ok = self._fidelity.get("document_mode") in ("full_direct", "full_session", "full_multiturn")
+        prior_ok = self._fidelity.get("prior_mode") == "lossless"
+        self._fidelity["lossless"] = bool(doc_ok and prior_ok)
+        store.update(self.job_id, fidelity=dict(self._fidelity))
+
     def record_interruption(self, *, reason: str, error_kind: str | None = None) -> None:
         """把精确中断位置写入 checkpoint，供 UI 展示与下次续跑。"""
         self._checkpoint["interrupted"] = {
@@ -817,9 +884,230 @@ class Pipeline:
         }
         self._save_checkpoint()
 
+    # ------------------------------------------------------------ lossless agy session (B2 / B1)
+    def _order_version_sig(self, lvl: int) -> str:
+        if lvl in self.skipped and lvl not in self.outputs:
+            return "skipped"
+        if lvl in self.outputs:
+            return f"v{max(1, int(self._order_ver_count.get(lvl) or 1))}"
+        return ""
+
+    def _can_use_agy_session(self) -> bool:
+        return (
+            self.provider == "agy_cli"
+            and bool(settings.agy_session_mode)
+            and callable(getattr(self.client, "ingest_session_segments", None))
+            and callable(getattr(self.client, "call_tool_in_session", None))
+            and bool(getattr(self.client, "resume_supported", True))
+        )
+
+    def _session_active(self) -> bool:
+        sess = self._checkpoint.get("session")
+        return (
+            self._can_use_agy_session()
+            and isinstance(sess, dict)
+            and bool(sess.get("done"))
+            and bool(sess.get("conversation_id"))
+            and sess.get("provider") == self.provider
+            and (sess.get("model") or "") == (getattr(self.client, "model", "") or "")
+        )
+
+    def _prepare_agy_session(self, header: str, *, rebuild: bool = False) -> bool:
+        """路线 B2：按批次将整书原文无损灌入同一 agy 持久会话（每批持久化断点）；
+        若 --resume 不被当前 CLI 版本支持，自动返回 False 以无缝切入单进程多行无损模式（B1）。
+        """
+        from .cli_llm import ResumeUnsupportedError, SessionExpiredError
+
+        d = self.doc
+        cur_model = getattr(self.client, "model", "") or ""
+        segments = self.client.split_document_segments(d.text, system=self.system)
+        total = len(segments)
+        saved_sess = {} if rebuild else (
+            self._checkpoint.get("session") if isinstance(self._checkpoint.get("session"), dict) else {}
+        )
+        same_sess = (
+            not rebuild
+            and saved_sess.get("mode") == "agy_stream"
+            and saved_sess.get("provider") == self.provider
+            and (saved_sess.get("model") or "") == cur_model
+            and saved_sess.get("total_segments") == total
+            and bool(saved_sess.get("conversation_id"))
+        )
+        if same_sess and saved_sess.get("done"):
+            cid = str(saved_sess["conversation_id"])
+            self.log(f"续跑：复用已建立的 Antigravity 无损全量会话（共 {total} 段，ID={cid[:8]}…），直接沿用全量原文上下文。")
+            self._set_fidelity(document_mode="full_session")
+            return True
+
+        start_idx = int(saved_sess.get("ingested_segments") or 0) if same_sess else 0
+        conv_id = str(saved_sess.get("conversation_id") or "") if same_sess else ""
+        synced = dict(saved_sess.get("synced_orders") or {}) if same_sess else {}
+        sess_cp: dict[str, Any] = {
+            "mode": "agy_stream",
+            "provider": self.provider,
+            "model": cur_model,
+            "total_segments": total,
+            "ingested_segments": start_idx,
+            "conversation_id": conv_id,
+            "synced_orders": synced,
+            "done": False,
+        }
+        self._checkpoint["session"] = sess_cp
+        self._checkpoint["digest"] = {"mode": "session", "total_segments": total, "done": False}
+        self._save_checkpoint()
+
+        batch_size = 3
+        rem_batches = max(0, (total - start_idx + batch_size - 1) // batch_size)
+        self._steps_total += rem_batches
+        text_bytes = utf8_len(d.text)
+        if rebuild:
+            self.log(f"正在重建 Antigravity 无损全量会话：共 {total} 段（{text_bytes // 1024} KB UTF-8）…", "warn")
+        elif start_idx > 0:
+            self.log(f"续跑：沿用无损会话（已灌入 {start_idx}/{total} 段，ID={conv_id[:8]}…），继续无损灌入剩余原文。")
+        else:
+            self.log(
+                f"启用 Antigravity 无损全量会话模式：全文 {d.char_count:,} 字符（{text_bytes // 1024} KB UTF-8）"
+                f"将分 {total} 段无损流式灌入同一上下文窗口（零摘要、零语义压缩）。"
+            )
+
+        def _on_batch(cid: str, done_idx: int) -> None:
+            sess_cp["conversation_id"] = cid
+            sess_cp["ingested_segments"] = done_idx
+            self._checkpoint["session"] = sess_cp
+            self._save_checkpoint()
+            self.step(f"全文无损灌入 {done_idx}/{total} 段")
+            self.log(f"已完成全量原文第 {done_idx}/{total} 段无损灌入（已保存会话断点）。")
+
+        self._set_stage("ingest", f"全量原文无损灌入 {start_idx + 1}/{total} 段")
+        try:
+            try:
+                final_cid = self.client.ingest_session_segments(
+                    system=self.system,
+                    doc_title=d.title,
+                    doc_header=header,
+                    segments=segments,
+                    start_index=start_idx,
+                    conversation_id=conv_id,
+                    batch_size=batch_size,
+                    on_batch_done=_on_batch,
+                )
+            except SessionExpiredError:
+                if not conv_id:
+                    raise
+                self.log("原灌书会话已过期，自动从第 1 段重建无损会话（零内容损失）…", "warn")
+                sess_cp["conversation_id"] = ""
+                sess_cp["ingested_segments"] = 0
+                sess_cp["synced_orders"] = {}
+                self._checkpoint["session"] = sess_cp
+                self._save_checkpoint()
+                final_cid = self.client.ingest_session_segments(
+                    system=self.system,
+                    doc_title=d.title,
+                    doc_header=header,
+                    segments=segments,
+                    start_index=0,
+                    conversation_id="",
+                    batch_size=batch_size,
+                    on_batch_done=_on_batch,
+                )
+        except ResumeUnsupportedError as exc:
+            self.log(
+                f"当前 agy CLI 不支持 --resume 会话续接（{exc}），自动切换为单进程多行 stream-json 无损模式（B1），"
+                "依然保持 100% 全量原文与完整前序。",
+                "warn",
+            )
+            self._checkpoint.pop("session", None)
+            self._checkpoint["digest"] = {"mode": "direct", "max_direct_chars": settings.agy_session_max_chars, "done": True}
+            self._save_checkpoint()
+            self._set_fidelity(document_mode="full_multiturn")
+            return False
+
+        sess_cp["conversation_id"] = final_cid
+        sess_cp["ingested_segments"] = total
+        sess_cp["done"] = True
+        self._checkpoint["session"] = sess_cp
+        self._checkpoint["digest"] = {"mode": "session", "total_segments": total, "done": True}
+        self._save_checkpoint()
+        self._set_fidelity(document_mode="full_session")
+        self.log(f"全量原文无损加载完成（共 {total} 段，会话 ID={final_cid[:8]}…），后续各阶通过 --resume 共享完整上下文与 KV 缓存。")
+        return True
+
+    def _call_order_or_synth(
+        self,
+        *,
+        tool_name: str,
+        tool_description: str,
+        schema: dict,
+        dep_levels: list[int],
+        session_prompt_builder: Callable[[list[int]], str],
+        stateless_prompt_builder: Callable[[int], str],
+        sync_target_level: int | None = None,
+    ) -> dict:
+        """统一执行各阶分析与跨阶综合：
+        - 若 agy 无损会话（B2）就绪，通过 --resume 复用全量原文与完整前序；
+        - 若中途会话过期，自动重建无损会话并同步全部已完成阶次后无缝重试；
+        - 若 --resume 不可用，自动切换为单进程多行无损流式（B1）或常规适配调用。
+        """
+        from .cli_llm import ResumeUnsupportedError, SessionExpiredError
+
+        if self._session_active():
+            for session_try in range(2):
+                sess = self._checkpoint.get("session") or {}
+                conv_id = str(sess.get("conversation_id") or "")
+                synced = sess.setdefault("synced_orders", {})
+                unsynced = [
+                    lvl for lvl in dep_levels
+                    if lvl in self.outputs and synced.get(str(lvl)) != self._order_version_sig(lvl)
+                ]
+                prompt_text = session_prompt_builder(unsynced)
+                self._pace_before_call()
+                try:
+                    out = self.client.call_tool_in_session(
+                        conversation_id=conv_id,
+                        prompt=prompt_text,
+                        tool_name=tool_name,
+                        tool_description=tool_description,
+                        schema=schema,
+                    )
+                    self._pace_after_call(max(24_000, utf8_len(prompt_text)))
+                    for lvl in unsynced:
+                        synced[str(lvl)] = self._order_version_sig(lvl)
+                    if sync_target_level is not None:
+                        next_v = max(1, int(self._order_ver_count.get(sync_target_level) or 0) + 1)
+                        synced[str(sync_target_level)] = f"v{next_v}"
+                    self._save_checkpoint()
+                    return out
+                except SessionExpiredError:
+                    if session_try == 0:
+                        self.log("检测到 Antigravity 会话已过期，正在自动重建无损全量会话并同步已完成阶次（零丢失）…", "warn")
+                        rebuilt = self._prepare_agy_session(self._doc_header, rebuild=True)
+                        if rebuilt:
+                            continue
+                        break  # 已自动降级到 B1，跳出循环走下方无状态多行无损调用
+                    raise
+                except ResumeUnsupportedError:
+                    self.log("当前 agy CLI 不支持 --resume，自动切换为单进程多行 stream-json 无损模式（B1）…", "warn")
+                    self._checkpoint.pop("session", None)
+                    self._save_checkpoint()
+                    self._set_fidelity(document_mode="full_multiturn")
+                    break
+
+        return self._call_fitted(
+            tool_name=tool_name,
+            tool_description=tool_description,
+            schema=schema,
+            prompt_builder=stateless_prompt_builder,
+            use_doc=True,
+        )
+
     # ------------------------------------------------------------ budget & pacing
     def _input_byte_budget(self) -> int:
-        base = int(getattr(self.client, "max_input_bytes", 0) or 0)
+        # 区分“单行传输上限 max_input_bytes”与“流水线语义压缩预算 prompt_budget_bytes”：
+        # 开启无损会话/多轮流式的 agy_cli 其 prompt_budget_bytes=0，绝不把前序压成语义卡片
+        if hasattr(self.client, "prompt_budget_bytes"):
+            base = int(getattr(self.client, "prompt_budget_bytes", 0) or 0)
+        else:
+            base = int(getattr(self.client, "max_input_bytes", 0) or 0)
         if self._budget_override > 0:
             return min(base, self._budget_override) if base > 0 else self._budget_override
         return base
@@ -917,8 +1205,10 @@ class Pipeline:
             chosen_prompt, chosen_mode, est = p, mode, e
             if e <= budget:
                 if mode == 1:
+                    self._set_fidelity(prior_mode="distilled_lean")
                     self.log(f"输入体积接近传输上限，已自动切换为【精简结构】前序上下文（{e // 1024} KB / 预算 {budget // 1024} KB）。")
                 elif mode == 2:
+                    self._set_fidelity(prior_mode="distilled_card")
                     self.log(f"前序阶次累计较长，已自动切换为【高密度语义卡片】上下文（{e // 1024} KB / 预算 {budget // 1024} KB），完整保留任务指令与 Schema。")
                 return doc, chosen_prompt, chosen_mode, est
 
@@ -934,6 +1224,7 @@ class Pipeline:
                 doc_compacted = True
                 est = self._estimate_payload_bytes(doc, chosen_prompt, schema, tool_description)
                 if est <= budget:
+                    self._set_fidelity(prior_mode="distilled_card")
                     self.log(f"已自动启用【语义卡片 + 紧凑文档摘要】（{est // 1024} KB / 预算 {budget // 1024} KB），完整保留指令与 Schema。")
                     return doc, chosen_prompt, chosen_mode, est
 
@@ -954,6 +1245,7 @@ class Pipeline:
                 est = self._estimate_payload_bytes(doc, chosen_prompt, schema, tool_description)
 
         if doc_compacted or chosen_mode > 0:
+            self._set_fidelity(prior_mode="distilled_card" if chosen_mode >= 2 else "distilled_lean")
             self.log(f"已自动压缩上下文至安全范围（{est // 1024} KB / 预算 {budget // 1024} KB），完整保留任务指令与 Schema。")
         return doc, chosen_prompt, chosen_mode, est
 
@@ -1083,13 +1375,40 @@ class Pipeline:
         d = self.doc
         header = (f"<document title=\"{d.title}\" source=\"{d.source}\" media=\"{d.media_type}\" "
                   f"chars=\"{d.char_count}\">\n")
+        self._doc_header = header
         saved_digest = self._checkpoint.get("digest") if isinstance(self._checkpoint.get("digest"), dict) else {}
+        saved_session = self._checkpoint.get("session") if isinstance(self._checkpoint.get("session"), dict) else {}
 
         # 续跑时优先沿用当初切块参数，保证分块边界完全一致
         max_direct = int(saved_digest.get("max_direct_chars") or settings.max_direct_chars)
         chunk_size = int(saved_digest.get("chunk_chars") or settings.chunk_chars)
         byte_budget = self._input_byte_budget()
         text_bytes = utf8_len(d.text)
+
+        # 路线 B2/B1：Antigravity CLI 无损全量会话模式（55 万字以内 100% 原文直读 + 100% 完整前序，零摘要、零语义卡片）
+        legacy_chunked = (
+            self.resume
+            and saved_digest.get("mode") == "chunked"
+            and (bool(saved_digest.get("notes")) or bool(self.outputs))
+        )
+        if self._can_use_agy_session() and not legacy_chunked:
+            if d.char_count <= settings.agy_session_max_chars:
+                self.doc_block = header + d.text + "\n</document>"
+                small_direct_limit = int(settings.agy_max_input_bytes * 0.35)
+                if text_bytes <= small_direct_limit and not saved_session:
+                    self._checkpoint["digest"] = {"mode": "direct", "max_direct_chars": settings.agy_session_max_chars, "done": True}
+                    self._save_checkpoint()
+                    self._set_fidelity(document_mode="full_direct")
+                    self.log(f"原文 {d.char_count:,} 字符（{text_bytes // 1024} KB UTF-8），整篇无损直读。")
+                    return
+                self._prepare_agy_session(header)
+                return
+            self.log(
+                f"原文 {d.char_count:,} 字符，超过模型 1M 窗口安全直读上限（{settings.agy_session_max_chars:,} 字），"
+                "进入超窗口分块摘要模式（各阶前序分析仍通过多轮无损流式 100% 完整保留）。",
+                "warn",
+            )
+
         direct_byte_limit = int(byte_budget * 0.48) if byte_budget > 0 else 0
         fits_direct_bytes = (direct_byte_limit <= 0) or (text_bytes <= direct_byte_limit)
 
@@ -1101,6 +1420,7 @@ class Pipeline:
             self.doc_block = header + d.text + "\n</document>"
             self._checkpoint["digest"] = {"mode": "direct", "max_direct_chars": max_direct, "done": True}
             self._save_checkpoint()
+            self._set_fidelity(document_mode="full_direct")
             if self.resume:
                 self.log(f"续跑：原文 {d.char_count:,} 字符，沿用整篇直读模式。")
             else:
@@ -1119,7 +1439,9 @@ class Pipeline:
         if saved_digest.get("mode") == "chunked" and "total_chunks" in saved_digest:
             chunk_max_bytes = int(saved_digest.get("chunk_max_bytes") or 0)
         else:
-            chunk_max_bytes = max(16_000, int(byte_budget * 0.60)) if byte_budget > 0 else 0
+            transport_cap = int(getattr(self.client, "max_input_bytes", 0) or 0)
+            chunk_cap_ref = byte_budget or transport_cap
+            chunk_max_bytes = max(16_000, int(chunk_cap_ref * 0.60)) if chunk_cap_ref > 0 else 0
 
         chunks = chunk_text(d.text, chunk_size, max_bytes=chunk_max_bytes)
         total = len(chunks)
@@ -1311,24 +1633,41 @@ class Pipeline:
         if doc_budget > 0 and utf8_len(raw_doc_block) > doc_budget:
             raw_doc_block = _compact_doc_block(raw_doc_block, doc_budget)
         self.doc_block = raw_doc_block
+        used_pyramid = any(bool(v) for v in (digest_cp.get("pyramid") or {}).values())
+        self._set_fidelity(document_mode="chunked_pyramid" if used_pyramid else "chunked_digest")
         self.log(f"长文摘要就绪：最终上下文 {len(self.doc_block):,} 字符（{utf8_len(self.doc_block) // 1024} KB UTF-8）。")
 
     # ------------------------------------------------------------ prompts
     def build_prompt(self, order: Order, *, directives: list[dict] | None = None,
                      previous: dict | None = None, upstream_changed: list[int] | None = None,
-                     round_no: int = 0, distill_mode: int = 0) -> str:
+                     round_no: int = 0, distill_mode: int = 0,
+                     in_session: bool = False, unsynced_levels: list[int] | None = None) -> str:
         parts: list[str] = []
-        dep_mode = min(2, distill_mode)
-        deps = {f"第{lvl}阶·{ORDER_BY_LEVEL[lvl].name}": _distill_order(lvl, self.outputs.get(lvl), dep_mode)
-                for lvl in order.depends_on if lvl in self.outputs}
-        if deps:
-            label = "（高密度语义卡片）" if dep_mode >= 2 else ("（精简结构）" if dep_mode == 1 else "（当前最新版本）")
-            parts.append(f"## 已完成的前序阶次分析{label}\n" + _jc(deps))
+        if in_session:
+            unsynced_set = set(unsynced_levels or [])
+            synced_deps = [lvl for lvl in order.depends_on if lvl in self.outputs and lvl not in unsynced_set]
+            need_sync = [lvl for lvl in order.depends_on if lvl in self.outputs and lvl in unsynced_set]
+            if need_sync:
+                deps = {f"第{lvl}阶·{ORDER_BY_LEVEL[lvl].name}": _strip(self.outputs.get(lvl)) for lvl in need_sync}
+                parts.append("## 需同步的完整前序阶次分析（100% 完整无删减）\n" + _jc(deps))
+            if synced_deps:
+                names = "、".join(f"第{lvl}阶·{ORDER_BY_LEVEL[lvl].name}" for lvl in synced_deps)
+                parts.append(
+                    f"## 前序阶次说明\n已完成的前序阶次（{names}）及原书全文均已完整保留在本会话前序轮次中，"
+                    "请直接基于前文完整的原书原文与完整最新前序分析（如有修订轮次，以最新版本为准）开展本阶工作。"
+                )
+        else:
+            dep_mode = min(2, distill_mode)
+            deps = {f"第{lvl}阶·{ORDER_BY_LEVEL[lvl].name}": _distill_order(lvl, self.outputs.get(lvl), dep_mode)
+                    for lvl in order.depends_on if lvl in self.outputs}
+            if deps:
+                label = "（高密度语义卡片）" if dep_mode >= 2 else ("（精简结构）" if dep_mode == 1 else "（当前最新版本）")
+                parts.append(f"## 已完成的前序阶次分析{label}\n" + _jc(deps))
 
         plan = (self.outputs.get(0) or {}).get("analysis_plan") or []
         focus = [p.get("focus") for p in plan if p.get("order") == order.level]
         profile = ((self.outputs.get(0) or {}).get("order_profile") or {}).get(f"o{order.level}")
-        if distill_mode >= 2 and isinstance(profile, dict):
+        if not in_session and distill_mode >= 2 and isinstance(profile, dict):
             profile = {"presence": profile.get("presence"), "score": profile.get("score"),
                        "rationale": _trim_str(profile.get("rationale"), 100)}
         if focus or profile:
@@ -1345,7 +1684,7 @@ class Pipeline:
                          "否则不要为缺席阶次下达指令。")
 
         if order.level == 4 and self.rounds:
-            if distill_mode >= 2:
+            if not in_session and distill_mode >= 2:
                 history = [{
                     "轮次": r["round"],
                     "当轮指令": [
@@ -1372,8 +1711,13 @@ class Pipeline:
                          "\n请据实判定：若原文确有可定位的依据，就完整分析；若复核后仍找不到，"
                          "presence 判为缺席、各字段留空，并在 summary 中说明。")
         if previous is not None:
-            prev_mode = 0 if distill_mode <= 1 else (1 if distill_mode == 2 else 2)
-            parts.append("## 修订任务\n你之前对本阶给出的版本如下：\n" + _jc(_distill_order(order.level, previous, prev_mode)))
+            if in_session and order.level not in set(unsynced_levels or []):
+                parts.append(
+                    f"## 修订任务\n你之前对本阶给出的完整版本已在本会话前序输出中，请结合原书与修订指令输出修订后的完整新版。"
+                )
+            else:
+                prev_mode = 0 if (in_session or distill_mode <= 1) else (1 if distill_mode == 2 else 2)
+                parts.append("## 修订任务\n你之前对本阶给出的版本如下：\n" + _jc(_distill_order(order.level, previous, prev_mode)))
             if directives:
                 parts.append("第四阶（反身审计）对本阶下达的修订指令：\n" + _jc(directives))
             if upstream_changed:
@@ -1389,7 +1733,30 @@ class Pipeline:
         parts.append("请严格按要求的结构化格式返回完整分析结果。")
         return "\n\n".join(parts)
 
-    def _build_synthesis_prompt(self, distill_mode: int = 0) -> str:
+    def _build_synthesis_prompt(self, distill_mode: int = 0, *,
+                                in_session: bool = False, unsynced_levels: list[int] | None = None) -> str:
+        if in_session:
+            unsynced_set = set(unsynced_levels or [])
+            parts: list[str] = []
+            need_sync = {
+                f"第{lvl}阶·{ORDER_BY_LEVEL[lvl].name}": _strip(self.outputs.get(lvl))
+                for lvl in range(5) if lvl in self.outputs and lvl in unsynced_set
+            }
+            if need_sync:
+                parts.append("## 需同步的最终阶次分析（100% 完整无删减）\n" + _jc(need_sync))
+            if self.skipped:
+                parts.append("## 原文缺席（已跳过，未分析）的阶次\n" + _jc({
+                    f"第{lvl}阶·{ORDER_BY_LEVEL[lvl].name}": self.skipped[lvl].get("reason")
+                    for lvl in sorted(self.skipped)
+                }))
+            parts.append(
+                "## 综合材料说明\n完整原书原文与最终版本的零至四阶分析均已完整保留在本会话前序轮次中（如有修订，以各阶最新版本为准）。"
+            )
+            parts.append("## 反身迭代历史\n" + _jc(self.rounds))
+            parts.append(SYNTHESIS["instructions"])
+            parts.append("请严格按要求的结构化格式返回跨阶综合结果。")
+            return "\n\n".join(parts)
+
         dep_mode = min(2, distill_mode)
         all_orders = {
             f"第{lvl}阶·{ORDER_BY_LEVEL[lvl].name}": (
@@ -1430,19 +1797,27 @@ class Pipeline:
         stage = f"{order.title} · {verb}" + (f"（第 {round_no} 轮）" if round_no else "")
         self._set_stage("reflexive" if (level == 4 or round_no > 0) else "orders", stage)
         self.log(f"{order.title}：开始{verb}" + (f"（第 {round_no} 轮）" if round_no else "") + "。")
-        out = self._call_fitted(
+        dep_levels = list(order.depends_on) + ([level] if previous is not None else [])
+        out = self._call_order_or_synth(
             tool_name=order.tool_name,
             tool_description=order.tool_description,
             schema=order.schema,
-            prompt_builder=lambda mode: self.build_prompt(
+            dep_levels=dep_levels,
+            session_prompt_builder=lambda unsynced: self.build_prompt(
+                order, directives=directives, previous=previous,
+                upstream_changed=upstream_changed, round_no=round_no,
+                distill_mode=0, in_session=True, unsynced_levels=unsynced,
+            ),
+            stateless_prompt_builder=lambda mode: self.build_prompt(
                 order, directives=directives, previous=previous,
                 upstream_changed=upstream_changed, round_no=round_no, distill_mode=mode,
             ),
-            use_doc=True,
+            sync_target_level=level,
         )
         # 只有调用成功后才真正移除 skipped 状态，避免失败时破坏内存态
         self.skipped.pop(level, None)
         self.outputs[level] = out
+        self._order_ver_count[level] = int(self._order_ver_count.get(level) or 0) + 1
         version = {"round": round_no, "output": out, "directives": directives or [],
                    "upstream_changed": upstream_changed or []}
 
@@ -1591,12 +1966,15 @@ class Pipeline:
         else:
             self._set_stage("synthesis", "跨阶综合")
             self.log("开始跨阶综合。")
-            synthesis = self._call_fitted(
+            synthesis = self._call_order_or_synth(
                 tool_name=SYNTHESIS["tool_name"],
                 tool_description=SYNTHESIS["tool_description"],
                 schema=SYNTHESIS["schema"],
-                prompt_builder=self._build_synthesis_prompt,
-                use_doc=True,
+                dep_levels=[0, 1, 2, 3, 4],
+                session_prompt_builder=lambda unsynced: self._build_synthesis_prompt(
+                    0, in_session=True, unsynced_levels=unsynced,
+                ),
+                stateless_prompt_builder=self._build_synthesis_prompt,
             )
 
         self._checkpoint["phase"] = "done"
@@ -1605,7 +1983,7 @@ class Pipeline:
         self.step("完成")
         store.update(self.job_id, synthesis=synthesis, status="done", stage="完成", progress=1.0,
                      error=None, error_kind=None, error_status=None, error_detail=None,
-                     usage=self._total_usage())
+                     fidelity=dict(self._fidelity), usage=self._total_usage())
         self.log("全部完成。")
 
 

@@ -229,6 +229,12 @@ class Settings:
     cli_workdir: str = field(default_factory=lambda: _env("CLI_WORKDIR"))
     # 默认把 API 密钥从 CLI 子进程环境中移除，确保走订阅登录；设为 1 则保留（改用 API 计费）
     cli_keep_api_keys: bool = field(default_factory=lambda: _env("CLI_KEEP_API_KEYS") in ("1", "true", "yes"))
+    # agy stream-json 单条消息硬截断红线在 ~128 KiB（131,072 字节）；默认 100,000 字节留出 JSON 转义安全裕度
+    agy_max_input_bytes: int = field(default_factory=lambda: max(32_000, _int("AGY_MAX_INPUT_BYTES", 100_000)))
+    # 其他订阅 CLI（codex / claude / gemini）单次 stdin 安全字节上限，避免超大书撑爆上下文
+    cli_max_input_bytes: int = field(default_factory=lambda: max(64_000, _int("CLI_MAX_INPUT_BYTES", 320_000)))
+    # 订阅 CLI 重型调用之间的基础节流冷却（秒）：降低连发长书请求触碰每分钟速率边界的概率（0 = 关闭）
+    cli_call_cooldown: int = field(default_factory=lambda: max(0, _int("CLI_CALL_COOLDOWN", 2)))
 
     # 单次调用的输出上限。推理/思考型模型（OpenAI、Gemini）的“思考”也计入上限，故默认给得更宽。
     max_output_tokens: int = field(default_factory=lambda: _int("MAX_OUTPUT_TOKENS", 16000))

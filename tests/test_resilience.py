@@ -171,6 +171,20 @@ EDGE_CLI = textwrap.dedent(r'''
                   "usage": {{"input_tokens": 60516, "output_tokens": 520, "thinking_tokens": 463}}}}}}))
             print('jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.', file=sys.stderr)
             sys.exit(0)
+        if mode == "error_json_truncated":
+            # 精确复现 error.txt 场景 1：模型返回 error=input_truncated JSON 对象
+            err_obj = {{
+                "error": "input_truncated",
+                "message": "本轮输入在 <task> 部分的“第1阶·证明”处发生截断（<truncated 105651 bytes>），导致后续任务指令与 Schema 缺失。",
+                "action_needed": "请压缩前序阶次分析体积后重试。",
+            }}
+            print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "structured_output": err_obj}}}}, ensure_ascii=False))
+            sys.exit(0)
+        if mode == "plain_text_truncated":
+            # 精确复现 error.txt 场景 2：模型输出纯文本截断拒答
+            msg = "输入的 `<task>` 部分在 `第2阶·生成` 处发生截断（`<truncated 44163 bytes>`），导致后续任务指令与 JSON Schema 均未被传入。"
+            print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response": msg}}}}, ensure_ascii=False))
+            sys.exit(0)
     sys.exit(2)
 ''').lstrip()
 
@@ -492,3 +506,353 @@ def test_resume_api_permissions_and_model_handoff(tmp_path, monkeypatch):
     # 访客看到的已完成记录绝不泄露 checkpoint 与 error_detail
     gview = guest.get(f"/api/jobs/{jid}").json()
     assert "checkpoint" not in gview and "error_detail" not in gview and "resume_info" not in gview
+
+
+# ---------------------------------------------------------------- 超大文本无损稳定引擎（五大支柱）
+def test_chunk_text_enforces_utf8_byte_cap_on_dense_chinese():
+    from app.ingest import chunk_text, utf8_len
+
+    # 混合多段落 + 单个超大中文段落（无空行，按句末切分）
+    paras = [("这是第%d段的深度论证，包含因果机制与反馈回路。" % i) * 35 for i in range(1, 7)]
+    huge_single = "单段超长叙述，探讨制度演化与学习闭环。" * 180
+    text = "\n\n".join(paras + [huge_single])
+
+    chunks = chunk_text(text, 60_000, max_bytes=3_000)
+    assert len(chunks) >= 6
+    assert all(utf8_len(c) <= 3_000 for c in chunks)
+    assert all(len(c) <= 60_000 for c in chunks)
+    # 全部内容完整覆盖、无多字节字符劈裂
+    assert "这是第1段" in chunks[0] and "单段超长叙述" in chunks[-1]
+
+
+def test_validate_tool_output_rejects_error_txt_and_plain_text_truncation(edge_cli):
+    from app.orders import ORDER_BY_LEVEL
+
+    # 1. 模型返回 error.txt 中的 JSON 错误对象 → 绝不静默当成分析结果，归类为 input_too_large 且只调用 1 次
+    calls = edge_cli("agy_cli", "error_json_truncated")
+    with pytest.raises(LLMError) as ei:
+        llm.make_client().call_tool(**{**KW, "schema": ORDER_BY_LEVEL[4].schema})
+    assert health.classify(ei.value) == "input_too_large"
+    assert "截断" in str(ei.value) and len(calls()) == 1
+
+    # 2. 模型输出 error.txt 中的纯文本截断拒答 → 立刻识别为 input_too_large，不浪费修复重试
+    calls = edge_cli("agy_cli", "plain_text_truncated")
+    with pytest.raises(LLMError) as ei:
+        llm.make_client().call_tool(**{**KW, "schema": ORDER_BY_LEVEL[4].schema})
+    assert health.classify(ei.value) == "input_too_large"
+    assert len(calls()) == 1
+
+    # 3. 正式多字段分析 Schema 与输出完全零交集 → 拒绝保存
+    with pytest.raises(LLMError) as ei:
+        llm.validate_tool_output({"unexpected": "hello"}, ORDER_BY_LEVEL[1].schema, "Test")
+    assert health.classify(ei.value) == "invalid_output"
+
+
+def test_agy_large_book_enforces_budget_pyramid_distillation_and_shared_cache(tmp_path, monkeypatch):
+    """端到端模拟超大中文书通过 agy_cli：
+    1) 严格验证每一次 stdin UTF-8 字节数都不超过 agy_max_input_bytes（远低于 128 KiB），且末尾指令 100% 完整；
+    2) 验证多级金字塔压缩与前序阶次渐进语义蒸馏自动触发；
+    3) 验证同书第二次建任务命中本地共享摘要缓存，0 次重复分块调用。
+    """
+    monkeypatch.setattr(store_mod, "LEGACY_DIRS", [])
+    st = store_mod.JobStore(tmp_path / "data" / "jobs")
+    monkeypatch.setattr("app.pipeline.store", st)
+
+    root = Path(__file__).resolve().parent.parent
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    log_path = tmp_path / "agy_calls.jsonl"
+    # 假 agy 二进制：根据 --json-schema 返回“肥大”合法结构（模拟真实长书剖析动辄每阶 10-20 KB 的输出），
+    # 并把每次调用的 stdin UTF-8 字节数与完整性记入日志
+    fake_agy = textwrap.dedent(f'''
+        #!{sys.executable}
+        import json, os, sys
+        sys.path.insert(0, {str(root)!r})
+        from app.llm import _fake_from_schema
+
+        args = sys.argv[1:]
+        stdin = sys.stdin.read()
+        stdin_bytes = len(stdin.encode("utf-8"))
+        msg = json.loads(stdin.strip().splitlines()[0])
+        content = msg["message"]["content"]
+        schema_path = args[args.index("--json-schema") + 1] if "--json-schema" in args else None
+        schema = json.load(open(schema_path, encoding="utf-8")) if schema_path else {{}}
+        props = schema.get("properties") or {{}}
+
+        with open(os.environ["AGY_AUDIT_LOG"], "a", encoding="utf-8") as fp:
+            fp.write(json.dumps({{
+                "stdin_bytes": stdin_bytes,
+                "has_task_end": "</task>" in content,
+                "has_no_tools": "严禁调用任何工具" in content,
+                "is_digest": "section_summary" in props,
+                "is_order4": "revision_directives" in props,
+                "is_synth": "executive_summary" in props,
+            }}) + "\\n")
+
+        # 若超出 128 KiB 硬上限，直接模拟真实 agy 截断报错
+        if stdin_bytes > 131072:
+            out = {{"error": "input_truncated", "message": f"<truncated {{stdin_bytes - 131072}} bytes>"}}
+        else:
+            out = _fake_from_schema(schema)
+            # 故意把每个字段填长，制造真实长书“前序阶次动辄数万字节”的压强
+            pad = "这是一段面向全书机制与制度结构的详尽分析论证。" * 14
+            if "section_summary" in out:
+                out["section_summary"] = pad
+                out["claims"] = [pad[:180] for _ in range(5)]
+                out["mechanisms"] = [pad[:180] for _ in range(4)]
+            elif "order_profile" in out:
+                out["thesis"] = pad
+                out["central_question"] = pad
+                for k in ("o1", "o2", "o3", "o4"):
+                    out["order_profile"][k].update(presence="显性", score=0.8, rationale=pad)
+            elif "propositions" in out:
+                out["summary"] = pad
+                out["propositions"] = [
+                    {{"id": f"P{{i}}", "statement": pad[:200], "kind": "因果性", "role": "主论点"}} for i in range(1, 12)
+                ]
+                out["arguments"] = [
+                    {{"id": f"A{{i}}", "conclusion": f"P{{i}}", "premises": [pad[:120]], "inference": "归纳",
+                      "hidden_assumptions": [pad[:120]], "evidence_used": pad * 2, "validity": 0.8,
+                      "soundness": 0.75, "assessment": pad[:200]}}
+                    for i in range(1, 9)
+                ]
+            elif "state_variables" in out:
+                out["summary"] = pad
+                out["rules"] = [{{"id": f"R{{i}}", "rule": pad[:200], "kind": "制度", "source": "原文明示"}} for i in range(1, 10)]
+                out["feedback_loops"] = [{{"id": f"L{{i}}", "type": "增强", "path": ["A", "B", "A"], "story": pad[:200]}} for i in range(1, 6)]
+            elif "uncertain_elements" in out:
+                out["summary"] = pad
+                out["text_self_revision"] = pad
+                out["update_rules"] = [{{"trigger": pad[:150], "updates": pad[:150], "method": "贝叶斯"}} for i in range(1, 7)]
+            elif "revision_directives" in out:
+                out["revision_directives"] = []
+                out["converged"] = True
+                out["summary"] = pad
+
+        res = {{"status": "SUCCESS", "num_turns": 1, "structured_output": out,
+               "usage": {{"input_tokens": 500, "output_tokens": 120}}}}
+        print(json.dumps({{"event": "result", "result": res}}, ensure_ascii=False))
+        sys.exit(0)
+    ''').lstrip()
+    agy_exe = bindir / "agy"
+    agy_exe.write_text(fake_agy, encoding="utf-8")
+    agy_exe.chmod(agy_exe.stat().st_mode | stat.S_IEXEC)
+
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("AGY_AUDIT_LOG", str(log_path))
+    monkeypatch.setattr(settings, "provider", "agy_cli")
+    monkeypatch.setattr(settings, "agy_max_input_bytes", 38_000)
+    monkeypatch.setattr(settings, "cli_call_cooldown", 0)  # 测试不等待真实时钟
+
+    # 构造 ~45,000 中文字符（~135 KB UTF-8，远超 38 KB 预算 → 触发分块 + 多级金字塔 + 语义蒸馏）
+    book_text = "\n\n".join(
+        f"第{ch}章：关于制度激励、反馈回路与误差学习的实证考察。" + ("历史案例与论证过程显示了结构性演化规律。" * 35)
+        for ch in range(1, 65)
+    )
+    doc = parse_pasted(book_text, "超大部头测试书")
+
+    # 第 1 次剖析：完整走通分块 → 金字塔 → 0~4 阶（含蒸馏）→ 综合
+    j1_init = st.create({"title": doc.title, "source": doc.source, "media_type": doc.media_type,
+                         "char_count": doc.char_count, "meta": {}, "excerpt": doc.text[:100]},
+                        {"max_rounds": 1, "provider": "agy_cli"}, [o.public() for o in ORDERS])
+    run_job(j1_init["id"], doc, {"max_rounds": 1, "provider": "agy_cli"})
+    j1 = st.get(j1_init["id"])
+    assert j1["status"] == "done", j1.get("error")
+    assert j1["synthesis"] and j1["checkpoint"]["digest"]["done"] is True
+    assert j1["checkpoint"]["digest"].get("pyramid"), "超预算分块摘要应自动触发金字塔压缩"
+
+    calls1 = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(calls1) >= 10
+    # 核心硬保证：每一次经 stdin 发给 agy 的实际字节数严格 <= 预算（且远小于 128 KiB），且末尾指令完整
+    assert all(c["stdin_bytes"] <= 38_000 for c in calls1), f"超预算调用: {[c['stdin_bytes'] for c in calls1]}"
+    assert all(c["has_task_end"] and c["has_no_tools"] for c in calls1)
+    events1 = " ".join(e["msg"] for e in j1["events"])
+    assert ("精简结构" in events1) or ("高密度语义卡片" in events1) or ("紧凑文档摘要" in events1)
+
+    # 第 2 次剖析同一本书（全新任务 ID）：应命中共享长书摘要缓存，0 次 digest 调用！
+    log_path.unlink()
+    j2_init = st.create({"title": doc.title, "source": doc.source, "media_type": doc.media_type,
+                         "char_count": doc.char_count, "meta": {}, "excerpt": doc.text[:100]},
+                        {"max_rounds": 1, "provider": "agy_cli"}, [o.public() for o in ORDERS])
+    run_job(j2_init["id"], doc, {"max_rounds": 1, "provider": "agy_cli"})
+    j2 = st.get(j2_init["id"])
+    assert j2["status"] == "done", j2.get("error")
+    calls2 = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert sum(1 for c in calls2 if c["is_digest"]) == 0, "第二次剖析同书应完全复用共享摘要与金字塔缓存"
+    assert any("命中长书摘要缓存" in e["msg"] for e in j2["events"])
+
+
+def test_reactive_self_healing_shrinks_budget_on_unexpected_truncation(tmp_path, monkeypatch):
+    """即使后端存在未知的更低截断上限，收到 input_too_large 后流水线自动收紧预算、重压缩并自愈成功。"""
+    monkeypatch.setattr(store_mod, "LEGACY_DIRS", [])
+    st = store_mod.JobStore(tmp_path / "data" / "jobs")
+    monkeypatch.setattr("app.pipeline.store", st)
+
+    orig = FakeClient.call_tool
+    saw_shrink_retry = {"triggered": 0, "sizes": []}
+
+    def hidden_cap_call(self, **kw):
+        doc_s = kw.get("document") or ""
+        prompt_s = kw.get("prompt") or ""
+        total_b = len((doc_s + prompt_s).encode("utf-8"))
+        if kw.get("tool_name") == "order_4_reflexive":
+            saw_shrink_retry["sizes"].append(total_b)
+            # 模拟未知的隐藏 22 KB 上限：首次超限返回 error.txt 同款截断错误
+            if total_b > 22_000:
+                saw_shrink_retry["triggered"] += 1
+                raise LLMError("输入过长被截断：<truncated 15000 bytes>", kind="input_too_large")
+        out = orig(self, **kw)
+        if kw.get("tool_name") == "order_0_genre":
+            for k in ("o1", "o2", "o3", "o4"):
+                out["order_profile"][k].update(presence="显性", score=0.8)
+        elif kw.get("tool_name") == "order_1_proof":
+            out["summary"] = "详尽论证分析。" * 600
+        elif kw.get("tool_name") == "order_2_generative":
+            out["summary"] = "详尽生成机制。" * 600
+        elif kw.get("tool_name") == "order_4_reflexive":
+            out["revision_directives"] = []
+            out["converged"] = True
+        return out
+
+    monkeypatch.setattr(FakeClient, "call_tool", hidden_cap_call)
+    doc = parse_pasted("核心论述与动态反馈机制。" * 300, "自愈测试")
+    job = st.create({"title": doc.title, "source": doc.source, "media_type": doc.media_type,
+                     "char_count": doc.char_count, "meta": {}, "excerpt": doc.text[:100]},
+                    {"max_rounds": 1, "provider": "fake", "model": "fake"}, [o.public() for o in ORDERS])
+    run_job(job["id"], doc, {"max_rounds": 1, "provider": "fake", "model": "fake"})
+    done = st.get(job["id"])
+    assert done["status"] == "done", done.get("error")
+    assert saw_shrink_retry["triggered"] >= 1
+    assert saw_shrink_retry["sizes"][-1] < saw_shrink_retry["sizes"][0]
+    assert any("自动收紧单次输入预算" in e["msg"] for e in done["events"])
+
+
+def test_resume_auto_repairs_polluted_error_checkpoint_and_recompresses_legacy_digest(tmp_path, monkeypatch):
+    """模拟升级前因 error.txt 损坏的旧记录：
+    - digest.done=True 但保存了 5 块很大的 indent=1 旧摘要（无 chunk_max_bytes）；
+    - orders["4"] 误存了 {"error": "input_truncated", ...}，并写入了一轮假收敛 rounds[0]；
+    续跑时应自动清除被污染的四阶与假收敛轮次、复用 0~3 阶与全部 5 块一级摘要、自动补做金字塔压缩并完成任务。
+    """
+    monkeypatch.setattr(store_mod, "LEGACY_DIRS", [])
+    st = store_mod.JobStore(tmp_path / "data" / "jobs")
+    monkeypatch.setattr("app.pipeline.store", st)
+
+    text = "\n\n".join(f"第{i}节：" + ("系统演化与反身审视。" * 80) for i in range(1, 16))
+    doc = parse_pasted(text, "旧断点自修测试")
+    from app.ingest import chunk_text
+    legacy_chunks = chunk_text(doc.text, 3_000)
+    big_note_body = json.dumps({
+        "section_summary": "详尽分块摘要。" * 80,
+        "claims": ["核心主张。" * 30] * 4,
+        "arguments_and_evidence": ["证据。" * 30] * 3,
+        "mechanisms": ["机制。" * 30] * 3,
+        "revisions_and_uncertainty": ["不确定性。" * 20] * 2,
+        "goals_values_actors": ["目标。" * 20] * 2,
+        "key_quotes": [{"quote": "短引", "location": "p.1"}],
+    }, ensure_ascii=False, indent=1)
+    legacy_notes = {
+        str(i): f"<section index=\"{i}\" of=\"{len(legacy_chunks)}\">\n{big_note_body}\n</section>"
+        for i in range(1, len(legacy_chunks) + 1)
+    }
+
+    fake_c = FakeClient("fake")
+    o0 = fake_c.call_tool(tool_name="order_0_genre", schema=ORDERS[0].schema)
+    o1 = fake_c.call_tool(tool_name="order_1_proof", schema=ORDERS[1].schema)
+    o2 = fake_c.call_tool(tool_name="order_2_generative", schema=ORDERS[2].schema)
+    o3 = fake_c.call_tool(tool_name="order_3_learning", schema=ORDERS[3].schema)
+    polluted_o4 = {"error": "input_truncated", "message": "本轮输入在 <task> 处发生截断（<truncated 105651 bytes>）"}
+
+    job = st.create({"title": doc.title, "source": doc.source, "media_type": doc.media_type,
+                     "char_count": doc.char_count, "meta": {}, "excerpt": doc.text[:100]},
+                    {"max_rounds": 1, "provider": "fake", "model": "fake"}, [o.public() for o in ORDERS])
+    jid = job["id"]
+    st.mutate(jid, lambda j: (
+        j["orders"].update({
+            "0": {"versions": [{"round": 0, "output": o0, "directives": [], "upstream_changed": []}], "current": o0},
+            "1": {"versions": [{"round": 0, "output": o1, "directives": [], "upstream_changed": []}], "current": o1},
+            "2": {"versions": [{"round": 0, "output": o2, "directives": [], "upstream_changed": []}], "current": o2},
+            "3": {"versions": [{"round": 0, "output": o3, "directives": [], "upstream_changed": []}], "current": o3},
+            "4": {"versions": [{"round": 1, "output": polluted_o4, "directives": [], "upstream_changed": []}], "current": polluted_o4},
+        }),
+        j["rounds"].append({"round": 1, "converged": False, "directives": [], "revised_orders": [], "stop_reason": "四阶判定已收敛"}),
+        j.__setitem__("checkpoint", {
+            "version": 1,
+            "digest": {
+                "mode": "chunked", "max_direct_chars": 2_000, "chunk_chars": 3_000,
+                "total_chunks": len(legacy_chunks), "notes": legacy_notes, "done": True,
+            },
+        }),
+        j.update(status="error", error="综合阶段截断失败", error_kind="input_too_large"),
+    ))
+
+    # 1. summarize_checkpoint 应识别出四阶被污染，next_step 应指向第四阶而非“跨阶综合”
+    ri = summarize_checkpoint(st.get(jid))
+    assert "第四阶" in ri["next_step"]
+
+    # 2. 续跑时给 FakeClient 模拟 40 KB 字节预算，验证零重跑 0~3 阶、零重读原始分块、自动补做金字塔、重跑干净四阶与综合
+    orig = FakeClient.call_tool
+    called_tools: list[str] = []
+
+    def tracking_call(self, **kw):
+        called_tools.append(kw.get("tool_name", ""))
+        out = orig(self, **kw)
+        if kw.get("tool_name") == "order_4_reflexive":
+            out["revision_directives"] = []
+            out["converged"] = True
+        return out
+
+    monkeypatch.setattr(FakeClient, "call_tool", tracking_call)
+    monkeypatch.setattr(FakeClient, "max_input_bytes", 40_000, raising=False)
+
+    run_job(jid, doc, {"max_rounds": 1, "provider": "fake", "model": "fake"}, resume=True)
+    repaired = st.get(jid)
+    assert repaired["status"] == "done", repaired.get("error")
+    assert "error" not in (repaired["orders"]["4"]["current"] or {})
+    assert len(repaired["orders"]["4"]["versions"]) == 1  # 被污染的旧版本已剥离
+    # 0~3 阶完全未重跑
+    for old_t in ("order_0_genre", "order_1_proof", "order_2_generative", "order_3_learning"):
+        assert old_t not in called_tools
+    assert "order_4_reflexive" in called_tools and "synthesis" in called_tools
+    # 原始分块全部复用，仅补做了少量金字塔汇总调用（远少于 len(legacy_chunks)）
+    digest_calls = sum(1 for t in called_tools if t == "digest_chunk")
+    assert 1 <= digest_calls < len(legacy_chunks)
+    assert any("续跑自检" in e["msg"] and "异常错误对象" in e["msg"] for e in repaired["events"])
+
+
+def test_adaptive_pacing_triggers_only_on_heavy_subscription_cli_calls(monkeypatch):
+    from app.pipeline import Pipeline
+
+    doc = parse_pasted("短文测试。", "节流测试")
+    pipe = Pipeline("pace-test", doc, {"provider": "fake", "model": "fake"})
+    sleeps: list[float] = []
+    logs: list[str] = []
+    monkeypatch.setattr(pipe, "_interruptible_sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(pipe, "log", lambda msg, level="info": logs.append(msg))
+    monkeypatch.setattr(settings, "cli_call_cooldown", 2)
+
+    # 非订阅 CLI：绝不休眠
+    pipe._pace_after_call(50_000)
+    pipe._pace_before_call()
+    assert sleeps == []
+
+    # 切换为订阅 CLI（agy_cli）：小包（<20 KB）不休眠；重包（>=20 KB）休眠 base_cd
+    pipe.provider = "agy_cli"
+    pipe._pace_after_call(5_000)
+    pipe._pace_before_call()
+    assert sleeps == []
+
+    pipe._pace_after_call(45_000)
+    pipe._pace_before_call()
+    assert sleeps == [2.0]
+
+    # 模拟发生 1 次瞬态限流重试：冷却自适应拉长 +5s（2 + 5 = 7s）
+    pipe.client.transient_hits = 1
+    pipe._pace_after_call(45_000)
+    pipe._pace_before_call()
+    assert sleeps[-1] == 7.0 and any("自适应限流保护" in m for m in logs)
+
+    # 连续 3 次无故障成功：自适应冷却自动回落 -2s（2 + 3 = 5s）
+    for _ in range(3):
+        pipe._pace_after_call(45_000)
+    pipe._pace_before_call()
+    assert sleeps[-1] == 5.0

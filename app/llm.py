@@ -173,13 +173,59 @@ def schema_instruction(schema: dict) -> str:
     """当服务不支持原生结构化输出时，把 Schema 写进提示词。"""
     return ("\n\n【输出格式要求】只输出一个 JSON 对象，不要输出任何解释、Markdown 或代码块标记。"
             "该对象必须符合以下 JSON Schema（字段名保持英文原样，字段内容使用要求的输出语言）：\n"
-            + json.dumps(schema, ensure_ascii=False))
+            + json.dumps(schema, ensure_ascii=False, separators=(",", ":")))
+
+
+def is_error_payload(out: Any, schema: dict | None = None) -> tuple[bool, str, str]:
+    """检测模型是否返回了自报错误 JSON（如 {"error": "input_truncated", "message": "..."}），
+    而非符合目标 Schema 的分析结果。返回 (是否错误对象, 归类 kind, 错误描述)。"""
+    if not isinstance(out, dict):
+        return False, "", ""
+    props = (schema or {}).get("properties") if isinstance(schema, dict) else {}
+    props = props if isinstance(props, dict) else {}
+    # 情况 1：显式带有 error / error_code / status=error 键（且该键不在目标 Schema 中）
+    err_val = None
+    if "error" in out and "error" not in props and out.get("error") not in (None, False, ""):
+        err_val = out.get("error")
+    elif "error_code" in out and "error_code" not in props and out.get("error_code") not in (None, False, ""):
+        err_val = out.get("error_code")
+    elif ("status" in out and "status" not in props
+          and str(out.get("status") or "").lower() in ("error", "failed", "truncated")):
+        err_val = out.get("status")
+    if err_val is not None:
+        code_str = str(err_val)
+        msg = str(out.get("message") or out.get("detail") or out.get("reason") or code_str)
+        low = (code_str + " " + msg).lower()
+        if any(k in low for k in ("truncat", "截断", "too_long", "too long", "context", "overflow", "too_large")):
+            return True, "input_too_large", f"{code_str}：{msg}" if msg != code_str else msg
+        return True, "invalid_output", f"{code_str}：{msg}" if msg != code_str else msg
+    # 情况 2：正式分析 Schema（>=4 个属性且声明了 required）与输出字段完全零交集（避免误伤 1 字段连通性探针）
+    req = (schema or {}).get("required") if isinstance(schema, dict) else None
+    if len(props) >= 4 and req and not (set(out.keys()) & set(props.keys())):
+        return True, "invalid_output", f"输出字段（{', '.join(list(out.keys())[:6])}）与目标结构完全不匹配"
+    return False, "", ""
+
+
+def validate_tool_output(out: Any, schema: dict | None, label: str = "") -> dict:
+    """校验结构化输出，阻止错误 JSON 对象被静默保存为正式报告结果。"""
+    if not isinstance(out, dict):
+        raise LLMError(f"{label or '模型'}输出的 JSON 不是对象。", kind="invalid_output")
+    bad, kind, reason = is_error_payload(out, schema)
+    if bad:
+        prefix = f"{label} " if label else ""
+        if kind == "input_too_large":
+            msg = f"{prefix}输入过长被截断，模型拒绝编造：{reason[:450]}"
+        else:
+            msg = f"{prefix}返回了非预期错误对象而非分析结果：{reason[:450]}"
+        raise LLMError(msg, kind=kind, detail=json.dumps(out, ensure_ascii=False, indent=1)[:2500])
+    return out
 
 
 class _BaseClient:
     provider = ""
     label = ""
     max_attempts = 6  # 自检时会调小，避免长时间等待
+    max_input_bytes = 0  # 0 = 不设单条消息 UTF-8 字节硬上限；agy_cli 等有单消息截断上限的子类会覆写
 
     def __init__(self, model: str | None = None):
         # 配置检查在 make_client 中完成；这里只确定模型（未指定时用该服务商在 .env 中的默认模型）
@@ -188,6 +234,7 @@ class _BaseClient:
                       "cache_creation_input_tokens": 0, "calls": 0}
         self.cancel_check = None  # 可选回调 () -> bool：运行中随时感知用户暂停/取消
         self.on_event = None      # 可选回调 (msg: str, level: str) -> None：汇报瞬态重试等日志
+        self.transient_hits = 0   # 记录临时限流/过载/断流重试次数，供流水线自适应节流
 
     def _is_cancelled(self) -> bool:
         return bool(self.cancel_check and self.cancel_check())
@@ -242,6 +289,7 @@ class _BaseClient:
                 timeout = isinstance(exc, httpx.TimeoutException)
                 last_err = f"{'请求超时' if timeout else '网络错误'}：{type(exc).__name__} {exc}"
                 last_status, last_kind = None, ("timeout" if timeout else "network")
+                self.transient_hits += 1
                 if attempt + 1 < self.max_attempts:
                     wait = min(60, 2 ** attempt + random.random())
                     self._emit(f"{self.label} {last_err[:120]}，{wait:.0f} 秒后自动重试（第 {attempt + 2}/{self.max_attempts} 次）…")
@@ -258,6 +306,7 @@ class _BaseClient:
                                        "insufficient balance", "billing")
                 ) and not any(k in low for k in ("per minute", "per_minute", "rpm", "tpm", "rate limit")):
                     raise LLMError(f"{self.label} 额度耗尽：{last_err}", status=429, kind="quota_exhausted")
+                self.transient_hits += 1
                 retry_after = resp.headers.get("retry-after")
                 wait = float(retry_after) if retry_after and retry_after.isdigit() else 2 ** attempt + random.random()
                 if attempt + 1 < self.max_attempts:
@@ -326,7 +375,7 @@ class AnthropicClient(_BaseClient):
                     u.get("cache_read_input_tokens"), u.get("cache_creation_input_tokens"))
         for block in data.get("content", []):
             if block.get("type") == "tool_use" and block.get("name") == tool_name:
-                result = block.get("input") or {}
+                result = validate_tool_output(block.get("input") or {}, schema, self.label)
                 if data.get("stop_reason") == "max_tokens":
                     result.setdefault("_warnings", []).append("输出触达 max_tokens 上限，内容可能不完整。")
                 return result
@@ -398,6 +447,7 @@ class OpenAIResponsesClient(_BaseClient):
                     result = json.loads(item.get("arguments") or "{}")
                 except json.JSONDecodeError:
                     result = extract_json(item.get("arguments") or "")
+                result = validate_tool_output(result, schema, self.label)
                 if truncated:
                     result.setdefault("_warnings", []).append("输出触达 max_output_tokens 上限，内容可能不完整。")
                 return result
@@ -406,7 +456,7 @@ class OpenAIResponsesClient(_BaseClient):
                     if c.get("type") == "output_text":
                         texts.append(c.get("text", ""))
         if texts:
-            return extract_json("".join(texts))
+            return validate_tool_output(extract_json("".join(texts)), schema, self.label)
         reason = (data.get("incomplete_details") or {}).get("reason", data.get("status"))
         hint = "（思考耗尽了输出额度，可调大 REASONING_MAX_OUTPUT_TOKENS 或调低 OPENAI_REASONING_EFFORT）" \
             if reason == "max_output_tokens" else ""
@@ -499,10 +549,10 @@ class OpenAIChatClient(_BaseClient):
                     break
                 self.level += 1
                 continue
-            return self._parse(data, tool_name)
+            return self._parse(data, tool_name, schema)
         raise self._bad(last) if last else LLMError("请求失败")
 
-    def _parse(self, data: dict, tool_name: str) -> dict:
+    def _parse(self, data: dict, tool_name: str, schema: dict | None = None) -> dict:
         if data.get("error") and not data.get("choices"):
             raise LLMError(f"{self.label} 返回错误：{short_error(json.dumps(data))}", status=_err_code(data["error"]))
         u = data.get("usage") or {}
@@ -534,6 +584,7 @@ class OpenAIChatClient(_BaseClient):
                 raise LLMError(f"模型未返回内容（finish_reason={choice.get('finish_reason')}）。",
                                kind="blocked" if choice.get("finish_reason") == "content_filter" else "invalid_output")
             result = extract_json(content)
+        result = validate_tool_output(result, schema, self.label)
         if choice.get("finish_reason") == "length":
             result.setdefault("_warnings", []).append("输出触达 max_tokens 上限，内容可能不完整。")
         return result
@@ -602,7 +653,7 @@ class GeminiClient(_BaseClient):
             raise LLMError(f"Gemini 未返回内容（finishReason={finish}）{hint}",
                            kind="blocked" if finish in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII",
                                                         "RECITATION") else "invalid_output")
-        result = extract_json(text)
+        result = validate_tool_output(extract_json(text), schema, self.label)
         if finish == "MAX_TOKENS":
             result.setdefault("_warnings", []).append("输出触达 maxOutputTokens 上限，内容可能不完整。")
         return result

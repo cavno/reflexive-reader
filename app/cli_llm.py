@@ -26,6 +26,7 @@ import copy
 import itertools
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -37,7 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import CLI_STRIP_ENV, settings
-from .llm import Cancelled, LLMError, _BaseClient, extract_json, schema_instruction
+from .llm import Cancelled, LLMError, _BaseClient, extract_json, schema_instruction, validate_tool_output
 
 NO_TOOLS_NOTE = (
     "【执行约束 · 严禁调用任何工具】你现在只是一个纯文本结构化分析器：严禁调用 run_command、"
@@ -90,7 +91,8 @@ _EMBEDDED_ERROR_KEYS = ("resource_exhausted", "usage limit", "hit your limit", "
                         "authentication required", "unauthorized", "permission_denied", "location is not supported",
                         "not currently available in your", "eligibility check failed", "context_length_exceeded",
                         "prompt is too long", "maximum context length", "service unavailable", "model is overloaded",
-                        "try again at", "exhausted your capacity", "token expired", "invalid api key")
+                        "try again at", "exhausted your capacity", "token expired", "invalid api key",
+                        "input_truncated", "<truncated ")
 
 _TRANSIENT_KINDS = frozenset({"rate_limited", "overloaded", "server_error", "network"})
 
@@ -265,6 +267,12 @@ class _CLIClient(_BaseClient):
         self.workdir = Path(tempfile.mkdtemp(prefix=f"rr-{self.provider}-", dir=base))
         self.native_schema = True
         self._last_raw_detail = ""
+        if self.provider == "agy_cli":
+            self.max_input_bytes = settings.agy_max_input_bytes
+        elif self.provider == "gemini_api_cli":
+            self.max_input_bytes = 0
+        else:
+            self.max_input_bytes = settings.cli_max_input_bytes
 
     def __del__(self):
         workdir = getattr(self, "workdir", None)
@@ -385,6 +393,16 @@ class _CLIClient(_BaseClient):
         parts.append(NO_TOOLS_NOTE)
         return "\n\n".join(parts)
 
+    @staticmethod
+    def _hinted_retry_seconds(msg: str) -> float | None:
+        m = re.search(r"(?:retry|try again)\s+(?:after|in)\s+(\d+(?:\.\d+)?)\s*(?:s|sec|seconds?|秒)", msg or "", re.I)
+        if m:
+            try:
+                return max(3.0, min(90.0, float(m.group(1))))
+            except ValueError:
+                return None
+        return None
+
     def _run_transient(self, fn):
         """对瞬态故障（限流/过载/5xx/网络断流）做有限次指数退避重试；
         对硬性错误（订阅额度耗尽/未登录/地区不支持/上下文超限/不支持 Schema）立刻抛出。"""
@@ -396,11 +414,13 @@ class _CLIClient(_BaseClient):
                 return fn()
             except LLMError as exc:
                 kind = classify(exc)
-                if kind in _TRANSIENT_KINDS and attempt + 1 < limit:
-                    wait = self._retry_delay(attempt)
-                    self._emit(f"{self.label} 遇到临时故障（{kind}），{wait:.0f} 秒后自动重试（第 {attempt + 2}/{limit} 次）…")
-                    self._sleep(wait)
-                    continue
+                if kind in _TRANSIENT_KINDS:
+                    self.transient_hits += 1
+                    if attempt + 1 < limit:
+                        wait = self._hinted_retry_seconds(str(exc)) or self._retry_delay(attempt)
+                        self._emit(f"{self.label} 遇到临时故障（{kind}），{wait:.0f} 秒后自动重试（第 {attempt + 2}/{limit} 次）…")
+                        self._sleep(wait)
+                        continue
                 raise
 
     def _build_repair_prompt(self, task: str, schema: dict, exc: "_NotJSON") -> str:
@@ -436,7 +456,8 @@ class _CLIClient(_BaseClient):
         native_not_json: _NotJSON | None = None
         if self.native_schema:
             try:
-                return self._run_transient(lambda: self._call_native(system, document, task, schema))
+                out = self._run_transient(lambda: self._call_native(system, document, task, schema))
+                return validate_tool_output(out, schema, self.label)
             except _SchemaUnsupported:
                 self.native_schema = False  # 本 CLI 版本/模型不支持原生 Schema：之后都用提示词 JSON
             except _NotJSON as exc:
@@ -448,18 +469,21 @@ class _CLIClient(_BaseClient):
             fix = self._build_repair_prompt(task, schema, native_not_json)
             self.repaired = getattr(self, "repaired", 0) + 1
             try:
-                return self._run_transient(lambda: self._call_text(system, document, fix))
+                out = self._run_transient(lambda: self._call_text(system, document, fix))
+                return validate_tool_output(out, schema, self.label)
             except _NotJSON as exc2:
                 raise self._final_not_json_error(native_not_json, exc2) from None
 
         try:
-            return self._run_transient(lambda: self._call_text(system, document, task + schema_instruction(schema)))
+            out = self._run_transient(lambda: self._call_text(system, document, task + schema_instruction(schema)))
+            return validate_tool_output(out, schema, self.label)
         except _NotJSON as exc:
             # 修复重试一次：明确告知上次输出不是合法 JSON（或违规调工具）
             fix = self._build_repair_prompt(task, schema, exc)
             self.repaired = getattr(self, "repaired", 0) + 1  # 供健康检测标记“降级可用”
             try:
-                return self._run_transient(lambda: self._call_text(system, document, fix))
+                out = self._run_transient(lambda: self._call_text(system, document, fix))
+                return validate_tool_output(out, schema, self.label)
             except _NotJSON as exc2:
                 raise self._final_not_json_error(exc, exc2) from None
 
@@ -477,6 +501,14 @@ class _CLIClient(_BaseClient):
         try:
             return extract_json(text)
         except LLMError as exc:
+            low = (text or "").lower()
+            if (any(k in low for k in ("<truncated ", "input_truncated", "发生截断", "被截断", "truncated"))
+                    and any(m in low for m in ("<task>", "schema", "指令", "输入", "截断", "bytes", "prompt", "input"))):
+                raise LLMError(
+                    f"{self.label} 输入过长被截断，模型无法生成结果：{(text or '').strip()[:450]}",
+                    kind="input_too_large",
+                    detail=detail or (text or "")[:2000],
+                ) from None
             raise _NotJSON(str(exc)[:300], detail=detail or (text or "")[:2000]) from None
 
 
@@ -703,6 +735,9 @@ class AgyCLIClient(_CLIClient):
     provider = "agy_cli"
     label = "Antigravity CLI"
     command = "agy"
+    # agy --input-format stream-json 单条 user 消息存在 ~128 KiB UTF-8 截断上限（超出末尾会被 <truncated N bytes> 切掉）；
+    # 预留 JSON 转义开销后，将单次原始消息体积严格控制在 100 KB UTF-8 以内，确保任务指令与输出 Schema 完整送达
+    max_input_bytes = 100_000
 
     def _invoke(self, system: str, document: str | None, task: str, schema: dict | None) -> dict:
         args = ["--input-format", "stream-json", "--output-format", "stream-json"]
@@ -715,7 +750,9 @@ class AgyCLIClient(_CLIClient):
         args += self.extra
         composed = self.compose(system, document, task)
         message = {"event": "user", "message": {"content": composed}}
-        proc = self._run(args, json.dumps(message, ensure_ascii=False) + "\n")
+        payload_line = json.dumps(message, ensure_ascii=False) + "\n"
+        stdin_bytes = len(payload_line.encode("utf-8"))
+        proc = self._run(args, payload_line)
         result: dict | None = None
         stream_texts: list[str] = []
         stream_errors: list[str] = []
@@ -811,7 +848,7 @@ class AgyCLIClient(_CLIClient):
         out_env["_stop_reason"] = stop_reason
         out_env["_denied_tools"] = denied_tools
         summary_diag = (
-            f"input_chars={len(composed)}, tokens(in={in_tok},out={out_tok},think={think_tok}), "
+            f"input_chars={len(composed)}, stdin_bytes={stdin_bytes}, tokens(in={in_tok},out={out_tok},think={think_tok}), "
             f"turns={result.get('num_turns')}, status={raw_status or 'missing'}"
             + (f", denied={','.join(denied_tools)}" if denied_tools else "")
             + (f", stop={stop_reason}" if stop_reason else "")

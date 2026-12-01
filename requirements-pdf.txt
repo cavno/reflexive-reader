@@ -1,0 +1,5 @@
+# 可选：服务端 PDF 导出（无头 Chromium）。不装也能用——网页会改用浏览器“打印 → 另存为 PDF”。
+# 安装：.venv/bin/python -m pip install -r requirements-pdf.txt
+#       .venv/bin/python -m playwright install --with-deps chromium
+#       sudo apt install -y fonts-noto-cjk        # 中文字体，否则 PDF 中文显示为方框
+playwright>=1.44,<2

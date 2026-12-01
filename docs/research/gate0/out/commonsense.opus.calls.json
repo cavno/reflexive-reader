@@ -1,0 +1,133 @@
+{
+ "key": "commonsense",
+ "tag": "opus",
+ "title": "Common Sense (Thomas Paine, 1776)",
+ "chars": 124607,
+ "status": "done",
+ "error": null,
+ "rounds": 2,
+ "calls": 11,
+ "wall_seconds": 1466,
+ "usage": {
+  "input_tokens": 22,
+  "output_tokens": 160246,
+  "cache_read_input_tokens": 22289,
+  "cache_creation_input_tokens": 814131,
+  "calls": 11,
+  "equiv_cost_usd": 9.722516
+ },
+ "per_call": [
+  {
+   "tool": "order_0_genre",
+   "seconds": 75.1,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 7740,
+   "cache_read_input_tokens": 4279,
+   "cache_creation_input_tokens": 42485,
+   "equiv_cost_usd": 0.495544
+  },
+  {
+   "tool": "order_1_proof",
+   "seconds": 181.2,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 18515,
+   "cache_read_input_tokens": 3660,
+   "cache_creation_input_tokens": 47850,
+   "equiv_cost_usd": 0.75384
+  },
+  {
+   "tool": "order_2_generative",
+   "seconds": 193.0,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 21020,
+   "cache_read_input_tokens": 3642,
+   "cache_creation_input_tokens": 61391,
+   "equiv_cost_usd": 0.912264
+  },
+  {
+   "tool": "order_3_learning",
+   "seconds": 111.2,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 11789,
+   "cache_read_input_tokens": 3582,
+   "cache_creation_input_tokens": 76408,
+   "equiv_cost_usd": 0.847768
+  },
+  {
+   "tool": "order_4_reflexive",
+   "seconds": 191.9,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 18474,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 87892,
+   "equiv_cost_usd": 1.072828
+  },
+  {
+   "tool": "order_0_genre",
+   "seconds": 61.8,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 7266,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 50150,
+   "equiv_cost_usd": 0.546732
+  },
+  {
+   "tool": "order_1_proof",
+   "seconds": 148.3,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 17981,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 65260,
+   "equiv_cost_usd": 0.881912
+  },
+  {
+   "tool": "order_2_generative",
+   "seconds": 189.1,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 24182,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 82180,
+   "equiv_cost_usd": 1.141292
+  },
+  {
+   "tool": "order_3_learning",
+   "seconds": 113.9,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 13864,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 96264,
+   "equiv_cost_usd": 1.047604
+  },
+  {
+   "tool": "order_4_reflexive",
+   "seconds": 122.8,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 12139,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 99844,
+   "equiv_cost_usd": 1.041744
+  },
+  {
+   "tool": "synthesis",
+   "seconds": 77.8,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 7276,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 104407,
+   "equiv_cost_usd": 0.980988
+  }
+ ],
+ "model": "opus",
+ "language": "English"
+}

@@ -1,0 +1,321 @@
+"""网页“设置”：管理员可以在线修改的运行参数（白名单），保存后立即生效、无需重启。
+
+- 保存在 <DATA_DIR>/settings.json（权限 600），叠加在 .env 之上：网页里改过的项以网页为准，
+  “恢复 .env 值”即删除该项。它和剖析记录一样放在数据目录里，换新版本代码包不受影响。
+- 只开放“改错了也只是效果不好、不会造成安全问题”的参数：默认服务商与模型、候选模型、推理强度、
+  反身轮数、输出语言、严格分阶、长文分块、输出上限、超时、模型状态阈值、访客权限、PDF 引擎。
+- 刻意不开放（只能改 .env 并重启）：
+  · API 密钥：一次配置、很少变动；放进网页意味着管理员登录一旦被盗，密钥就可能被替换或套取；
+  · 接口地址 *_BASE_URL：改成别人的地址，密钥就会随请求一起发过去；
+  · CLI 可执行文件路径 / 追加参数 / 工作目录：等于允许从网页在服务器上执行任意命令；
+  · 数据目录、签名密钥、管理员账号、Cookie / 反向代理、上传上限（需与 Nginx 同步）、并发数（启动时确定）。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from .config import CLI_PROVIDERS, MODEL_CHOICES, MODELS_ENV, PROVIDERS, _normalize_provider
+
+PATH: Path | None = None  # 测试可替换；默认 <DATA_DIR>/settings.json
+_lock = threading.RLock()
+_BASE: dict[str, object] = {}      # 启动时来自 .env / 默认值的取值，用于“恢复 .env 值”
+_OVERRIDES: dict[str, object] = {}  # 当前生效的网页设置
+_META: dict[str, object] = {}
+
+MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,99}$")  # 不允许以 - 开头（避免被 CLI 当成参数）
+
+
+@dataclass(frozen=True)
+class Field:
+    key: str            # 环境变量名，也是 settings.json 中的键
+    attr: str           # settings 属性；"model_lists:gemini" 表示 settings.model_lists["gemini"]
+    kind: str           # bool / int / choice / text / model / models / providers / provider
+    group: str
+    label: str
+    help: str = ""
+    lo: int = 0
+    hi: int = 0
+    choices: tuple = ()
+    cli: bool = False   # CLI 的模型可以留空（= CLI 自己的默认模型）
+
+
+_MODEL_ATTR = {"anthropic": "anthropic_model", "openai": "openai_model", "gemini": "gemini_model",
+               "openrouter": "openrouter_model", "claude_cli": "claude_cli_model", "codex_cli": "codex_cli_model",
+               "agy_cli": "agy_cli_model", "gemini_cli": "gemini_cli_model",
+               "gemini_api_cli": "gemini_api_cli_model"}
+_MODEL_ENV = {"anthropic": "ANTHROPIC_MODEL", "openai": "OPENAI_MODEL", "gemini": "GEMINI_MODEL",
+              "openrouter": "OPENROUTER_MODEL", "claude_cli": "CLAUDE_CLI_MODEL", "codex_cli": "CODEX_CLI_MODEL",
+              "agy_cli": "AGY_CLI_MODEL", "gemini_cli": "GEMINI_CLI_MODEL",
+              "gemini_api_cli": "GEMINI_API_CLI_MODEL"}
+_PNAME = {"anthropic": "Claude", "openai": "OpenAI / 兼容", "gemini": "Gemini", "openrouter": "OpenRouter",
+          "claude_cli": "Claude Code", "codex_cli": "Codex CLI", "agy_cli": "Antigravity CLI", "gemini_cli": "Gemini CLI",
+          "gemini_api_cli": "Gemini API CLI"}
+
+G_MODEL, G_LIST, G_REASON, G_RUN, G_GUEST = "默认服务商与模型", "候选模型（下拉菜单）", "推理强度", "剖析参数", "访客与导出"
+
+FIELDS: list[Field] = [
+    Field("LLM_PROVIDER", "provider", "provider", G_MODEL, "默认服务商",
+          "新建剖析时默认选中的服务商。服务商本身（密钥 / CLI 登录）仍需在 .env 中配置好，否则会显示“未就绪”。"),
+    Field("LLM_PROVIDERS", "providers_env", "providers", G_MODEL, "菜单中可选的服务商",
+          "留空 = 自动列出已填密钥的 API 服务商；命令行后端（claude_cli、gemini_api_cli 等）要写进来才会出现在菜单里。"),
+    *[Field(_MODEL_ENV[p], _MODEL_ATTR[p], "model", G_MODEL, f"{_PNAME[p]} 默认模型",
+            "留空 = 使用该 CLI 自己的默认模型。" if p in CLI_PROVIDERS else "", cli=p in CLI_PROVIDERS)
+      for p in _MODEL_ATTR],
+    *[Field(MODELS_ENV[p], f"model_lists:{p}", "models", G_LIST, f"{_PNAME[p]} 候选模型",
+            "下拉菜单里的候选（默认模型总在第一位）；留空 = 内置的常见型号。" + ("写 default 表示 CLI 默认模型。" if p in CLI_PROVIDERS else ""))
+      for p in _MODEL_ATTR],
+    Field("OPENAI_REASONING_EFFORT", "openai_reasoning_effort", "choice", G_REASON, "OpenAI 推理强度",
+          "留空 = 模型默认。", choices=("", "none", "low", "medium", "high")),
+    Field("GEMINI_THINKING_LEVEL", "gemini_thinking_level", "choice", G_REASON, "Gemini 思考深度",
+          "留空 = 模型默认。对 gemini（直连）与 gemini_api_cli 都生效。", choices=("", "LOW", "MEDIUM", "HIGH")),
+    Field("OPENROUTER_REASONING_EFFORT", "openrouter_reasoning_effort", "choice", G_REASON, "OpenRouter 推理强度",
+          "Claude 系列建议留空。", choices=("", "minimal", "low", "medium", "high")),
+    Field("DEFAULT_MAX_ROUNDS", "default_max_rounds", "int", G_RUN, "反身审计轮数上限（默认）", "1~6，表单里可逐次调整。", 1, 6),
+    Field("OUTPUT_LANGUAGE", "output_language", "text", G_RUN, "输出语言", "如 简体中文 / English。"),
+    Field("STRICT_ORDERS", "strict_orders", "bool", G_RUN, "严格分阶（默认开启）", "原文缺席的阶次直接标注、不调用模型。"),
+    Field("MAX_DIRECT_CHARS", "max_direct_chars", "int", G_RUN, "整篇送入模型的字符上限",
+          "超过则先分块摘要。上下文 ≤128K 的模型建议 60000。", 5000, 2_000_000),
+    Field("CHUNK_CHARS", "chunk_chars", "int", G_RUN, "分块大小（字符）", "", 2000, 500_000),
+    Field("MAX_OUTPUT_TOKENS", "max_output_tokens", "int", G_RUN, "单次输出上限（tokens）", "Claude 与 Chat 兼容接口。", 1000, 200_000),
+    Field("REASONING_MAX_OUTPUT_TOKENS", "reasoning_output_tokens", "int", G_RUN, "推理模型输出上限（tokens）",
+          "OpenAI 官方与 Gemini，“思考”也计入。", 1000, 200_000),
+    Field("REQUEST_TIMEOUT", "request_timeout", "int", G_RUN, "API 单次请求超时（秒）", "", 30, 7200),
+    Field("CLI_TIMEOUT", "cli_timeout", "int", G_RUN, "CLI 单次调用超时（秒）", "长书建议 1800。", 60, 14400),
+    Field("HEALTH_SLOW_SECONDS", "health_slow_seconds", "int", G_RUN, "模型状态“响应慢”阈值（秒，API）", "", 1, 600),
+    Field("HEALTH_SLOW_SECONDS_CLI", "health_slow_seconds_cli", "int", G_RUN, "模型状态“响应慢”阈值（秒，CLI）", "", 1, 3600),
+    Field("PUBLIC_ACCESS", "public_access", "bool", G_GUEST, "允许访客浏览",
+          "关闭 = 整站私有，未登录只能看到登录页。"),
+    Field("PUBLIC_SOURCE_TEXT", "public_source_text", "bool", G_GUEST, "向访客公开原文", "原文标签页、导出时附带原文。"),
+    Field("DEFAULT_VISIBILITY", "default_visibility", "choice", G_GUEST, "记录默认可见性",
+          "没单独设置过的记录：public = 访客可见，private = 仅管理员。", choices=("public", "private")),
+    Field("GUEST_PDF_PER_HOUR", "guest_pdf_per_hour", "int", G_GUEST, "访客服务端 PDF（每 IP 每小时）",
+          "0 = 访客只能用浏览器打印。", 0, 1000),
+    Field("PDF_ENGINE", "pdf_engine", "choice", G_GUEST, "PDF 导出引擎",
+          "auto = 装了 Chromium 就服务端排版；browser = 总是浏览器打印；playwright = 只用服务端。",
+          choices=("auto", "browser", "playwright")),
+]
+BY_KEY = {f.key: f for f in FIELDS}
+_PROV_OF = {**{v: k for k, v in _MODEL_ENV.items()}, **{MODELS_ENV[p]: p for p in _MODEL_ATTR}}
+
+
+class SettingsError(ValueError):
+    pass
+
+
+def path() -> Path:
+    if PATH is not None:
+        return PATH
+    from .config import settings
+    return settings.data_dir / "settings.json"
+
+
+# ---------------------------------------------------------------- 读写 settings 属性
+def _get(s, attr: str):
+    if attr.startswith("model_lists:"):
+        return list(s.model_lists.get(attr.split(":", 1)[1]) or [])
+    v = getattr(s, attr)
+    return list(v) if isinstance(v, list) else v
+
+
+def _set(s, attr: str, value) -> None:
+    if attr.startswith("model_lists:"):
+        lists = dict(s.model_lists)
+        lists[attr.split(":", 1)[1]] = list(value)
+        s.model_lists = lists  # 整体替换，读的一方不会看到“改了一半”的字典
+    else:
+        setattr(s, attr, value)
+
+
+def _items(value) -> list[str]:
+    if isinstance(value, str):
+        value = value.replace("，", ",").split(",")
+    if not isinstance(value, (list, tuple)):
+        raise SettingsError("应为列表或逗号分隔的文字")
+    out: list[str] = []
+    for x in value:
+        x = str(x).strip()
+        if x and x not in out:
+            out.append(x)
+    return out
+
+
+def validate(f: Field, value):
+    """把网页提交的值规整为 settings 属性的类型；不合法时抛 SettingsError（中文说明）。"""
+    k = f.kind
+    if k == "bool":
+        if isinstance(value, bool):
+            return value
+        s = str(value).strip().lower()
+        if s in ("1", "true", "yes", "on"):
+            return True
+        if s in ("0", "false", "no", "off", ""):
+            return False
+        raise SettingsError("应为开 / 关")
+    if k == "int":
+        try:
+            n = int(str(value).strip())
+        except ValueError:
+            raise SettingsError("应为整数") from None
+        if not f.lo <= n <= f.hi:
+            raise SettingsError(f"应在 {f.lo} ~ {f.hi} 之间")
+        return n
+    if k == "choice":
+        s = str(value or "").strip()
+        for c in f.choices:
+            if s.lower() == c.lower():
+                return c
+        raise SettingsError("可选：" + " / ".join(c or "（留空）" for c in f.choices))
+    if k == "text":
+        s = str(value or "").strip()
+        if not 1 <= len(s) <= 40 or any(ord(ch) < 32 for ch in s):
+            raise SettingsError("应为 1~40 个字符")
+        return s
+    if k == "model":
+        s = str(value or "").strip()
+        if s.lower() in ("default", "默认") and f.cli:
+            s = ""
+        if not s and f.cli:
+            return ""
+        if not MODEL_RE.match(s):
+            raise SettingsError("模型名只能包含字母、数字和 . _ : / @ + -，且不能以 - 开头")
+        return s
+    if k == "models":
+        items = _items(value)
+        if len(items) > 30:
+            raise SettingsError("最多 30 个候选")
+        for m in items:
+            if m.lower() != "default" and not MODEL_RE.match(m):
+                raise SettingsError(f"模型名不合法：{m}")
+        return items
+    if k == "provider":
+        p = _normalize_provider(str(value or ""))
+        if p not in PROVIDERS:
+            raise SettingsError("可选：" + " / ".join(PROVIDERS))
+        return p
+    if k == "providers":
+        items = [_normalize_provider(x) for x in _items(value)]
+        bad = [x for x in items if x not in PROVIDERS]
+        if bad:
+            raise SettingsError(f"未知服务商：{', '.join(bad)}")
+        return list(dict.fromkeys(items))[:12]
+    raise SettingsError("未知类型")
+
+
+# ---------------------------------------------------------------- 加载 / 保存
+def _read_file() -> dict:
+    try:
+        raw = json.loads(path().read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_file(data: dict) -> None:
+    p = path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    tmp.replace(p)
+
+
+def apply(s) -> list[str]:
+    """启动时调用：记下 .env / 默认值，再叠加 settings.json 中合法的项。返回被忽略（不合法 / 已不支持）的键。"""
+    with _lock:
+        for f in FIELDS:
+            _BASE.setdefault(f.key, _get(s, f.attr))
+        data = _read_file()
+        _META.clear()
+        _META.update({k: data.get(k) for k in ("updated_at", "updated_by")})
+        _OVERRIDES.clear()
+        ignored = []
+        for key, value in (data.get("values") or {}).items():
+            f = BY_KEY.get(key)
+            try:
+                if not f:
+                    raise SettingsError("不支持")
+                v = validate(f, value)
+            except SettingsError:
+                ignored.append(key)
+                continue
+            _OVERRIDES[key] = v
+            _set(s, f.attr, v)
+        return ignored
+
+
+def update(s, changes: dict, user: str = "") -> list[str]:
+    """changes：{键: 新值}；值为 None 表示“恢复 .env 值”。先全部校验，全部合法才写入并生效。返回实际改动的键。"""
+    with _lock:
+        for f in FIELDS:
+            _BASE.setdefault(f.key, _get(s, f.attr))
+        staged: dict[str, object] = {}
+        errors = []
+        for key, value in (changes or {}).items():
+            f = BY_KEY.get(key)
+            if not f:
+                errors.append(f"{key}：不能在网页上修改（只能改 .env 并重启）")
+                continue
+            if value is None:
+                staged[key] = None
+                continue
+            try:
+                staged[key] = validate(f, value)
+            except SettingsError as exc:
+                errors.append(f"{f.label}（{key}）：{exc}")
+        if errors:
+            raise SettingsError("；".join(errors))
+        changed = []
+        new = dict(_OVERRIDES)
+        for key, v in staged.items():
+            f = BY_KEY[key]
+            if v is None or v == _BASE.get(key):
+                if key in new or _get(s, f.attr) != _BASE.get(key):
+                    changed.append(key)
+                new.pop(key, None)  # 与 .env 相同就不必单独保存
+            elif new.get(key) != v:
+                new[key] = v
+                changed.append(key)
+        if not changed:
+            return []
+        meta = {"updated_at": round(time.time(), 3), "updated_by": user}
+        _write_file({"version": 1, **meta, "values": new})
+        _OVERRIDES.clear()
+        _OVERRIDES.update(new)
+        _META.update(meta)
+        for key in changed:
+            f = BY_KEY[key]
+            _set(s, f.attr, new.get(key, _BASE.get(key)))
+        return changed
+
+
+def _jsonable(v):
+    return list(v) if isinstance(v, (list, tuple)) else v
+
+
+def describe(s) -> dict:
+    """设置页用：分组的字段定义、当前值、.env 值、来源（web / env / default）。"""
+    with _lock:
+        groups: dict[str, list] = {}
+        for f in FIELDS:
+            base = _BASE.get(f.key, _get(s, f.attr))
+            groups.setdefault(f.group, []).append({
+                "key": f.key, "label": f.label, "help": f.help, "kind": f.kind, "lo": f.lo, "hi": f.hi,
+                "choices": list(f.choices), "cli": f.cli, "provider": _PROV_OF.get(f.key, ""),
+                "value": _jsonable(_get(s, f.attr)), "env_value": _jsonable(base),
+                "source": "web" if f.key in _OVERRIDES else ("env" if os.environ.get(f.key, "").strip() else "default"),
+            })
+        return {
+            "groups": [{"name": g, "fields": fs} for g, fs in groups.items()],
+            "providers": [{"id": p, "label": s.label_for(p), "ready": not s.config_error_for(p)} for p in PROVIDERS],
+            "model_choices": {p: [m or "default" for m in MODEL_CHOICES.get(p, [])] for p in _MODEL_ATTR},
+            "file": str(path()), "updated_at": _META.get("updated_at"), "updated_by": _META.get("updated_by"),
+        }

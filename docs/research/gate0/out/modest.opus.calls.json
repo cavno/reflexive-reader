@@ -1,0 +1,133 @@
+{
+ "key": "modest",
+ "tag": "opus",
+ "title": "A Modest Proposal (Jonathan Swift, 1729)",
+ "chars": 19492,
+ "status": "done",
+ "error": null,
+ "rounds": 2,
+ "calls": 11,
+ "wall_seconds": 1413,
+ "usage": {
+  "input_tokens": 22,
+  "output_tokens": 150299,
+  "cache_read_input_tokens": 9768,
+  "cache_creation_input_tokens": 407694,
+  "calls": 11,
+  "equiv_cost_usd": 6.269576
+ },
+ "per_call": [
+  {
+   "tool": "order_0_genre",
+   "seconds": 61.9,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 6052,
+   "cache_read_input_tokens": 0,
+   "cache_creation_input_tokens": 13626,
+   "equiv_cost_usd": 0.230056
+  },
+  {
+   "tool": "order_1_proof",
+   "seconds": 124.6,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 12703,
+   "cache_read_input_tokens": 3660,
+   "cache_creation_input_tokens": 14053,
+   "equiv_cost_usd": 0.367224
+  },
+  {
+   "tool": "order_2_generative",
+   "seconds": 160.5,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 17122,
+   "cache_read_input_tokens": 0,
+   "cache_creation_input_tokens": 28951,
+   "equiv_cost_usd": 0.574056
+  },
+  {
+   "tool": "order_3_learning",
+   "seconds": 94.3,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 9736,
+   "cache_read_input_tokens": 0,
+   "cache_creation_input_tokens": 39659,
+   "equiv_cost_usd": 0.512
+  },
+  {
+   "tool": "order_4_reflexive",
+   "seconds": 206.3,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 19899,
+   "cache_read_input_tokens": 0,
+   "cache_creation_input_tokens": 46475,
+   "equiv_cost_usd": 0.769788
+  },
+  {
+   "tool": "order_0_genre",
+   "seconds": 66.7,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 7825,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 16645,
+   "equiv_cost_usd": 0.289872
+  },
+  {
+   "tool": "order_1_proof",
+   "seconds": 132.7,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 16578,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 29715,
+   "equiv_cost_usd": 0.569492
+  },
+  {
+   "tool": "order_2_generative",
+   "seconds": 162.2,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 19315,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 43015,
+   "equiv_cost_usd": 0.730632
+  },
+  {
+   "tool": "order_3_learning",
+   "seconds": 116.1,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 12949,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 53122,
+   "equiv_cost_usd": 0.684168
+  },
+  {
+   "tool": "order_4_reflexive",
+   "seconds": 217.9,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 21705,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 57586,
+   "equiv_cost_usd": 0.895
+  },
+  {
+   "tool": "synthesis",
+   "seconds": 69.2,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 6415,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 64847,
+   "equiv_cost_usd": 0.647288
+  }
+ ],
+ "model": "opus",
+ "language": "English"
+}

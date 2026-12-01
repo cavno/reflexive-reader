@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>五阶反身阅读器 · 体裁 → 证明 → 生成 → 学习 → 反身</title>
+  <meta name="description" content="上传书籍、论文、文章或观点，按体裁、证明、生成、学习、反身五个阶次递归剖析，并由反身审计回写修订前面各阶。">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Serif+SC:wght@500;700&family=Noto+Sans+SC:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand">
+      <span class="stair-mark" aria-hidden="true">
+        <i style="width:6px;background:var(--o4)"></i><i style="width:10px;background:var(--o3)"></i><i style="width:14px;background:var(--o2)"></i><i style="width:18px;background:var(--o1)"></i><i style="width:22px;background:var(--o0)"></i>
+      </span>
+      <div>
+        <h1>五阶反身阅读器</h1>
+        <small>Reflexive Reader</small>
+      </div>
+    </div>
+
+    <!-- 新建剖析：只有管理员可见（访客无上传、选择模型、开始剖析的权限） -->
+    <section aria-labelledby="new-title" id="new-section" class="admin-only">
+      <h2 class="panel-title" id="new-title">新建剖析</h2>
+      <div class="seg" role="tablist" id="src-seg">
+        <button class="on" data-src="file" id="src-file-btn" type="button">文件</button>
+        <button data-src="url" id="src-url-btn" type="button">网址</button>
+        <button data-src="text" id="src-text-btn" type="button">粘贴</button>
+      </div>
+
+      <form id="analyze-form" autocomplete="off">
+        <div data-pane="file">
+          <label class="drop" id="drop" for="file-input">
+            <strong>拖入或点击选择文件</strong>
+            <span>PDF · EPUB · DOCX · TXT · Markdown · HTML</span>
+            <div class="fname" id="fname"></div>
+          </label>
+          <input type="file" id="file-input" name="file" hidden accept=".pdf,.epub,.docx,.txt,.md,.markdown,.html,.htm">
+        </div>
+        <div data-pane="url" class="hidden">
+          <div class="field"><input type="url" id="url-input" name="url" placeholder="https://…"></div>
+        </div>
+        <div data-pane="text" class="hidden">
+          <div class="field"><input type="text" id="title-input" name="title" placeholder="标题（可选）"></div>
+          <div class="field"><textarea id="text-input" name="text" placeholder="粘贴文章、观点或一段论述…"></textarea></div>
+        </div>
+
+        <div class="pm-grid">
+          <div class="field">
+            <label for="provider-select"><span>服务商</span></label>
+            <select id="provider-select" name="provider"></select>
+          </div>
+          <div class="field">
+            <label for="model-select"><span>模型</span></label>
+            <select id="model-select"></select>
+          </div>
+        </div>
+        <div class="field hidden" id="model-custom-wrap">
+          <input type="text" id="model-custom" placeholder="输入模型名，如 gemini-4-argon">
+        </div>
+        <div class="pm-note" id="provider-note"></div>
+        <div class="health-line" id="health-line" aria-live="polite"></div>
+        <details class="cmp-extra hidden" id="cmp-extra">
+          <summary>＋ 同时用其他模型剖析（对比） <b id="cmp-count"></b></summary>
+          <div id="cmp-list"></div>
+        </details>
+        <label class="chk strict-chk" title="零阶判定原文没有某一阶的内容时，该阶直接标注“原文缺席”，不调用模型、不强行生成">
+          <input type="checkbox" id="strict-input" checked> 严格分阶：原文缺席的阶次直接标注，不强行分析
+        </label>
+        <div class="field">
+          <label for="rounds-input"><span>反身审计轮数上限</span><b id="rounds-val">3</b></label>
+          <input type="range" id="rounds-input" name="max_rounds" min="1" max="6" value="3">
+        </div>
+        <button class="btn block" id="submit-btn" type="submit">开始五阶剖析</button>
+        <div id="form-msg"></div>
+      </form>
+    </section>
+
+    <section aria-labelledby="hist-title" class="side-lib">
+      <div class="panel-head">
+        <h2 class="panel-title" id="hist-title">剖析记录</h2>
+        <button class="linkish" id="open-library" type="button">资料库 <span id="lib-count"></span> →</button>
+      </div>
+      <div class="field side-search"><input type="text" id="side-search" placeholder="搜索标题、作者、标签、领域…" aria-label="搜索剖析记录"></div>
+      <div class="quick" id="side-quick">
+        <button data-quick="all" class="on" type="button">最近</button>
+        <button data-quick="star" type="button">★ 收藏</button>
+        <button data-quick="live" type="button" class="admin-only">进行中</button>
+      </div>
+      <div class="history" id="history"></div>
+    </section>
+
+    <div class="side-foot">
+      <div class="acct" id="acct" aria-live="polite"></div>
+      <div class="muted" style="font-size:11.5px" id="cfg-line"></div>
+    </div>
+  </aside>
+
+  <main class="main" id="main"></main>
+</div>
+
+<dialog id="dlg" class="dlg">
+  <form method="dialog" id="dlg-form">
+    <h3 id="dlg-title"></h3>
+    <div id="dlg-body"></div>
+    <div class="dlg-actions">
+      <button class="btn small" value="ok" type="submit" id="dlg-ok">确定</button>
+      <button class="btn ghost small" value="cancel" type="submit" formnovalidate>取消</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="login-dlg" class="dlg" aria-labelledby="login-title">
+  <h3 id="login-title">管理员登录</h3>
+  <p class="muted login-tip">登录后可以上传文件、选择模型、开始五阶剖析，并整理资料库、设置记录对访客是否可见。本站不开放注册，账号由服务器管理员设置。</p>
+  <div id="login-dlg-body"></div>
+</dialog>
+<input type="file" id="import-input" hidden multiple accept=".json,.zip,.md,.markdown,.html,.htm">
+
+<dialog id="hdlg" class="dlg wide" aria-labelledby="hdlg-title">
+  <div class="hdlg-head">
+    <h3 id="hdlg-title">模型状态</h3>
+    <form method="dialog"><button class="btn ghost small" value="close" type="submit">关闭</button></form>
+  </div>
+  <div id="hdlg-body"></div>
+</dialog>
+
+<template id="empty-tpl">
+  <section class="empty">
+    <div class="kicker">体裁是横轴，阶次是纵轴</div>
+    <h2>把一本书装进去，<br>看它在每一阶上如何运作、在哪一阶失效。</h2>
+    <p>每升一阶，上一阶被固定的东西就变成可修订的。第四阶不仅审视文本的目标与观察者，还会回头审计本次分析的零至三阶，下达修订指令，直到收敛——分析本身也处在反身循环里。</p>
+    <div class="ladder-intro" id="ladder-intro"></div>
+    <p class="muted" style="margin-top:28px;font-size:13px">左侧可打开内置示例“城市交通拥堵”，查看一份完整报告的结构。
+      <span class="admin-only">已有导出的报告（JSON / 备份 ZIP / 本程序导出的 Markdown 或 HTML）？在 <a href="#library">资料库</a> 中“导入”即可恢复。</span>
+      <span class="guest-only">在 <a href="#library">资料库</a> 中可以检索、浏览已公开的剖析报告，并导出为 Markdown / JSON / HTML / PDF。</span></p>
+  </section>
+</template>
+
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

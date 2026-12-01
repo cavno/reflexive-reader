@@ -1,0 +1,55 @@
+{
+ "key": "fed10",
+ "tag": "opus",
+ "exact_replay": true,
+ "per_call": [
+  {
+   "tool": "order_0_genre",
+   "system_chars": 946,
+   "document_chars": 18044,
+   "prompt_chars": 650,
+   "schema_chars": 5233,
+   "result_chars": 12422
+  },
+  {
+   "tool": "order_1_proof",
+   "system_chars": 946,
+   "document_chars": 18044,
+   "prompt_chars": 13203,
+   "schema_chars": 4523,
+   "result_chars": 36458
+  },
+  {
+   "tool": "order_2_generative",
+   "system_chars": 946,
+   "document_chars": 18044,
+   "prompt_chars": 49155,
+   "schema_chars": 4536,
+   "result_chars": 33251
+  },
+  {
+   "tool": "order_3_learning",
+   "system_chars": 946,
+   "document_chars": 18044,
+   "prompt_chars": 81863,
+   "schema_chars": 4438,
+   "result_chars": 18776
+  },
+  {
+   "tool": "order_4_reflexive",
+   "system_chars": 946,
+   "document_chars": 18044,
+   "prompt_chars": 99353,
+   "schema_chars": 4345,
+   "result_chars": 31735
+  },
+  {
+   "tool": "synthesis",
+   "system_chars": 946,
+   "document_chars": 18044,
+   "prompt_chars": 129421,
+   "schema_chars": 1793,
+   "result_chars": 17387
+  }
+ ]
+}

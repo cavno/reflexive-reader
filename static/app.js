@@ -1,0 +1,2024 @@
+// 五阶反身阅读器 · 前端
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+
+const S = {
+  orders: [], labels: {}, config: {}, jobs: [],
+  job: null, tab: "synth", versionSel: {}, poll: null, paneKey: "", src: "file", file: null,
+  view: "empty", quick: "all", lib: null, orgOpen: false,
+  health: {}, checking: new Set(), hrows: null, cmp: null, pdfStatus: null, sibCount: new Map(), docTitle: new Map(),
+  session: { role: "guest" },
+};
+const COLORS = ["var(--o0)", "var(--o1)", "var(--o2)", "var(--o3)", "var(--o4)"];
+const CN_NUM = ["零", "一", "二", "三", "四"];
+
+// ------------------------------------------------------------------ utils
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const L = (k) => S.labels[k] || k;
+const isEmpty = (v) => v === null || v === undefined || v === "" || (Array.isArray(v) && !v.length) || (typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length);
+const isScalar = (v) => v === null || ["string", "number", "boolean"].includes(typeof v);
+const fmtTime = (t) => new Date(t * 1000).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+const pct = (x) => `${Math.round((Number(x) || 0) * 100)}`;
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts);
+  if (!r.ok) {
+    let msg = `HTTP ${r.status}`; let j = null;
+    try { j = await r.json(); msg = j.detail || msg; } catch { /* ignore */ }
+    // 管理员的登录失效了（过期、改了密码、被“全部退出”）：提示重新登录
+    if (r.status === 401 && j?.login && isAdmin()) { S.session = { ...S.session, role: "guest" }; openLogin("登录已失效，请重新登录。"); }
+    const err = new Error(msg); err.status = r.status; err.data = j;
+    throw err;
+  }
+  return r.json();
+}
+
+// ------------------------------------------------------------------ 访问权限：访客 / 管理员
+const isAdmin = () => S.session?.role === "admin";
+const canSource = () => isAdmin() || !!S.session?.can_view_source;
+
+function loginForm(id) {
+  const last = LS.get("loginUser", "");
+  return `<form class="login-form" id="${id}" data-login-form="1" autocomplete="on" novalidate>
+    <div class="field"><label for="${id}-u"><span>用户名</span></label><input type="text" id="${id}-u" name="username" autocomplete="username" value="${esc(last)}" required></div>
+    <div class="field"><label for="${id}-p"><span>密码</span></label><input type="password" id="${id}-p" name="password" autocomplete="current-password" required></div>
+    <div class="notice err login-err" role="alert"></div>
+    <div class="dlg-actions">
+      <button class="btn small" type="submit">登录</button>
+      ${id === "login-dlg-form" ? `<button class="btn ghost small" type="button" data-login-cancel="1">取消</button>` : ""}
+    </div>
+  </form>`;
+}
+
+function focusLogin(form) {
+  const u = form.querySelector("[name=username]"); const p = form.querySelector("[name=password]");
+  (u.value ? p : u).focus();
+}
+
+function openLogin(msg = "") {
+  const dlg = $("#login-dlg");
+  if (!dlg.open) {
+    $("#login-dlg-body").innerHTML = loginForm("login-dlg-form");
+    dlg.showModal();
+  }
+  const form = $("#login-dlg-form");
+  form.querySelector(".login-err").textContent = msg;
+  focusLogin(form);
+}
+
+async function doLogin(form) {
+  const err = form.querySelector(".login-err");
+  const user = form.querySelector("[name=username]"); const pass = form.querySelector("[name=password]");
+  if (!user.value.trim() || !pass.value) { err.textContent = "请输入用户名和密码。"; focusLogin(form); return; }
+  const btn = form.querySelector("[type=submit]");
+  btn.disabled = true; btn.textContent = "登录中…"; err.textContent = "";
+  try {
+    const r = await fetch("/api/login", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: user.value.trim(), password: pass.value }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || `HTTP ${r.status}`);
+    LS.set("loginUser", user.value.trim());
+    location.reload(); // 角色变了：整页重新加载，所有视图按管理员权限重建
+  } catch (e) {
+    // 失败：保留用户名，只清空密码，方便直接重试
+    err.textContent = e.message;
+    pass.value = ""; pass.focus();
+    btn.disabled = false; btn.textContent = "登录";
+  }
+}
+
+async function doLogout() {
+  try { await fetch("/api/logout", { method: "POST" }); } catch { /* ignore */ }
+  location.reload();
+}
+
+function renderAccount() {
+  const el = $("#acct");
+  const s = S.session || {};
+  if (s.role === "admin") {
+    const setLink = `<a class="linkish" href="#settings" id="settings-link">⚙ 设置</a>`;
+    el.innerHTML = s.via === "local"
+      ? `<span class="who"><span class="role">管理员</span>本机访问</span>${setLink}
+         <span class="hint">尚未配置管理员账号，只有本机（127.0.0.1 / SSH 隧道）拥有管理权限；从其他电脑访问只能浏览。配置方法见部署文档“访问权限”一节。</span>`
+      : `<span class="who"><span class="role">管理员</span>${esc(s.user)}</span>${setLink}<button class="linkish" type="button" id="logout-btn">退出登录</button>`;
+  } else {
+    el.innerHTML = `<span class="who"><span class="role guest">访客</span>只读浏览</span>${s.admins_configured ? `<button class="linkish" type="button" id="login-btn">管理员登录</button>` : ""}`;
+  }
+}
+
+function renderGuestIntro() {
+  if (isAdmin() || $("#guest-intro")) return;
+  $("#new-section").insertAdjacentHTML("afterend", `<div class="guest-intro admin-hide" id="guest-intro">
+    你正在以<b>访客</b>身份浏览：可以检索、阅读资料库中已公开的剖析报告，并导出 Markdown / JSON / HTML / PDF（导出不消耗任何模型额度）。
+    上传文件、选择模型、开始剖析需要管理员登录。</div>`);
+}
+
+function renderPrivateLogin() {
+  document.body.classList.add("guest", "private-locked");
+  $("#main").innerHTML = `<section class="login-page">
+    <div class="kicker">五阶反身阅读器</div>
+    <h2>请先登录</h2>
+    <p class="muted login-tip">本站目前不对访客开放（PUBLIC_ACCESS=0）。本站不开放注册，账号由服务器管理员设置。</p>
+    ${loginForm("login-page-form")}
+  </section>`;
+  focusLogin($("#login-page-form"));
+}
+
+function mini(v, color) {
+  const n = Math.max(0, Math.min(1, Number(v) || 0));
+  return `<span class="mini" style="--w:${n * 100}%;${color ? `--c:${color}` : ""}"><i></i>${n.toFixed(2)}</span>`;
+}
+function orderTag(level) {
+  const lv = Number(level);
+  return `<b class="tag" style="background:${COLORS[lv] || "var(--ink-3)"}">${CN_NUM[lv] ?? lv}阶</b>`;
+}
+
+// ------------------------------------------------------------------ generic renderer
+function renderScalar(k, v) {
+  if (typeof v === "boolean") return v ? "是" : "否";
+  if (typeof v === "number" && v >= 0 && v <= 1 && !Number.isInteger(v)) return mini(v);
+  if (["target_order", "order"].includes(k) && Number.isInteger(v)) return orderTag(v);
+  if (k === "severity") return `<span class="tag ${esc(v)}">${esc(v)}</span>`;
+  if (k === "type" && (v === "增强" || v === "调节")) return `<span class="tag ${v === "增强" ? "R" : "B"}">${v === "增强" ? "R 增强" : "B 调节"}</span>`;
+  return esc(v);
+}
+
+function renderCell(k, v) {
+  if (Array.isArray(v)) {
+    if (v.every(isScalar)) {
+      if (k === "path") return v.map(esc).join(" → ");
+      if (k === "orders") return v.map(orderTag).join(" ");
+      return v.length ? `<ul>${v.map((x) => `<li>${renderScalar(k, x)}</li>`).join("")}</ul>` : `<span class="muted">—</span>`;
+    }
+    return renderValue(k, v);
+  }
+  if (v && typeof v === "object") return renderValue(k, v);
+  return isEmpty(v) ? `<span class="muted">—</span>` : renderScalar(k, v);
+}
+
+function renderTable(arr) {
+  const keys = [];
+  arr.forEach((o) => Object.keys(o).forEach((k) => !keys.includes(k) && keys.push(k)));
+  return `<div class="tbl-wrap"><table><thead><tr>${keys.map((k) => `<th>${esc(L(k))}</th>`).join("")}</tr></thead><tbody>${
+    arr.map((o) => `<tr>${keys.map((k) => `<td>${renderCell(k, o[k])}</td>`).join("")}</tr>`).join("")
+  }</tbody></table></div>`;
+}
+
+function renderCards(arr, titleKey) {
+  return `<div class="cards">${arr.map((o) => {
+    const tk = titleKey && o[titleKey] !== undefined ? titleKey : Object.keys(o)[0];
+    const rows = Object.entries(o).filter(([k]) => k !== tk);
+    return `<div class="card"><div class="ttl">${renderCell(tk, o[tk])}</div>${
+      rows.map(([k, v]) => `<div class="row"><span>${esc(L(k))}</span>${renderCell(k, v)}</div>`).join("")
+    }</div>`;
+  }).join("")}</div>`;
+}
+
+function renderValue(k, v) {
+  if (isEmpty(v)) return `<p class="muted">（无）</p>`;
+  if (isScalar(v)) return typeof v === "string" ? `<p>${esc(v)}</p>` : `<p>${renderScalar(k, v)}</p>`;
+  if (Array.isArray(v)) {
+    if (v.every(isScalar)) return `<ul>${v.map((x) => `<li>${renderScalar(k, x)}</li>`).join("")}</ul>`;
+    if (v.every((x) => x && typeof x === "object" && !Array.isArray(x))) {
+      const keys = new Set(); let longText = 0; let nested = false;
+      v.forEach((o) => Object.entries(o).forEach(([kk, vv]) => {
+        keys.add(kk);
+        if (typeof vv === "string" && vv.length > 90) longText++;
+        if (vv && typeof vv === "object" && !(Array.isArray(vv) && vv.every(isScalar))) nested = true;
+      }));
+      if (!nested && keys.size <= 6 && longText < v.length * 1.5) return renderTable(v);
+      return renderCards(v);
+    }
+    return v.map((x) => renderValue(k, x)).join("");
+  }
+  return `<dl class="kv">${Object.entries(v).map(([kk, vv]) => `<dt>${esc(L(kk))}</dt><dd>${isScalar(vv) ? renderCell(kk, vv) : renderValue(kk, vv)}</dd>`).join("")}</dl>`;
+}
+
+const section = (title, body) => `<section class="sec"><h4>${esc(title)}</h4>${body}</section>`;
+
+function renderEvidence(ev) {
+  if (isEmpty(ev)) return "";
+  return section(L("evidence"), `<div class="quotes">${ev.map((e) => `<blockquote>“${esc(e.quote)}”<footer>${esc(e.location || "")}${e.supports ? ` · ${esc(e.supports)}` : ""}</footer></blockquote>`).join("")}</div>`);
+}
+
+// ------------------------------------------------------------------ mermaid
+let mermaidMod = null;
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = src; s.onload = resolve; s.onerror = () => reject(new Error(`无法加载 ${src}`));
+    document.head.appendChild(s);
+  });
+}
+async function runMermaid(root) {
+  const nodes = $$(".mermaid", root);
+  if (!nodes.length) return;
+  try {
+    if (!mermaidMod) {
+      if (!window.mermaid) {
+        try { await loadScript("/static/vendor/mermaid.min.js"); }
+        catch { await loadScript("https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"); }
+      }
+      mermaidMod = window.mermaid;
+      mermaidMod.initialize({ startOnLoad: false, theme: "base", securityLevel: "strict",
+        themeVariables: { fontFamily: "Noto Sans SC, sans-serif", primaryColor: "#fbf8f1", primaryBorderColor: "#b9ad98", lineColor: "#6d6152", fontSize: "13px" } });
+    }
+    await mermaidMod.run({ nodes });
+  } catch (e) {
+    nodes.forEach((n) => { n.innerHTML = `<p class="muted">图表渲染失败（${esc(e.message || e)}）。</p>`; });
+  }
+}
+const mm = (s) => String(s ?? "").replace(/["\n\r]/g, "'").replace(/[<>{}\[\]|]/g, " ").slice(0, 60);
+
+function cldDiagram(links) {
+  if (!links?.length) return "";
+  const ids = new Map();
+  const id = (n) => { if (!ids.has(n)) ids.set(n, `v${ids.size}`); return ids.get(n); };
+  const lines = ["flowchart LR"];
+  links.forEach((l) => {
+    const pol = l.polarity === "-" ? "−" : "+";
+    const d = l.delay === "long" ? " ⧗" : "";
+    lines.push(`  ${id(l.from)}["${mm(l.from)}"] -->|"${pol}${d}"| ${id(l.to)}["${mm(l.to)}"]`);
+  });
+  return `<div class="diagram"><pre class="mermaid">${esc(lines.join("\n"))}</pre><div class="legend">+ 同向变化　− 反向变化　⧗ 长时滞</div></div>`;
+}
+
+function argumentDiagram(props, args) {
+  if (!props?.length || !args?.length) return "";
+  const known = new Map(props.map((p) => [String(p.id).trim(), p]));
+  const pick = (s) => { const m = String(s).match(/[A-Za-z]+\d+/); return m && known.has(m[0]) ? m[0] : null; };
+  const edges = [];
+  args.forEach((a) => {
+    const c = pick(a.conclusion);
+    if (!c) return;
+    (a.premises || []).forEach((p) => { const pid = pick(p); if (pid && pid !== c) edges.push([pid, c, a.inference || ""]); });
+  });
+  if (edges.length < 2) return "";
+  const used = new Set(edges.flat().slice(0));
+  const lines = ["flowchart BT"];
+  known.forEach((p, k) => { if (used.has(k)) lines.push(`  ${k}["${k}: ${mm(p.statement)}"]`); });
+  edges.forEach(([a, b, inf]) => lines.push(`  ${a} -->|"${mm(inf)}"| ${b}`));
+  return `<div class="diagram"><pre class="mermaid">${esc(lines.join("\n"))}</pre><div class="legend">箭头：前提 → 结论（标注推理类型）</div></div>`;
+}
+
+// ------------------------------------------------------------------ order panes
+function versionBar(level, slot) {
+  const vs = slot.versions || [];
+  if (vs.length < 2) return "";
+  const sel = S.versionSel[level] ?? vs.length - 1;
+  return `<div class="versions">版本：${vs.map((v, i) => `<button data-ver="${level}:${i}" class="${i === sel ? "on" : ""}">${
+    level === 4 ? `第 ${v.round} 轮审计` : i === 0 ? "初版" : `第 ${v.round} 轮修订`}</button>`).join("")}</div>`;
+}
+
+// ------------------------------------------------------------------ 严格分阶：原文在场判定
+const PRES = { 显性: { cls: "x", mark: "●" }, 隐性: { cls: "i", mark: "◐" }, 缺席: { cls: "a", mark: "○" } };
+function presBadge(lv) {
+  const p = PRES[lv];
+  return p ? `<span class="pres pres-${p.cls}" title="原文在场判定：${esc(lv)}">${p.mark} ${esc(lv)}</span>` : "";
+}
+// 某阶的在场判定：本阶自己的判定 > 严格分阶跳过 > 零阶画像；旧记录没有时为 null
+function presenceOf(job, level) {
+  const slot = job.orders?.[String(level)];
+  if (slot?.skipped) return "缺席";
+  const lv = slot?.current?.presence?.level;
+  if (lv) return lv;
+  return level > 0 ? job.orders?.["0"]?.current?.order_profile?.[`o${level}`]?.presence || null : null;
+}
+function quoteList(quotes) {
+  const qs = (quotes || []).filter(Boolean);
+  return qs.length ? `<div class="pq">${qs.map((q) => `<q>${esc(q)}</q>`).join("")}</div>` : "";
+}
+function presenceBox(p) {
+  if (!p?.level) return "";
+  return `<div class="presbox pres-${PRES[p.level]?.cls || ""}"><div class="ph">原文在场判定 ${presBadge(p.level)}</div>${
+    p.basis ? `<p>${esc(p.basis)}</p>` : ""}${quoteList(p.quotes)}</div>`;
+}
+function absentCard(slot) {
+  const sk = slot.skipped || {};
+  return `<div class="absent-card"><div class="ab-h">○ 本阶：原文缺席</div>
+    <p>严格分阶：零阶判定原文没有本阶的内容，因此<b>没有调用模型、没有生成本阶分析</b>——不为了五阶齐全而强行补写或附会。</p>
+    ${sk.reason ? `<p><b>判定依据：</b>${esc(sk.reason)}</p>` : ""}${quoteList(sk.quotes)}
+    <p class="muted">若第四阶的反身审计在原文中找到了本阶可定位的依据，会推翻该判定并补做本阶（届时此处显示补做结果）。</p></div>`;
+}
+
+function banner(order, score, scoreLabel, presence) {
+  const c = COLORS[order.level];
+  return `<div class="order-banner" style="--c:${c}">
+    <div class="big">${order.level}</div>
+    <div><h3>${esc(order.title)}</h3>
+      <div class="iv">固定 <b>${esc(order.invariant)}</b>　·　开放 <b>${esc(order.variable)}</b></div>
+      <div class="q">${esc(order.question)}</div></div>
+    <div class="meter">${presence === "缺席" ? `<div class="v">缺席</div><small>原文在本阶缺席</small>`
+      : score === undefined ? (presence ? presBadge(presence) : "") : `<div class="v">${pct(score)}%</div><small>${esc(scoreLabel)}</small>${presence ? presBadge(presence) : ""}`}</div>
+  </div>`;
+}
+
+function revisionNote(out, version) {
+  const parts = [];
+  if (version?.directives?.length) parts.push(`<div><b>接收到的指令：</b>${version.directives.map((d) => esc(d.directive)).join("；")}</div>`);
+  if (version?.upstream_changed?.length) parts.push(`<div><b>上游已修订：</b>${version.upstream_changed.map((x) => `第${x}阶`).join("、")}</div>`);
+  if (out.revision_notes) parts.push(`<div><b>修订说明：</b>${esc(out.revision_notes)}</div>`);
+  return parts.length ? `<div class="revnote">${parts.join("")}</div>` : "";
+}
+
+const SPECIAL = {
+  causal_links: (v) => section("因果回路图", cldDiagram(v)) + section(L("causal_links"), renderTable(v)),
+  feedback_loops: (v) => section(L("feedback_loops"), renderCards(v, "id")),
+  adler_critiques: (v) => section(L("adler_critiques"), `<div class="critique">${
+    ["uninformed", "misinformed", "illogical", "incomplete"].map((k) => `<div class="card"><h6>${L(k)}</h6>${renderValue(k, v[k])}</div>`).join("")}</div>`),
+  revision_directives: (v) => section(L("revision_directives"), isEmpty(v) ? `<p class="muted">无修订指令——本轮审计认为前三阶已足够。</p>` :
+    v.map((d) => `<div class="dir">${orderTag(d.target_order)}<span class="tag ${esc(d.severity)}">${esc(d.severity)}</span><span>${esc(d.directive)}</span><span class="why">${esc(d.reason)}</span></div>`).join("")),
+  converged: (v) => section(L("converged"), `<p>${v ? "✓ 已收敛" : "✗ 未收敛，需继续迭代"}</p>`),
+  genres: (v) => section(L("genres"), `<div class="chips">${v.map((g) => `<span class="chip w">${esc(g.genre)} ${pct(g.weight)}%</span>`).join("")}</div>`),
+  key_terms: (v) => section(L("key_terms"), `<div class="chips">${v.map((t) => `<span class="chip">${esc(t)}</span>`).join("")}</div>`),
+  dominant_orders: (v) => section(L("dominant_orders"), `<p>${(v || []).map(orderTag).join(" ")}</p>`),
+  order_profile: (v) => section("五阶在场画像", `<div class="matrix">${[1, 2, 3, 4].map((i) => {
+    const o = v?.[`o${i}`] || {};
+    return `<div class="mrow ${o.presence === "缺席" ? "absent" : ""}" style="--c:${COLORS[i]}"><span class="o">${CN_NUM[i]}阶 · ${esc(S.orders[i]?.name || "")}${o.presence ? `<br>${presBadge(o.presence)}` : ""}</span>${mini(o.score, COLORS[i])}<span>${esc(o.rationale || "")}${quoteList(o.quotes)}</span></div>`;
+  }).join("")}</div>`),
+  analyst_extensions: (v) => isEmpty(v) ? "" : `<section class="sec ext"><h4>${esc(L("analyst_extensions"))}</h4><p class="muted ext-note">以下是分析者超出原文的重建、补位或建议，不代表原文内容。</p>${renderValue("analyst_extensions", v)}</section>`,
+};
+
+const SKIP = new Set(["summary", "text_engagement", "evidence", "revision_notes", "_warnings", "propositions", "arguments",
+  "classification_confidence", "thesis", "central_question", "title", "presence", "order_structure",
+  "author", "medium", "adler_kind", "subject_domain"]); // 后四项在零阶“定位”中已展示
+
+// opt.idx：指定版本（导出历史版本用）；opt.exp：导出模式（不含版本切换按钮）
+function renderOrderPane(job, level, opt = {}) {
+  const order = S.orders[level];
+  const slot = job.orders?.[String(level)];
+  if (!slot) return `<div class="pane"><p class="muted">本阶尚未完成。</p></div>`;
+  if (slot.skipped && opt.idx === undefined) {
+    return `<div class="pane">${banner(order, undefined, "", "缺席")}${absentCard(slot)}</div>`;
+  }
+  const vs = slot.versions || [];
+  const idx = opt.idx ?? (opt.exp ? vs.length - 1 : S.versionSel[level] ?? vs.length - 1);
+  const version = vs[idx] || { output: slot.current };
+  const out = version.output || {};
+  const vbar = opt.exp ? "" : versionBar(level, slot);
+  let html = "";
+  if (level === 0) {
+    html += banner(order, out.classification_confidence, "分类置信度");
+    html += vbar + revisionNote(out, version);
+    html += `<p class="lede">${esc(out.thesis || "")}</p>`;
+    if (out.order_structure) html += `<p class="structure"><b>阶次结构判定：</b>${esc(out.order_structure)}</p>`;
+    html += section(L("central_question"), `<p>${esc(out.central_question || "")}</p>`);
+    html += section("定位", renderValue("", { title: out.title, author: out.author, medium: out.medium, adler_kind: out.adler_kind, subject_domain: out.subject_domain }));
+  } else {
+    html += banner(order, out.text_engagement?.score, "文本在本阶的运作强度", out.presence?.level);
+    html += vbar + revisionNote(out, version);
+    if (slot.overturned && idx === vs.length - 1) html += `<div class="revnote"><b>⟲ 推翻缺席判定：</b>本阶曾被判为原文缺席，第 ${esc(slot.overturned.round)} 轮反身审计复核后要求补做（${esc((slot.overturned.directives || []).map((d) => d.directive).join("；"))}）。</div>`;
+    html += presenceBox(out.presence);
+    html += `<p class="lede">${esc(out.summary || "")}</p>`;
+    if (out.text_engagement?.note) html += `<p class="muted" style="font-size:13.5px">强度判断：${esc(out.text_engagement.note)}</p>`;
+  }
+  if (level === 1) {
+    const diag = argumentDiagram(out.propositions, out.arguments);
+    if (diag) html += section("论证图", diag);
+    if (!isEmpty(out.propositions)) html += section(L("propositions"), renderTable(out.propositions));
+    if (!isEmpty(out.arguments)) html += section(L("arguments"), renderCards(out.arguments, "id"));
+  }
+  const tail = ["gaps", "analyst_extensions"];
+  Object.entries(out).forEach(([k, v]) => {
+    if (SKIP.has(k) || tail.includes(k)) return;
+    html += SPECIAL[k] ? SPECIAL[k](v) : section(L(k), renderValue(k, v));
+  });
+  tail.forEach((k) => { if (!isEmpty(out[k])) html += SPECIAL[k] ? SPECIAL[k](out[k]) : section(L(k), renderValue(k, out[k])); });
+  html += renderEvidence(out.evidence);
+  (out._warnings || []).forEach((w) => { html += `<div class="notice err">${esc(w)}</div>`; });
+  return `<div class="pane">${html}</div>`;
+}
+
+function renderSynthesis(job) {
+  const s = job.synthesis;
+  if (!s) {
+    const done = Object.keys(job.orders || {}).length;
+    return `<div class="pane"><p class="muted">${job.status === "error" ? "分析中断，综合未生成。可查看已完成的阶次。" : `综合将在全部阶次与反身迭代完成后生成（已完成 ${done}/5 阶）。`}</p></div>`;
+  }
+  const verdict = s.order_structure_verdict || job.orders?.["0"]?.current?.order_structure;
+  let html = verdict ? `<p class="structure"><b>阶次结构判定：</b>${esc(verdict)}</p>` : "";
+  html += `<p class="lede">${esc(s.executive_summary)}</p>`;
+  if (!isEmpty(s.order_matrix)) {
+    html += section(L("order_matrix"), `<div class="matrix">${s.order_matrix.map((r) => {
+      const pr = r.order > 0 ? (presenceOf(job, r.order) || r.presence) : "";
+      return `<div class="mrow ${pr === "缺席" ? "absent" : ""}" style="--c:${COLORS[r.order]}">
+      <span class="o">${CN_NUM[r.order]}阶 · ${esc(S.orders[r.order]?.name || "")}${pr ? `<br>${presBadge(pr)}` : ""}</span>${mini(r.text_strength, COLORS[r.order])}<span>${esc(r.key_finding)}</span></div>`;
+    }).join("")}</div>`);
+  }
+  if (!isEmpty(s.cross_order_insights)) {
+    html += section(L("cross_order_insights"), `<div class="cards">${s.cross_order_insights.map((c) => `<div class="card"><div class="ttl">${(c.orders || []).map(orderTag).join(" ")}</div>${esc(c.insight)}</div>`).join("")}</div>`);
+  }
+  if (!isEmpty(s.tensions)) html += section(L("tensions"), renderValue("tensions", s.tensions));
+  if (s.evolution_story) html += section(L("evolution_story"), `<p>${esc(s.evolution_story)}</p>`);
+  if (!isEmpty(s.reading_questions)) {
+    html += section(L("reading_questions"), s.reading_questions.map((q) => `<div class="dir" style="grid-template-columns:auto 1fr">${orderTag(q.order)}<span>${esc(q.question)}</span></div>`).join(""));
+  }
+  if (!isEmpty(s.next_actions)) html += section(L("next_actions"), renderValue("next_actions", s.next_actions));
+  return `<div class="pane">${html}</div>`;
+}
+
+function renderRounds(job) {
+  const r4 = job.orders?.["4"]?.versions || [];
+  let html = `<div class="timeline">`;
+  html += `<div class="tl" style="--c:var(--o1)"><h5>初始分析</h5><div class="meta">零阶 → 一阶 → 二阶 → 三阶 依次完成，每阶以前序各阶为输入。</div></div>`;
+  (job.rounds || []).forEach((r) => {
+    const audit = r4.find((v) => v.round === r.round)?.output || {};
+    html += `<div class="tl" style="--c:var(--o4)"><h5>第 ${r.round} 轮反身审计 ${r.converged ? "· 已收敛" : ""}</h5>
+      <div class="meta">${esc(audit.summary || "")}</div>
+      ${r.directives?.length ? r.directives.map((d) => `<div class="dir">${orderTag(d.target_order)}<span class="tag ${esc(d.severity)}">${esc(d.severity)}</span><span>${esc(d.directive)}</span><span class="why">${esc(d.reason)}</span></div>`).join("") : `<p class="muted">无修订指令。</p>`}
+    </div>`;
+    if (r.revised_orders?.length) {
+      html += `<div class="tl" style="--c:var(--o2)"><h5>回写修订</h5><div class="meta">从第 ${r.revised_orders[0]} 阶起向上重跑：${r.revised_orders.map(orderTag).join(" ")}。各阶的修订说明见对应标签页的“第 ${r.round} 轮修订”版本。</div></div>`;
+    }
+    if (r.stop_reason) html += `<div class="tl" style="--c:var(--ink)"><h5>终止</h5><div class="meta">${esc(r.stop_reason)}</div></div>`;
+  });
+  if (!job.rounds?.length) html += `<p class="muted">尚未进入反身迭代。</p>`;
+  html += `</div>`;
+  return `<div class="pane">${section("反身迭代：分析如何修订自身", html)}</div>`;
+}
+
+async function renderSource(job) {
+  if (!canSource()) {
+    return `<div class="pane">${section(`原文（${(job.document?.char_count || 0).toLocaleString()} 字符）`, `<p class="muted">原文全文不对访客公开。报告中引用的原文片段（证据、在场依据）仍可在各阶标签页中查看。</p>`)}</div>`;
+  }
+  let text = job.document?.excerpt || "";
+  try { const r = await fetch(`/api/jobs/${job.id}/text`); if (r.ok) text = await r.text(); } catch { /* ignore */ }
+  return `<div class="pane">${section(`原文（${(job.document?.char_count || text.length).toLocaleString()} 字符）`, `<div class="source-text">${esc(text)}</div>`)}</div>`;
+}
+
+// ------------------------------------------------------------------ job view
+function ladder(job) {
+  const o0 = job.orders?.["0"]?.current || {};
+  const prof = o0.order_profile || {};
+  let anyPres = false;
+  const steps = S.orders.map((o) => {
+    const done = !!job.orders?.[String(o.level)];
+    const score = o.level === 0 ? o0.classification_confidence : prof[`o${o.level}`]?.score;
+    const pr = o.level > 0 ? presenceOf(job, o.level) : null;
+    if (pr) anyPres = true;
+    const absent = pr === "缺席";
+    return `<div class="step ${done ? "" : "pending"} ${absent ? "absent" : ""} ${S.tab === String(o.level) ? "on" : ""}" data-tab="${o.level}" style="--i:${o.level};--c:${COLORS[o.level]}">
+      <span class="n">${CN_NUM[o.level]}阶</span>
+      <div><div class="nm"><span>${esc(o.name)}</span><span class="muted">${pr ? `${PRES[pr]?.mark || ""} ${esc(pr)}` : esc(o.variable.split("（")[0])}</span></div><div class="bar"><i style="width:${score !== undefined && !absent ? pct(score) : 0}%"></i></div></div>
+      <span class="sc">${absent ? "缺席" : score !== undefined ? pct(score) : "—"}</span></div>`;
+  }).join("");
+  return `<div><div class="ladder">${steps}</div><div class="ladder-cap">条长 = 文本自身在该阶的运作强度（零阶为分类置信度）${anyPres ? "；● 显性 ◐ 隐性 ○ 原文缺席" : ""}</div></div>`;
+}
+
+const visLabel = (v) => (v === "private" ? "仅管理员可见" : "访客可见");
+const visChip = (v) => `<span class="chip vis-${v === "private" ? "private" : "public"}" title="${v === "private" ? "访客看不到这条记录" : "未登录的访客也能浏览与导出"}">${v === "private" ? "🔒 仅管理员可见" : "👁 访客可见"}</span>`;
+
+function header(job) {
+  const d = job.document || {};
+  const o0 = job.orders?.["0"]?.current || {};
+  const lib = job.library || {};
+  const chips = [d.media_type, o0.medium, o0.adler_kind, `${(d.char_count || 0).toLocaleString()} 字符`, d.meta?.author || (o0.author && o0.author !== "未知" ? o0.author : "")].filter(Boolean);
+  const prov = job.options?.provider;
+  if (prov || job.options?.model) chips.push(`${providerLabel(prov)} · ${modelLabel(job.options?.model, isCliId(prov))}`);
+  const running = ["queued", "running"].includes(job.status);
+  const sibN = siblingsOf(docHashOf(job)).length;
+  const libChips = (lib.shelf ? `<span class="chip shelf" title="书架">▤ ${esc(lib.shelf)}</span>` : "")
+    + (lib.tags || []).map((t) => `<span class="chip tagc">#${esc(t)}</span>`).join("");
+  return `<header class="rep-head">
+    <div>
+      <div class="kicker">${job.example ? "内置示例 · " : ""}五阶反身剖析${lib.starred && isAdmin() ? ` · <span class="star-mark">★ 已收藏</span>` : ""}</div>
+      <h1 class="rep-title">${esc(lib.title || o0.title || d.title)}</h1>
+      <div class="chips">${isAdmin() && !job.example ? visChip(job.visibility) : ""}${chips.map((c) => `<span class="chip">${esc(c)}</span>`).join("")}${(o0.genres || []).map((g) => `<span class="chip w">${esc(g.genre)}</span>`).join("")}${libChips}</div>
+      ${o0.thesis ? `<p class="thesis">${esc(o0.thesis)}</p>` : ""}
+      ${lib.note && !S.orgOpen ? `<p class="lib-note">备注：${esc(lib.note)}</p>` : ""}
+      <div class="toolbar">
+        ${!job.example && isAdmin() ? `<button class="btn ghost small" id="star-btn" type="button">${lib.starred ? "★ 已收藏" : "☆ 收藏"}</button>
+        <button class="btn ghost small" id="org-btn" type="button">整理（书架/标签/备注）</button>
+        <button class="btn ghost small" id="vis-btn" type="button" title="${job.visibility === "private" ? "当前访客看不到；点击后对访客公开" : "当前访客可以浏览；点击后只有管理员可见"}">${job.visibility === "private" ? "设为访客可见" : "设为仅管理员可见"}</button>` : ""}
+        <a class="btn ghost small" href="/api/jobs/${job.id}/markdown${canSource() ? "?text=1" : ""}" id="dl-md" title="${canSource() ? "文末嵌入数据块（含原文，gzip 压缩），重新导入后可用其他模型重新剖析" : "文末嵌入数据块，可重新导入（不含原文）"}">导出 Markdown</a>
+        <a class="btn ghost small" href="/api/jobs/${job.id}/json" id="dl-json" title="${canSource() ? "完整记录（含原文），可重新导入" : "完整剖析记录（不含原文），可重新导入"}">导出 JSON</a>
+        ${!running ? `<button class="btn ghost small" id="exp-html" type="button" title="单文件、离线可读，内嵌数据块可重新导入">导出 HTML</button>
+        <button class="btn ghost small" id="exp-pdf" type="button" title="A4 排版，内容与页面一致">导出 PDF</button>` : ""}
+        ${sibN > 1 ? `<button class="btn ghost small" id="cmp-btn" type="button" title="同一原文在不同模型上的独立剖析">⇆ 对比 ${sibN} 个模型</button>` : ""}
+        ${!running && isAdmin() ? `<button class="btn ghost small" id="rerun-btn" type="button" title="复用已保存的原文，用其他模型再剖析一次">用其他模型重新剖析</button>` : ""}
+        ${running && isAdmin() ? `<button class="btn ghost small" id="cancel-btn">取消任务</button>` : ""}
+        ${!job.example && !running && isAdmin() ? `<button class="btn ghost small" id="del-btn">删除</button>` : ""}
+      </div>
+      ${S.orgOpen && !job.example && isAdmin() ? orgPanel(job) : ""}
+    </div>
+    ${ladder(job)}
+  </header>`;
+}
+
+function progress(job) {
+  if (!["queued", "running", "error"].includes(job.status)) return "";
+  const live = job.status !== "error";
+  const evs = (job.events || []).slice(-40);
+  return `<div class="progress">
+    <div class="top"><span>${live ? "⏳ " : "⚠ "}${esc(job.stage || "")}</span><span>${live ? pct(job.progress) + "%" : `${job.error_kind ? `${hsChip({ status: job.error_kind, http_status: job.error_status })} ` : ""}${esc(job.error || "")}`}</span></div>
+    <div class="pbar ${live ? "live" : ""}"><i style="width:${pct(job.progress)}%"></i></div>
+    <div class="events" id="events">${evs.map((e) => `<div class="${e.level}">${fmtTime(e.t).split(" ")[1] || ""}　${esc(e.msg)}</div>`).join("")}</div>
+  </div>`;
+}
+
+function tabs(job) {
+  const t = [["synth", "综合", "var(--ink)"]];
+  S.orders.forEach((o) => t.push([String(o.level), `${CN_NUM[o.level]}阶 · ${o.name}`, COLORS[o.level]]));
+  t.push(["rounds", "反身迭代", "var(--o4)"], ["source", "原文", "var(--ink-3)"]);
+  return `<nav class="tabs">${t.map(([k, label, c]) => {
+    const slot = job.orders?.[k];
+    const n = slot?.versions?.length;
+    const disabled = /^\d$/.test(k) && !slot;
+    return `<button class="tab ${S.tab === k ? "on" : ""} ${slot?.skipped ? "absent" : ""}" data-tab="${k}" style="--c:${c}" ${disabled ? "disabled" : ""} id="tab-${k}">${label}${slot?.skipped ? `<span class="badge">缺席</span>` : ""}${n > 1 ? `<span class="badge">v${n}</span>` : ""}${k === "rounds" && job.rounds?.length ? `<span class="badge">${job.rounds.length}</span>` : ""}</button>`;
+  }).join("")}</nav>`;
+}
+
+async function paneHTML(job) {
+  if (S.tab === "synth") return renderSynthesis(job);
+  if (S.tab === "rounds") return renderRounds(job);
+  if (S.tab === "source") return renderSource(job);
+  return renderOrderPane(job, Number(S.tab));
+}
+
+async function renderJob(full = true) {
+  const job = S.job;
+  const main = $("#main");
+  const key = `${S.tab}|${JSON.stringify(S.versionSel)}|${S.tab === "synth" ? JSON.stringify(job.synthesis)?.length : ""}|${
+    /^\d$/.test(S.tab) ? job.orders?.[S.tab]?.versions?.length : ""}|${S.tab === "rounds" ? job.rounds?.length : ""}|${job.status}`;
+  if (full || !$("#job-shell")) {
+    main.innerHTML = `<div id="job-shell"><div id="head"></div><div id="prog"></div><div id="tabs"></div><div id="pane"></div></div>`;
+    S.paneKey = "";
+  }
+  if (full || !S.orgOpen || !$("#org-panel")) $("#head").innerHTML = header(job); // 整理面板打开时不重绘，避免冲掉输入
+  $("#prog").innerHTML = progress(job);
+  $("#tabs").innerHTML = tabs(job);
+  const ev = $("#events"); if (ev) ev.scrollTop = ev.scrollHeight;
+  if (key !== S.paneKey) {
+    S.paneKey = key;
+    const pane = $("#pane");
+    pane.innerHTML = await paneHTML(job);
+    runMermaid(pane);
+  }
+}
+
+async function openJob(id, { keepTab = false } = {}) {
+  clearTimeout(S.poll);
+  try {
+    S.job = await api(`/api/jobs/${id}`);
+  } catch (e) { $("#main").innerHTML = `<div class="notice err">${esc(e.message)}</div>`; return; }
+  if (!keepTab) {
+    S.versionSel = {};
+    S.tab = S.job.synthesis ? "synth" : (Object.keys(S.job.orders || {}).length ? String(Math.max(...Object.keys(S.job.orders).map(Number))) : "synth");
+  }
+  S.view = "job"; S.orgOpen = false;
+  // 从资料库进入时压入历史，浏览器“后退”可回到资料库
+  if (location.hash !== `#${id}`) history[location.hash === "#library" || location.hash.startsWith("#compare/") ? "pushState" : "replaceState"](null, "", `#${id}`);
+  await renderJob(true);
+  renderHistory();
+  window.scrollTo(0, 0);
+  schedulePoll();
+}
+
+function schedulePoll() {
+  clearTimeout(S.poll);
+  if (!S.job || !["queued", "running"].includes(S.job.status)) return;
+  S.poll = setTimeout(async () => {
+    try {
+      const prevOrders = Object.keys(S.job.orders || {}).length;
+      const fresh = await api(`/api/jobs/${S.job.id}`);
+      if (fresh.updated_at !== S.job.updated_at) {
+        S.job = fresh;
+        // 运行中自动跟随最新完成的阶次（除非用户点到了别处）
+        const nowOrders = Object.keys(fresh.orders || {}).length;
+        if (nowOrders > prevOrders && /^\d$/.test(S.tab) && Number(S.tab) === prevOrders - 1) S.tab = String(nowOrders - 1);
+        if (fresh.status === "done") S.tab = "synth";
+        await renderJob(false);
+        if (fresh.status !== "running") loadHistory();
+      }
+    } catch { /* retry */ }
+    schedulePoll();
+  }, 2000);
+}
+
+// ------------------------------------------------------------------ local prefs
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem(`rr:${k}`); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(`rr:${k}`, JSON.stringify(v)); } catch { /* ignore */ } },
+};
+const STATUS = { done: "已完成", running: "进行中", queued: "排队中", error: "出错/中断" };
+const fmtLabel = (f) => S.config.formats?.[f] || f || "其他";
+const providerById = (id) => (S.config.providers || []).find((p) => p.id === id);
+const providerLabel = (id) => providerById(id)?.label || { anthropic: "Anthropic Claude", openai: "OpenAI", gemini: "Google Gemini",
+  openrouter: "OpenRouter", claude_cli: "Claude Code", codex_cli: "Codex CLI", agy_cli: "Antigravity CLI", gemini_cli: "Gemini CLI", gemini_api_cli: "Gemini API CLI", fake: "离线假模型" }[id] || id || "未知";
+const isCliId = (id) => /_cli$/.test(id || "");
+const modelLabel = (m, cli) => (!m || m === "default" ? (cli ? "CLI 默认模型" : "默认模型") : m);
+const fmtDate = (t) => (t ? new Date(t * 1000).toLocaleDateString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit" }) : "");
+const monthOf = (t) => { if (!t) return "未知"; const d = new Date(t * 1000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; };
+
+// ------------------------------------------------------------------ provider / model menus
+const CUSTOM = "__custom__";
+
+function renderProviderSelect() {
+  const sel = $("#provider-select");
+  const ps = S.config.providers || [];
+  sel.innerHTML = ps.map((p) => `<option value="${esc(p.id)}" ${p.ready ? "" : "disabled"}>${esc(p.label)}${p.ready ? "" : "（未就绪）"}</option>`).join("");
+  let want = LS.get("provider", "");
+  if (!ps.some((p) => p.id === want && p.ready)) want = (ps.find((p) => p.ready) || ps[0])?.id || "";
+  sel.value = want;
+  renderModelSelect();
+}
+
+function renderModelSelect() {
+  const p = providerById($("#provider-select").value);
+  const sel = $("#model-select");
+  if (!p) { sel.innerHTML = ""; updateProviderNote(); return; }
+  const def = p.default_model === "default" ? "" : p.default_model;
+  sel.innerHTML = (p.models || []).map((m) => `<option value="${esc(m)}">${esc(modelLabel(m, p.cli))}${m === def ? "（默认）" : ""}</option>`).join("")
+    + `<option value="${CUSTOM}">自定义…</option>`;
+  const saved = LS.get(`model:${p.id}`, null);
+  if (saved?.custom) { sel.value = CUSTOM; $("#model-custom").value = saved.custom; }
+  else if (saved && (p.models || []).includes(saved.value)) sel.value = saved.value;
+  else sel.value = (p.models || [])[0] ?? "";
+  $("#model-custom-wrap").classList.toggle("hidden", sel.value !== CUSTOM);
+  updateProviderNote();
+}
+
+function saveModelChoice() {
+  const pid = $("#provider-select").value;
+  const v = $("#model-select").value;
+  LS.set(`model:${pid}`, v === CUSTOM ? { custom: $("#model-custom").value.trim() } : { value: v });
+}
+const chosenModel = () => ($("#model-select").value === CUSTOM ? $("#model-custom").value.trim() : $("#model-select").value);
+
+function updateProviderNote() {
+  const p = providerById($("#provider-select").value);
+  const note = $("#provider-note");
+  const btn = $("#submit-btn");
+  if (!p) { note.innerHTML = `<div class="notice err">服务端没有可用的模型服务商。</div>`; btn.disabled = true; return; }
+  const bits = [];
+  if (p.api_mode) bits.push(`接口：${p.api_mode}`);
+  if (p.cli) bits.push(p.billing === "api_key" ? "本机 CLI · 用 API 密钥按量计费（不是订阅额度）" : "本机 CLI · 消耗订阅额度 · 单次调用较慢");
+  const n = (S.config.providers || []).length;
+  if (n === 1) bits.push("如需在多个服务商间切换，见“⚙ 设置”中的“菜单中可选的服务商”");
+  note.innerHTML = p.ready ? (bits.length ? `<span>${esc(bits.join("　·　"))}</span>` : "")
+    : `<div class="notice err">${esc(p.error)}：可浏览示例与历史报告；在 .env 中配置后重启即可分析新文本。</div>`;
+  btn.disabled = !p.ready;
+  renderHealthLine();
+  renderCmpList();
+}
+
+// ------------------------------------------------------------------ search
+const FIELD_ALIAS = {
+  title: ["title", "doc_title"], 标题: ["title", "doc_title"], author: ["author"], 作者: ["author"],
+  tag: ["tags"], 标签: ["tags"], shelf: ["shelf"], 书架: ["shelf"], domain: ["domain"], 领域: ["domain"],
+  format: ["format", "_fmt"], 格式: ["format", "_fmt"], medium: ["medium", "genres"], 体裁: ["medium", "genres"],
+  model: ["model", "provider", "_prov"], 模型: ["model", "provider", "_prov"], note: ["note"], 备注: ["note"],
+};
+
+function enrich(j) {
+  j._fmt = fmtLabel(j.format);
+  j._prov = providerLabel(j.provider);
+  j._month = monthOf(j.created_at);
+  j._hay = [j.title, j.doc_title, j.author, j.domain, j.medium, j.adler_kind, ...(j.genres || []), ...(j.key_terms || []),
+    ...(j.tags || []), j.shelf, j.note, j.thesis, j.summary, j.source, j._fmt, j.format, j.model, j._prov]
+    .filter(Boolean).join(" ").toLowerCase();
+  return j;
+}
+
+function matcher(q) {
+  const toks = (q || "").trim().toLowerCase().match(/[^\s:]+:"[^"]*"|"[^"]*"|\S+/g) || [];
+  const conds = toks.map((t) => {
+    let field = null; let v = t;
+    const m = t.match(/^([^:]+):(.+)$/);
+    if (m && FIELD_ALIAS[m[1]]) { field = FIELD_ALIAS[m[1]]; v = m[2]; }
+    v = v.replace(/^"|"$/g, "");
+    const neg = v.length > 1 && v.startsWith("-");
+    return { field, v: neg ? v.slice(1) : v, neg };
+  }).filter((c) => c.v);
+  if (!conds.length) return () => true;
+  return (j) => conds.every((c) => {
+    const h = c.field ? c.field.flatMap((f) => [].concat(j[f] ?? [])).join(" ").toLowerCase() : j._hay;
+    return h.includes(c.v) !== c.neg;
+  });
+}
+
+const byRecent = (a, b) => (a.example - b.example) || (b.created_at - a.created_at);
+
+// ------------------------------------------------------------------ sidebar
+async function loadHistory() {
+  try { S.jobs = (await api("/api/jobs")).map(enrich); } catch { S.jobs = []; }
+  S.sibCount = new Map();
+  S.docTitle = new Map(); // 原文指纹 → 统一的分组标题（优先取最早的非示例记录）
+  S.jobs.forEach((j) => { if (j.doc_hash) S.sibCount.set(j.doc_hash, (S.sibCount.get(j.doc_hash) || 0) + 1); });
+  [...S.jobs].sort((a, b) => (a.example - b.example) || (a.created_at - b.created_at))
+    .forEach((j) => { if (j.doc_hash && !S.docTitle.has(j.doc_hash)) S.docTitle.set(j.doc_hash, j.doc_title || j.title); });
+  refreshDatalists();
+  renderHistory();
+  if (S.view === "library") renderLibrary();
+}
+
+function refreshDatalists() {
+  const shelves = new Set(); const tags = new Set();
+  S.jobs.forEach((j) => { if (j.shelf) shelfAncestors(j.shelf).forEach((x) => shelves.add(x)); (j.tags || []).forEach((t) => tags.add(t)); });
+  let dl = $("#dl-shelves");
+  if (!dl) { document.body.insertAdjacentHTML("beforeend", `<datalist id="dl-shelves"></datalist><datalist id="dl-tags"></datalist>`); dl = $("#dl-shelves"); }
+  dl.innerHTML = [...shelves].sort().map((x) => `<option value="${esc(x)}">`).join("");
+  $("#dl-tags").innerHTML = [...tags].sort().map((x) => `<option value="${esc(x)}">`).join("");
+}
+
+function histItem(j) {
+  return `<div class="hitem ${S.job?.id === j.id && S.view === "job" ? "on" : ""}" data-job="${esc(j.id)}" id="job-${esc(j.id)}">
+    <span class="t">${j.starred ? `<i class="star-mark">★</i>` : ""}${esc(j.title || j.id)}</span>
+    <span class="ord-pips">${(j.dominant || []).map((o) => `<b style="background:${COLORS[o]}">${o}</b>`).join("")}</span>
+    <span class="m"><span class="dot ${esc(j.status)}"></span>${j.example ? "示例" : fmtTime(j.created_at)} · ${esc(j._fmt)}${j.medium ? ` · ${esc(j.medium)}` : ""}${j.shelf ? ` · ${esc(j.shelf.split("/").pop())}` : ""}</span>
+  </div>`;
+}
+
+function renderHistory() {
+  const el = $("#history");
+  const own = S.jobs.filter((j) => !j.example).length;
+  $("#lib-count").textContent = own ? `(${own})` : "";
+  $$("#side-quick button").forEach((b) => b.classList.toggle("on", b.dataset.quick === S.quick));
+  const q = $("#side-search").value;
+  let items = S.jobs;
+  if (S.quick === "star") items = items.filter((j) => j.starred);
+  if (S.quick === "live" && isAdmin()) items = items.filter((j) => ["queued", "running"].includes(j.status));
+  items = items.filter(matcher(q)).sort(byRecent);
+  if (!items.length) {
+    el.innerHTML = `<p class="muted" style="font-size:13px">${S.jobs.length ? "没有匹配的记录。" : isAdmin() ? "暂无记录。" : "暂无公开的记录。"}</p>`;
+    return;
+  }
+  const LIMIT = 10;
+  el.innerHTML = items.slice(0, LIMIT).map(histItem).join("")
+    + (items.length > LIMIT ? `<button class="linkish more" type="button" data-goto-lib="1">还有 ${items.length - LIMIT} 条 · 到资料库查看全部 →</button>` : "");
+}
+
+// ------------------------------------------------------------------ library view
+const FACETS = [
+  { key: "shelf", label: "书架", tree: true, values: (j) => (j.shelf ? shelfAncestors(j.shelf) : ["（未归档）"]) },
+  { key: "starred", label: "收藏", values: (j) => (j.starred ? ["★ 已收藏"] : ["未收藏"]) },
+  { key: "medium", label: "体裁", values: (j) => [j.medium || "（未识别）"] },
+  { key: "genres", label: "学科", values: (j) => (j.genres?.length ? j.genres : ["（未识别）"]) },
+  { key: "format", label: "格式", values: (j) => [j._fmt] },
+  { key: "dominant", label: "主导阶次", order: true, values: (j) => (j.dominant?.length ? j.dominant.map((o) => `${CN_NUM[o]}阶·${S.orders[o]?.name || ""}`) : ["（未识别）"]) },
+  { key: "absent", label: "原文缺席的阶次", order: true, values: (j) => Object.entries(j.presence || {}).filter(([, v]) => v === "缺席").map(([k]) => `${CN_NUM[k]}阶·${S.orders[k]?.name || ""}`) },
+  { key: "tags", label: "标签", values: (j) => j.tags || [] },
+  { key: "domain", label: "领域", values: (j) => (j.domain ? [j.domain] : []) },
+  { key: "adler", label: "Adler 大类", values: (j) => (j.adler_kind ? [j.adler_kind] : []) },
+  { key: "model", label: "服务商 · 模型", values: (j) => [`${j._prov}${j.model ? ` · ${modelLabel(j.model, isCliId(j.provider))}` : ""}`] },
+  { key: "status", label: "状态", values: (j) => [STATUS[j.status] || j.status || "未知"] },
+  { key: "month", label: "时间", desc: true, values: (j) => [j.example ? "内置示例" : j._month] },
+  { key: "visibility", label: "访客可见性", admin: true, values: (j) => [visLabel(j.visibility)] },
+];
+const facets = () => FACETS.filter((f) => !f.admin || isAdmin());
+const GROUPS = {
+  none: { label: "不分组" },
+  shelf: { label: "书架", key: (j) => j.shelf || "（未归档）" },
+  document: { label: "原文（多模型同组）", key: (j) => (j.doc_hash ? `${S.docTitle.get(j.doc_hash) || j.title} · #${j.doc_hash.slice(-6)}` : `${j.title} · ${j.id}`),
+    extra: (list) => (list.length > 1 && list[0].doc_hash ? ` <button class="linkish" type="button" data-compare="${esc(list[0].doc_hash)}">⇆ 对比这 ${list.length} 个模型</button>` : "") },
+  medium: { label: "体裁", key: (j) => j.medium || "（未识别）" },
+  format: { label: "格式", key: (j) => j._fmt },
+  dominant: { label: "主导阶次", order: true, key: (j) => (j.dominant?.length ? `${CN_NUM[j.dominant[0]]}阶·${S.orders[j.dominant[0]]?.name || ""}` : "（未识别）") },
+  month: { label: "月份", key: (j) => (j.example ? "内置示例" : j._month), desc: true },
+};
+const SORTS = {
+  recent: { label: "最近创建", fn: byRecent },
+  updated: { label: "最近更新", fn: (a, b) => b.updated_at - a.updated_at },
+  title: { label: "标题", fn: (a, b) => a.title.localeCompare(b.title, "zh-CN") },
+  author: { label: "作者", fn: (a, b) => (a.author || "\uffff").localeCompare(b.author || "\uffff", "zh-CN") },
+  size: { label: "篇幅（长→短）", fn: (a, b) => b.char_count - a.char_count },
+};
+
+// 阶次标签（如“二阶·生成”）按 零→四 排序；无法识别的排最后
+const ordIdx = (s) => { const i = CN_NUM.indexOf(String(s)[0]); return i < 0 ? 99 : i; };
+
+function shelfAncestors(path) {
+  const parts = path.split("/"); return parts.map((_, i) => parts.slice(0, i + 1).join("/"));
+}
+
+function libState() {
+  if (!S.lib) {
+    const saved = LS.get("lib", {});
+    S.lib = { q: saved.q || "", sel: Object.fromEntries(Object.entries(saved.sel || {}).map(([k, v]) => [k, new Set(v)])),
+      sort: saved.sort || "recent", group: saved.group || "none", detail: saved.detail ?? true,
+      checked: new Set(), limit: 200, more: new Set(), notice: "" };
+  }
+  return S.lib;
+}
+function saveLibState() {
+  const L = S.lib;
+  LS.set("lib", { q: L.q, sort: L.sort, group: L.group, detail: L.detail,
+    sel: Object.fromEntries(Object.entries(L.sel).filter(([, v]) => v.size).map(([k, v]) => [k, [...v]])) });
+}
+
+function passFacet(j, f, sel) { if (!sel || !sel.size) return true; return f.values(j).some((v) => sel.has(v)); }
+
+function libFiltered(exceptKey = null) {
+  const L = libState();
+  const m = matcher(L.q);
+  return S.jobs.filter((j) => m(j) && facets().every((f) => f.key === exceptKey || passFacet(j, f, L.sel[f.key])));
+}
+
+function facetHTML(f) {
+  const L = libState();
+  const counts = new Map();
+  libFiltered(f.key).forEach((j) => new Set(f.values(j)).forEach((v) => counts.set(v, (counts.get(v) || 0) + 1)));
+  const sel = L.sel[f.key] || new Set();
+  sel.forEach((v) => { if (!counts.has(v)) counts.set(v, 0); });
+  if (!counts.size) return "";
+  let entries = [...counts.entries()];
+  if (f.tree) entries.sort((a, b) => a[0].localeCompare(b[0], "zh-CN"));
+  else if (f.desc) entries.sort((a, b) => b[0].localeCompare(a[0]));
+  else if (f.order) entries.sort((a, b) => ordIdx(a[0]) - ordIdx(b[0]));
+  else entries.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"));
+  const LIMIT = f.tree ? 30 : 8;
+  const open = L.more.has(f.key);
+  const shown = open ? entries : entries.slice(0, LIMIT);
+  return `<div class="facet"><h6>${esc(f.label)}${sel.size ? ` <button class="linkish" data-facet-clear="${f.key}" type="button">清除</button>` : ""}</h6>
+    ${shown.map(([v, n]) => {
+      const depth = f.tree && v !== "（未归档）" ? v.split("/").length - 1 : 0;
+      const name = f.tree ? v.split("/").pop() : v;
+      return `<label class="fv ${sel.has(v) ? "on" : ""} ${n ? "" : "zero"}" style="--d:${depth}" title="${esc(v)}">
+        <input type="checkbox" data-facet="${f.key}" value="${esc(v)}" ${sel.has(v) ? "checked" : ""}>
+        <span class="nm">${esc(name)}</span><span class="n">${n}</span></label>`;
+    }).join("")}
+    ${entries.length > LIMIT ? `<button class="linkish" data-facet-more="${f.key}" type="button">${open ? "收起" : `更多（${entries.length - LIMIT}）`}</button>` : ""}
+  </div>`;
+}
+
+function libRow(j) {
+  const L = libState();
+  const sib = j.doc_hash ? S.sibCount.get(j.doc_hash) || 0 : 0;
+  const chips = (sib > 1 ? `<button class="chip cmpc" type="button" data-compare="${esc(j.doc_hash)}" title="同一原文的其他模型剖析">⇆ ${sib} 个模型</button>` : "")
+    + [j.medium, j._fmt, j.domain].filter(Boolean).map((c) => `<span class="chip">${esc(c)}</span>`).join("")
+    + (j.shelf ? `<span class="chip shelf" title="书架">▤ ${esc(j.shelf)}</span>` : "")
+    + (j.tags || []).map((t) => `<span class="chip tagc">#${esc(t)}</span>`).join("");
+  const admin = isAdmin();
+  return `<div class="lrow ${L.checked.has(j.id) ? "checked" : ""} ${admin ? "" : "guest-row"}" data-open="${esc(j.id)}">
+    ${admin ? `<input type="checkbox" data-check="${esc(j.id)}" ${L.checked.has(j.id) ? "checked" : ""} aria-label="选择">
+    <button class="star ${j.starred ? "on" : ""}" data-star="${esc(j.id)}" type="button" title="${j.starred ? "取消收藏" : "收藏"}" ${j.example ? "disabled" : ""}>★</button>` : ""}
+    <div class="lmain">
+      <div class="lt"><span class="t">${esc(j.title)}</span>${j.author ? `<span class="au">${esc(j.author)}</span>` : ""}${j.example ? `<span class="chip">示例</span>` : ""}${admin && !j.example && j.visibility === "private" ? visChip("private") : ""}</div>
+      <div class="lm">${chips}</div>
+      ${L.detail && (j.thesis || j.summary) ? `<div class="ls">${esc(j.thesis || j.summary)}</div>` : ""}
+    </div>
+    <div class="lr">
+      <span class="ord-pips">${(j.dominant || []).map((o) => `<b style="background:${COLORS[o]}">${o}</b>`).join("")}</span>
+      <span class="muted">${j.example ? "" : fmtDate(j.created_at)}</span>
+      <span class="muted"><span class="dot ${esc(j.status)}"></span> ${esc(STATUS[j.status] || j.status || "")}${j.status === "running" ? ` ${pct(j.progress)}%` : ""}</span>
+      ${j.status === "error" && j.error_kind ? hsChip({ status: j.error_kind }, { brief: true }) : ""}
+    </div>
+  </div>`;
+}
+
+function renderLibrary() {
+  const L = libState();
+  const main = $("#main");
+  const items = libFiltered().sort(SORTS[L.sort]?.fn || byRecent);
+  const ids = new Set(items.map((j) => j.id));
+  [...L.checked].forEach((id) => { if (!S.jobs.some((j) => j.id === id)) L.checked.delete(id); });
+  if (!isAdmin()) L.checked.clear();
+  const active = Object.entries(L.sel).flatMap(([k, set]) => [...set].map((v) => [k, v]));
+  const own = S.jobs.filter((j) => !j.example).length;
+
+  let list = "";
+  const shown = items.slice(0, L.limit);
+  const g = GROUPS[L.group];
+  if (g?.key) {
+    const groups = new Map();
+    shown.forEach((j) => { const k = g.key(j); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(j); });
+    const keys = [...groups.keys()].sort((a, b) => (g.order ? ordIdx(a) - ordIdx(b) : g.desc ? b.localeCompare(a) : a.localeCompare(b, "zh-CN")));
+    list = keys.map((k) => `<div class="lgroup"><h5>${esc(k)} <span class="muted">${groups.get(k).length}</span>${g.extra ? g.extra(groups.get(k)) : ""}</h5>${groups.get(k).map(libRow).join("")}</div>`).join("");
+  } else {
+    list = shown.map(libRow).join("");
+  }
+  if (!items.length) list = `<p class="muted lib-empty">${S.jobs.length ? "没有符合条件的记录。试试清除筛选或换个关键词。" : isAdmin() ? "资料库是空的：上传文件开始剖析，或导入以前导出的记录。" : "暂时还没有公开的剖析记录。"}</p>`;
+  if (items.length > L.limit) list += `<button class="btn ghost small lib-more" data-lib-more="1" type="button">再显示 ${Math.min(200, items.length - L.limit)} 条（共 ${items.length}）</button>`;
+
+  const nChecked = L.checked.size;
+  main.innerHTML = `<section class="lib">
+    <header class="lib-head">
+      <div><div class="kicker">资料库${isAdmin() ? "" : " · 访客浏览"}</div><h1 class="rep-title">剖析记录 <span class="muted lib-total">${own} 条${S.jobs.length > own ? ` · 另有示例 ${S.jobs.length - own} 条` : ""}${isAdmin() && S.jobs.some((j) => j.visibility === "private") ? ` · 其中仅管理员可见 ${S.jobs.filter((j) => j.visibility === "private").length} 条` : ""}</span></h1></div>
+      ${isAdmin() ? `<div class="toolbar">
+        <button class="btn ghost small" id="lib-import" type="button">导入…</button>
+        <a class="btn ghost small" href="/api/library/export" id="lib-export-all">备份全部（ZIP）</a>
+      </div>` : ""}
+    </header>
+    ${L.notice ? `<div class="notice lib-notice">${L.notice}<button class="linkish" data-dismiss-notice="1" type="button">知道了</button></div>` : ""}
+    <div class="lib-bar">
+      <div class="field lib-search"><input type="text" id="lib-search" value="${esc(L.q)}" placeholder="搜索：关键词，或 作者:xx 标签:xx 书架:xx 格式:epub 体裁:论文；-词 表示排除" aria-label="搜索资料库"></div>
+      <div class="field"><select id="lib-sort" aria-label="排序">${Object.entries(SORTS).map(([k, v]) => `<option value="${k}" ${L.sort === k ? "selected" : ""}>${v.label}</option>`).join("")}</select></div>
+      <div class="field"><select id="lib-group" aria-label="分组">${Object.entries(GROUPS).map(([k, v]) => `<option value="${k}" ${L.group === k ? "selected" : ""}>${k === "none" ? v.label : `按${v.label}分组`}</option>`).join("")}</select></div>
+      <label class="lib-detail"><input type="checkbox" id="lib-detail" ${L.detail ? "checked" : ""}> 显示主旨</label>
+    </div>
+    <div class="lib-body">
+      <aside class="facets" aria-label="分面筛选">${facets().map(facetHTML).join("")}</aside>
+      <div class="lib-results">
+        <div class="lib-status">
+          <span>找到 <b>${items.length}</b> 条</span>
+          ${active.map(([k, v]) => `<span class="chip fchip">${esc(FACETS.find((f) => f.key === k)?.label || k)}：${esc(v)}<button data-unfacet="${esc(k)}" data-v="${esc(v)}" type="button" aria-label="移除">×</button></span>`).join("")}
+          ${active.length || L.q ? `<button class="linkish" id="lib-clear" type="button">清除全部条件</button>` : ""}
+          ${isAdmin() ? `<label class="lib-all"><input type="checkbox" id="lib-check-all" ${items.length && items.every((j) => L.checked.has(j.id)) ? "checked" : ""}> 全选结果</label>` : ""}
+        </div>
+        ${nChecked ? `<div class="bulk">
+          <b>已选 ${nChecked} 条</b>
+          <button class="btn ghost small" data-bulk="star" type="button">★ 收藏</button>
+          <button class="btn ghost small" data-bulk="unstar" type="button">取消收藏</button>
+          <button class="btn ghost small" data-bulk="shelf" type="button">移到书架…</button>
+          <button class="btn ghost small" data-bulk="add_tags" type="button">加标签…</button>
+          <button class="btn ghost small" data-bulk="remove_tags" type="button">去标签…</button>
+          <button class="btn ghost small" data-bulk="vis_public" type="button" title="未登录的访客也能浏览与导出">👁 设为访客可见</button>
+          <button class="btn ghost small" data-bulk="vis_private" type="button" title="访客看不到">🔒 设为仅管理员可见</button>
+          ${nChecked > 1 ? `<button class="btn ghost small" data-bulk="compare" type="button">⇆ 对比所选</button>` : ""}
+          <button class="btn ghost small" data-bulk="export" type="button">导出所选</button>
+          <button class="btn ghost small danger" data-bulk="delete" type="button">删除</button>
+          <button class="linkish" data-bulk="clear" type="button">取消选择</button>
+        </div>` : ""}
+        <div class="lrows">${list}</div>
+        ${isAdmin() ? `<p class="muted lib-foot">数据目录：<code>${esc(S.config.data_dir || "")}</code>（升级程序不会影响这里的记录；建议定期“备份全部”）</p>`
+          : `<p class="muted lib-foot">这里只列出管理员已公开、且已完成的剖析记录。打开任一记录即可阅读和导出（Markdown / JSON / HTML / PDF），导出不消耗模型额度。</p>`}
+      </div>
+    </div>
+  </section>`;
+  if (S._libFocus) { const el = $("#lib-search"); el.focus(); el.setSelectionRange(el.value.length, el.value.length); S._libFocus = false; }
+  void ids;
+}
+
+function openLibrary() {
+  clearTimeout(S.poll);
+  S.view = "library"; S.job = null;
+  libState();
+  if (isAdmin() && S.config.migrated && !LS.get("migratedSeen", false)) {
+    S.lib.notice = `已自动把旧版本程序目录中的 ${S.config.migrated} 条记录复制到新的数据目录。`;
+    LS.set("migratedSeen", true);
+  }
+  renderLibrary();
+  renderHistory();
+  window.scrollTo(0, 0);
+}
+
+// ------------------------------------------------------------------ dialog
+function askDialog({ title, body, okText = "确定", danger = false }) {
+  const dlg = $("#dlg");
+  $("#dlg-title").textContent = title;
+  $("#dlg-body").innerHTML = body;
+  const ok = $("#dlg-ok");
+  ok.textContent = okText; ok.classList.toggle("danger", danger);
+  return new Promise((resolve) => {
+    dlg.addEventListener("close", () => {
+      resolve(dlg.returnValue === "ok" ? new FormData($("#dlg-form")) : null);
+    }, { once: true });
+    dlg.returnValue = "";
+    dlg.showModal();
+    const first = $("#dlg-body input:not([type=radio]), #dlg-body textarea");
+    if (first) first.focus();
+  });
+}
+
+async function bulkAction(action) {
+  const L = libState();
+  const ids = [...L.checked];
+  if (!ids.length) return;
+  if (action === "clear") { L.checked.clear(); renderLibrary(); return; }
+  if (action === "export") { await downloadZip(ids); return; }
+  if (action === "compare") { go(`compare/ids:${ids.join(",")}`); return; }
+  let value = null;
+  if (action === "vis_public" || action === "vis_private") {
+    value = action === "vis_public" ? "public" : "private";
+    action = "visibility";
+  }
+  if (action === "shelf") {
+    const fd = await askDialog({ title: `把 ${ids.length} 条记录移到书架`, body: `<div class="field"><label>书架（用 / 分级，留空 = 移出书架）</label><input type="text" name="v" list="dl-shelves" placeholder="如 哲学/认识论"></div>` });
+    if (!fd) return; value = fd.get("v");
+  }
+  if (action === "add_tags" || action === "remove_tags") {
+    const fd = await askDialog({ title: `${action === "add_tags" ? "添加" : "移除"}标签（${ids.length} 条）`, body: `<div class="field"><label>标签（多个用逗号分隔）</label><input type="text" name="v" list="dl-tags" placeholder="如 交通, 系统动力学"></div>` });
+    if (!fd || !String(fd.get("v")).trim()) return; value = String(fd.get("v")).split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+  }
+  if (action === "delete") {
+    const fd = await askDialog({ title: `删除 ${ids.length} 条记录？`, body: `<p>删除后无法恢复（内置示例与运行中的任务会被跳过）。建议先“导出所选”做备份。</p>`, okText: "删除", danger: true });
+    if (!fd) return;
+  }
+  const res = await api("/api/library/bulk", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ids, action, value }) });
+  if (action === "delete") res.done.forEach((id) => L.checked.delete(id));
+  L.notice = res.failed.length ? `完成 ${res.done.length} 条；${res.failed.length} 条未处理（内置示例或运行中的任务）。`
+    : action === "visibility" ? `已把 ${res.done.length} 条记录设为${value === "public" ? "访客可见（未完成的记录在完成后才会对访客显示）" : "仅管理员可见"}。` : "";
+  await loadHistory();
+}
+
+async function downloadZip(ids) {
+  const r = await fetch("/api/library/export", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ids }) });
+  if (!r.ok) { alert(`导出失败：HTTP ${r.status}`); return; }
+  const blob = await r.blob();
+  const name = (r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || "reflexive-library.zip";
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
+async function importFiles(files) {
+  if (!files.length) return;
+  const list = [...files].map((f) => `<li>${esc(f.name)} <span class="muted">${(f.size / 1024 / 1024).toFixed(2)} MB</span></li>`).join("");
+  const fd = await askDialog({
+    title: `导入 ${files.length} 个文件`,
+    body: `<ul class="imp-files">${list}</ul>
+      <p class="muted" style="font-size:12.5px">支持：本程序导出的 JSON、备份 ZIP、旧版本 data/jobs 目录打包的 ZIP、新版导出的 Markdown / HTML（文末含数据块）。</p>
+      <div class="radios"><b>遇到已存在的同一条记录时：</b>
+        <label><input type="radio" name="mode" value="skip" checked> 跳过（推荐）</label>
+        <label><input type="radio" name="mode" value="overwrite"> 用导入的覆盖</label>
+        <label><input type="radio" name="mode" value="copy"> 另存为副本</label></div>`,
+    okText: "开始导入",
+  });
+  if (!fd) return;
+  const body = new FormData();
+  [...files].forEach((f) => body.append("files", f));
+  body.append("mode", fd.get("mode") || "skip");
+  const L = libState();
+  L.notice = "导入中…"; if (S.view === "library") renderLibrary();
+  try {
+    const res = await api("/api/library/import", { method: "POST", body });
+    const parts = [`导入 <b>${res.imported.length}</b> 条`];
+    if (res.attached?.length) parts.push(`为 ${res.attached.length} 条已有记录补全了原文`);
+    if (res.no_source?.length) parts.push(`<span class="warn-text">其中 ${res.no_source.length} 条没有原文（文件不含原文），重新剖析前需在报告页补全原文</span>`);
+    if (res.skipped.length) parts.push(`跳过 ${res.skipped.length} 条（${esc([...new Set(res.skipped.map((s) => s.reason))].join("；"))}）`);
+    if (res.errors.length) parts.push(`<span class="err-text">${res.errors.length} 个问题：${res.errors.slice(0, 5).map(esc).join("；")}${res.errors.length > 5 ? "……" : ""}</span>`);
+    L.notice = parts.join("，") + "。";
+  } catch (e) { L.notice = `<span class="err-text">导入失败：${esc(e.message)}</span>`; }
+  if (S.view !== "library") { location.hash = "library"; return; }
+  await loadHistory();
+}
+
+// ------------------------------------------------------------------ organize (report header)
+function orgPanel(job) {
+  const lib = job.library || {};
+  const o0 = job.orders?.["0"]?.current || {};
+  const have = new Set(lib.tags || []);
+  const sugg = [...new Set([o0.subject_domain, ...(o0.genres || []).map((g) => g.genre), ...(o0.key_terms || [])].filter((x) => x && !have.has(x)))].slice(0, 14);
+  return `<div class="org" id="org-panel">
+    <div class="org-grid">
+      <div class="field"><label>显示标题（留空 = 自动识别的标题）</label><input type="text" id="org-title" value="${esc(lib.title || "")}" placeholder="${esc(o0.title || job.document?.title || "")}"></div>
+      <div class="field"><label>书架（用 / 分级）</label><input type="text" id="org-shelf" list="dl-shelves" value="${esc(lib.shelf || "")}" placeholder="如 城市规划/交通"></div>
+      <div class="field wide"><label>标签（逗号分隔）</label><input type="text" id="org-tags" list="dl-tags" value="${esc((lib.tags || []).join(", "))}" placeholder="如 拥堵, 诱发需求"></div>
+      ${sugg.length ? `<div class="wide sugg"><span class="muted">建议标签：</span>${sugg.map((t) => `<button type="button" class="chip" data-sugg="${esc(t)}">+ ${esc(t)}</button>`).join("")}</div>` : ""}
+      <div class="field wide"><label>备注</label><textarea id="org-note" rows="3" placeholder="读后感、待核查的问题、与其他记录的关联…">${esc(lib.note || "")}</textarea></div>
+    </div>
+    <div class="toolbar"><button class="btn small" id="org-save" type="button">保存</button><button class="btn ghost small" id="org-cancel" type="button">取消</button></div>
+  </div>`;
+}
+
+async function saveLibrary(id, patch) {
+  const res = await api(`/api/jobs/${id}/library`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(patch) });
+  if (S.job?.id === id) S.job.library = res.library;
+  return res.library;
+}
+
+function renderEmpty() {
+  clearTimeout(S.poll);
+  S.job = null; S.view = "empty";
+  $("#main").innerHTML = $("#empty-tpl").innerHTML;
+  $("#ladder-intro").innerHTML = S.orders.map((o) => `<div class="rung" style="--i:${o.level}">
+    <span class="lv"><i style="background:${COLORS[o.level]}"></i>${CN_NUM[o.level]}阶·${esc(o.name)}</span>
+    <span class="d">固定 <b>${esc(o.invariant)}</b>，开放 <b>${esc(o.variable)}</b>。${esc(o.question)}</span></div>`).join("");
+  renderHistory();
+}
+
+function setSrc(src) {
+  S.src = src;
+  $$("#src-seg button").forEach((b) => b.classList.toggle("on", b.dataset.src === src));
+  $$("[data-pane]").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== src));
+}
+
+function formMsg(msg, err = false) { $("#form-msg").innerHTML = msg ? `<div class="notice ${err ? "err" : ""}">${esc(msg)}</div>` : ""; }
+
+async function submit(e) {
+  e.preventDefault();
+  const fd = new FormData();
+  if (S.src === "file") { if (!S.file) return formMsg("请先选择文件。", true); fd.append("file", S.file); }
+  if (S.src === "url") { const u = $("#url-input").value.trim(); if (!u) return formMsg("请填写网址。", true); fd.append("url", u); }
+  if (S.src === "text") {
+    const t = $("#text-input").value.trim(); if (!t) return formMsg("请粘贴文本。", true);
+    fd.append("text", t); fd.append("title", $("#title-input").value.trim());
+  }
+  fd.append("max_rounds", $("#rounds-input").value);
+  fd.append("provider", $("#provider-select").value);
+  const model = chosenModel();
+  if ($("#model-select").value === CUSTOM && !model) return formMsg("请填写自定义模型名，或在菜单中选择一个模型。", true);
+  if (model) fd.append("model", model);
+  const extras = cmpExtras();
+  if (extras.length) fd.append("targets", JSON.stringify([{ provider: $("#provider-select").value, model }, ...extras.map(([provider, m]) => ({ provider, model: m }))]));
+  fd.append("strict", $("#strict-input").checked ? "1" : "0");
+  const btn = $("#submit-btn"); btn.disabled = true; btn.textContent = "解析中…"; formMsg("");
+  try {
+    const res = await api("/api/analyze", { method: "POST", body: fd });
+    await loadHistory();
+    if ((res.job_ids || []).length > 1) go(`compare/${res.doc_hash}`);
+    else await openJob(res.job_id);
+  } catch (err) { formMsg(err.message, true); }
+  finally { btn.textContent = "开始五阶剖析"; updateProviderNote(); }
+}
+
+// ------------------------------------------------------------------ 小工具
+const splitKey = (k) => { const s = String(k || ""); const i = s.indexOf("|"); return i < 0 ? [s, ""] : [s.slice(0, i), s.slice(i + 1)]; };
+const hkey = (p, m) => `${p}|${m || ""}`;
+const fmtISO = (s) => (s ? new Date(s).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "");
+const fmtFull = (t) => (t ? new Date(t * 1000).toLocaleString("zh-CN") : "");
+const docHashOf = (job) => job?.document?.doc_hash || S.jobs.find((x) => x.id === job?.id)?.doc_hash || "";
+const siblingsOf = (hash) => (hash ? S.jobs.filter((j) => j.doc_hash === hash) : []);
+function go(hash) { if (location.hash === `#${hash}`) route(); else location.hash = hash; }
+function toast(msg, ms = 5000) {
+  let el = $("#toast");
+  if (!el) { document.body.insertAdjacentHTML("beforeend", `<div id="toast" class="toast" role="status" aria-live="polite"></div>`); el = $("#toast"); }
+  el.textContent = msg; el.classList.add("show");
+  clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remove("show"), ms);
+}
+function downloadBlob(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+}
+async function busy(btn, text, fn) {
+  const old = btn?.textContent;
+  if (btn) { btn.disabled = true; btn.textContent = text; }
+  try { return await fn(); } finally { if (btn) { btn.disabled = false; btn.textContent = old; } }
+}
+
+// ------------------------------------------------------------------ 模型状态（按需检测；从不自动调用）
+function hsMeta(id) {
+  return (S.config.health_statuses || []).find((s) => s.id === id) || { id, label: id || "未知", tone: "muted", hint: "" };
+}
+function hsChip(r, { brief = false } = {}) {
+  const id = r?.status || "unchecked";
+  const m = hsMeta(id);
+  const code = !brief && r?.http_status ? ` · ${r.http_status}` : "";
+  return `<span class="hs hs-${esc(m.tone)}" title="${esc(m.hint || "")}">${id === "checking" ? `<i class="spin"></i>` : ""}${esc(m.label)}${esc(code)}</span>`;
+}
+function healthOf(p, m) {
+  const k = hkey(p, m);
+  if (S.checking.has(k)) return { status: "checking" };
+  const prov = providerById(p);
+  if (prov && !prov.ready) return { status: "not_configured", detail: prov.error };
+  return S.health[k] || { status: "unchecked" };
+}
+function renderHealthLine() {
+  const el = $("#health-line");
+  if (!el) return;
+  const p = $("#provider-select").value;
+  if (!p) { el.innerHTML = ""; return; }
+  const m = chosenModel();
+  const r = healthOf(p, m);
+  el.innerHTML = `<span class="hl-k">模型状态</span>${hsChip(r)}${r.checked_at ? `<span class="muted">${esc(fmtISO(r.checked_at))}</span>` : ""}
+    <span class="hl-act">${r.status !== "not_configured" ? `<button class="linkish" type="button" data-hcheck="${esc(hkey(p, m))}" ${r.status === "checking" ? "disabled" : ""} title="真实调用一次该模型，会消耗少量额度">检测</button>` : ""}
+    <button class="linkish" type="button" id="open-health">全部模型 →</button></span>`;
+  el.title = [hsMeta(r.status).hint, r.detail].filter(Boolean).join("\n");
+}
+function refreshHealthViews() { renderHealthLine(); renderCmpList(); if ($("#hdlg")?.open) renderHealthDlg(); }
+
+async function checkModel(p, m) {
+  const k = hkey(p, m);
+  if (S.checking.has(k)) return;
+  S.checking.add(k); refreshHealthViews();
+  try {
+    S.health[k] = await api("/api/health/check", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider: p, model: m }) });
+  } catch (e) {
+    S.health[k] = { provider: p, model: m, status: "unknown", detail: `检测请求本身失败：${e.message}`, checked_at: new Date().toISOString() };
+  } finally { S.checking.delete(k); refreshHealthViews(); }
+}
+
+async function openHealth() {
+  const dlg = $("#hdlg");
+  $("#hdlg-body").innerHTML = `<p class="muted">读取中…</p>`;
+  if (!dlg.open) dlg.showModal();
+  try {
+    const ov = await api("/api/health");
+    S.hrows = ov.rows;
+    ov.rows.forEach((r) => { if (r.result && r.result.status !== "unchecked" && !r.result.static) S.health[hkey(r.provider, r.model)] = r.result; });
+  } catch (e) { $("#hdlg-body").innerHTML = `<div class="notice err">${esc(e.message)}</div>`; return; }
+  renderHealthDlg();
+}
+function hrowResult(row) {
+  const k = hkey(row.provider, row.model);
+  if (S.checking.has(k)) return { status: "checking" };
+  if (row.result?.static) return row.result;
+  return S.health[k] || row.result || { status: "unchecked" };
+}
+const fmtMs = (ms) => (ms == null ? "—" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
+
+function renderHealthDlg() {
+  const rows = S.hrows || [];
+  const tally = new Map();
+  rows.forEach((r) => { const s = hrowResult(r).status; tally.set(s, (tally.get(s) || 0) + 1); });
+  const checkable = rows.filter((r) => !r.result?.static).length;
+  const tax = (S.config.health_statuses || []).filter((s) => s.group);
+  const groups = [...new Set(tax.map((s) => s.group))];
+  const body = `
+    <p class="hd-warn">⚠ 每次检测都会<b>真实调用一次</b>该模型（极小的结构化输出任务），消耗少量额度或订阅用量；程序<b>从不自动检测</b>。检测不重试，如实反映此刻的状态；“未配置”无需调用即可确定。</p>
+    <div class="hd-sum">${[...tally.entries()].map(([s, n]) => `${hsChip({ status: s }, { brief: true })}<b>${n}</b>`).join("")}
+      <button class="btn small" id="hcheck-all" type="button" ${S.hAll || !checkable ? "disabled" : ""}>${S.hAll ? "检测中…" : `检测全部（${checkable} 个）`}</button></div>
+    <div class="tbl-wrap"><table class="htable"><thead><tr><th>服务商</th><th>模型</th><th>状态</th><th>HTTP</th><th>耗时</th><th>检测时间</th><th>说明</th><th></th></tr></thead><tbody>
+    ${rows.map((row) => {
+      const r = hrowResult(row);
+      const m = hsMeta(r.status);
+      const det = row.result?.static ? `<div>${esc(r.detail || "")}</div><div class="muted">${esc(m.hint || "")}</div>` : [
+        r.reasons?.length ? `<ul class="hd-reasons">${r.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "",
+        `<div class="muted">${esc(m.hint || "")}</div>`,
+        r.detail ? `<details><summary>原始信息</summary><pre>${esc(r.detail)}</pre></details>` : "",
+      ].join("");
+      return `<tr><td>${esc(row.provider_label)}${row.cli ? ` <span class="chip">CLI</span>` : ""}</td>
+        <td><code>${esc(modelLabel(row.model, row.cli))}</code>${r.resolved_model && r.resolved_model !== row.model ? `<div class="muted">实际：${esc(r.resolved_model)}</div>` : ""}</td>
+        <td>${hsChip(r, { brief: true })}${m.transient ? `<div class="muted hd-tr">可能自行恢复</div>` : ""}</td>
+        <td>${r.http_status ?? "—"}</td><td>${fmtMs(r.latency_ms)}</td><td>${esc(fmtISO(r.checked_at)) || "—"}</td>
+        <td class="hd-det">${det}</td>
+        <td>${row.result?.static ? "" : `<button class="btn ghost small" type="button" data-hcheck="${esc(hkey(row.provider, row.model))}" ${r.status === "checking" ? "disabled" : ""}>检测</button>`}</td></tr>`;
+    }).join("") || `<tr><td colspan="8" class="muted">没有已启用的服务商。</td></tr>`}
+    </tbody></table></div>
+    <details class="hd-legend"><summary>状态标签说明：每次检测必定落在、且只落在其中一个</summary>
+      <p class="muted">判定按固定顺序“先命中者胜”：① 程序在出错处已确知的类型（未配置 / 超时 / 网络 / 内容拦截 / 输出不合法）→ ② HTTP 状态码 + 错误信息关键词的特例（如 429 区分“限流”与“额度耗尽”，400 + API_KEY_INVALID 归为“认证失败”）→ ③ 纯状态码 → ④ 无状态码时按关键词 → ⑤ 都不命中为“未知错误”。成功的调用再按是否走降级路径 / 是否过慢，分为“正常”与“降级可用”。</p>
+      <table class="htable legend"><thead><tr><th>分组</th><th>标签</th><th>含义与处理</th></tr></thead><tbody>
+      ${groups.map((g) => tax.filter((s) => s.group === g).map((s, i) => `<tr>${i === 0 ? `<td rowspan="${tax.filter((x) => x.group === g).length}"><b>${esc(g)}</b></td>` : ""}<td>${hsChip({ status: s.id }, { brief: true })}${s.transient ? `<div class="muted hd-tr">可能自行恢复</div>` : ""}</td><td>${esc(s.hint)}</td></tr>`).join("")).join("")}
+      </tbody></table>
+      <p class="muted">界面状态（不是检测结果）：${hsChip({ status: "unchecked" })} 尚未检测；${hsChip({ status: "checking" })} 正在调用。</p>
+    </details>`;
+  $("#hdlg-body").innerHTML = body;
+}
+
+async function checkAllHealth() {
+  const rows = (S.hrows || []).filter((r) => !r.result?.static);
+  const pool = async (list, n) => {
+    const q = [...list];
+    await Promise.all(Array.from({ length: Math.min(n, q.length) }, async () => { while (q.length) { const r = q.shift(); await checkModel(r.provider, r.model); } }));
+  };
+  const byCli = {};
+  rows.filter((r) => r.cli).forEach((r) => { (byCli[r.provider] ||= []).push(r); });
+  S.hAll = true; renderHealthDlg();
+  try { await Promise.all([pool(rows.filter((r) => !r.cli), 3), ...Object.values(byCli).map((l) => pool(l, 1))]); }
+  finally { S.hAll = false; if ($("#hdlg").open) renderHealthDlg(); }
+}
+
+// ------------------------------------------------------------------ 多模型：表单中的附加模型
+function readyCombos() {
+  return (S.config.providers || []).filter((p) => p.ready)
+    .flatMap((p) => (p.models || []).map((m) => ({ p: p.id, m, cli: p.cli, label: `${p.label} · ${modelLabel(m, p.cli)}` })));
+}
+function cmpExtras() {
+  const prim = hkey($("#provider-select").value, chosenModel());
+  const valid = new Set(readyCombos().map((c) => hkey(c.p, c.m)));
+  return LS.get("cmpExtra", []).filter((k) => k !== prim && valid.has(k)).map(splitKey);
+}
+function renderCmpList() {
+  const el = $("#cmp-list");
+  if (!el) return;
+  const prim = hkey($("#provider-select").value, chosenModel());
+  const combos = readyCombos().filter((c) => hkey(c.p, c.m) !== prim);
+  const chosen = new Set(LS.get("cmpExtra", []));
+  $("#cmp-extra").classList.toggle("hidden", !combos.length);
+  const picked = combos.filter((c) => chosen.has(hkey(c.p, c.m)));
+  el.innerHTML = combos.map((c) => {
+    const k = hkey(c.p, c.m);
+    return `<label class="cmp-pick"><input type="checkbox" data-cmp="${esc(k)}" ${chosen.has(k) ? "checked" : ""}><span>${esc(c.label)}</span>${hsChip(healthOf(c.p, c.m), { brief: true })}</label>`;
+  }).join("") + `<p class="muted cmp-tip">每个模型生成一条<b>独立记录</b>（同一原文指纹），完成后自动进入“对比”视图并排比较。多选一个模型就多一份调用费用${picked.some((c) => c.cli) ? "；CLI 模型按服务商串行执行，较慢" : ""}。</p>`;
+  $("#cmp-count").textContent = picked.length ? `+${picked.length}` : "";
+  $("#submit-btn").textContent = picked.length ? `开始五阶剖析（${picked.length + 1} 个模型对比）` : "开始五阶剖析";
+}
+
+// 记录缺原文（例如从不含原文的 Markdown / JSON 导入）时，先上传原文件或粘贴原文补全，再重新剖析
+async function ensureSource(job) {
+  const full = job.has_source === undefined ? await api(`/api/jobs/${job.id}`) : job;
+  if (full.has_source) return full;
+  const fd = await askDialog({
+    title: "先补全这条记录的原文",
+    body: `<p class="muted" style="font-size:12.5px">这条记录没有保存原文（通常是从<b>不含原文</b>的 Markdown / JSON 导入的，或导出时未登录管理员），所以无法直接用其他模型重新剖析。
+      上传当初剖析的原文件，或粘贴原文；补全后原文会存入数据目录的原文库，以后同一原文的记录都能直接重新剖析。</p>
+      <div class="field"><label>原文件（PDF / EPUB / DOCX / TXT / Markdown / HTML）</label><input type="file" name="file" accept=".pdf,.epub,.docx,.txt,.md,.markdown,.html,.htm"></div>
+      <div class="field"><label>或粘贴原文</label><textarea name="text" rows="5" placeholder="粘贴全文…"></textarea></div>`,
+    okText: "补全原文",
+  });
+  if (!fd) return null;
+  const send = (force) => {
+    const body = new FormData();
+    const f = fd.get("file");
+    if (f && f.size) body.append("file", f); else body.append("text", fd.get("text") || "");
+    if (force) body.append("force", "1");
+    return api(`/api/jobs/${job.id}/source`, { method: "POST", body });
+  };
+  try {
+    await send(false);
+  } catch (e) {
+    if (e.status !== 409 || !e.data?.mismatch || !confirm(e.message)) { if (e.status !== 409) alert(e.message); return null; }
+    await send(true);
+  }
+  const fresh = await api(`/api/jobs/${job.id}`);
+  if (S.job?.id === job.id) S.job = fresh;
+  return fresh;
+}
+
+async function rerunDialog(job) {
+  job = await ensureSource(job);
+  if (!job) return;
+  const hash = docHashOf(job);
+  const have = new Set(siblingsOf(hash).map((j) => hkey(j.provider, j.model)));
+  const combos = readyCombos();
+  if (!combos.length) { alert("服务端没有就绪的模型服务商。"); return; }
+  const fd = await askDialog({
+    title: "用其他模型重新剖析同一原文",
+    body: `<p class="muted" style="font-size:12.5px">复用已保存的原文，不必重新上传。每个模型生成一条<b>独立记录</b>，与本记录按原文指纹归为一组，完成后在“对比”视图并排比较（不是版本迭代）。</p>
+      <div class="cmp-picks">${combos.map((c) => {
+        const k = hkey(c.p, c.m);
+        return `<label class="cmp-pick"><input type="checkbox" name="t" value="${esc(k)}"><span>${esc(c.label)}${have.has(k) ? ` <span class="muted">（已有记录）</span>` : ""}</span>${hsChip(healthOf(c.p, c.m), { brief: true })}</label>`;
+      }).join("")}</div>
+      <label class="chk"><input type="checkbox" name="strict" value="1" ${job.options?.strict === false ? "" : "checked"}> 严格分阶：原文缺席的阶次直接标注，不强行分析</label>`,
+    okText: "开始剖析",
+  });
+  if (!fd) return;
+  const ts = fd.getAll("t");
+  if (!ts.length) return;
+  const res = await api(`/api/jobs/${job.id}/rerun`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ targets: ts.map(splitKey).map(([provider, model]) => ({ provider, model })), strict: fd.get("strict") === "1", max_rounds: Number(job.options?.max_rounds) || 0 }),
+  });
+  await loadHistory();
+  go(`compare/${res.doc_hash}`);
+}
+
+// ------------------------------------------------------------------ 多模型对比视图
+const LETTERS = "ABCDEFGHIJKL";
+const cmpName = (j) => { const p = j.options?.provider; return `${providerLabel(p)} · ${modelLabel(j.options?.model, isCliId(p))}`; };
+function scoreOf(job, l) {
+  const o0 = job.orders?.["0"]?.current || {};
+  if (l === 0) return o0.classification_confidence;
+  const slot = job.orders?.[String(l)];
+  if (!slot) return undefined;
+  if (slot.skipped && !slot.current) return 0;
+  return slot.current?.text_engagement?.score ?? o0.order_profile?.[`o${l}`]?.score;
+}
+const tok = (n) => (n ? (n >= 10000 ? `${(n / 1000).toFixed(1)}k` : String(n)) : "0");
+const fmtDur = (s) => (s < 60 ? `${Math.round(s)} 秒` : s < 3600 ? `${Math.floor(s / 60)} 分 ${Math.round(s % 60)} 秒` : `${(s / 3600).toFixed(1)} 小时`);
+
+async function openCompare(spec) {
+  clearTimeout(S.poll);
+  S.view = "compare"; S.job = null;
+  let ids;
+  if (spec.startsWith("ids:")) ids = spec.slice(4).split(",").filter(Boolean);
+  else ids = siblingsOf(spec).sort((a, b) => a.created_at - b.created_at).map((j) => j.id);
+  S.cmp = { spec, ids, sig: "" };
+  renderHistory();
+  if (!ids.length) { $("#main").innerHTML = `<div class="notice err">没有找到可对比的记录（可能已被删除）。<a href="#library">回到资料库</a></div>`; return; }
+  await loadCompare(true);
+}
+
+async function loadCompare(first) {
+  const cmp = S.cmp;
+  const jobs = (await Promise.all(cmp.ids.map((id) => api(`/api/jobs/${id}`).catch(() => null)))).filter(Boolean)
+    .sort((a, b) => a.created_at - b.created_at);
+  if (S.cmp !== cmp || S.view !== "compare") return;
+  cmp.jobs = jobs;
+  const sig = jobs.map((j) => `${j.id}:${j.updated_at}`).join(",");
+  if (sig !== cmp.sig) {
+    cmp.sig = sig;
+    const y = window.scrollY;
+    $("#main").innerHTML = renderCompare(jobs);
+    runMermaid($("#main"));
+    if (first) window.scrollTo(0, 0); else window.scrollTo(0, y);
+  }
+  const live = jobs.some((j) => ["queued", "running"].includes(j.status));
+  if (live) S.poll = setTimeout(() => { if (S.cmp === cmp && S.view === "compare") loadCompare(false); }, 3000);
+  else if (!first) loadHistory();
+}
+
+function countBy(arr) { const m = new Map(); arr.forEach((x) => m.set(x, (m.get(x) || 0) + 1)); return m; }
+
+function compareFindings(jobs) {
+  const done = jobs.filter((j) => j.orders?.["0"]);
+  if (done.length < 2) return `<p class="muted">至少两个模型完成零阶后才能比较一致与分歧。</p>`;
+  const agree = []; const differ = [];
+  const name = (j) => `<b class="cmp-l">${LETTERS[jobs.indexOf(j)]}</b>`;
+  const o0 = (j) => j.orders["0"].current || {};
+  const facet = (label, f) => {
+    const vals = done.map((j) => [j, f(j)]).filter(([, v]) => v);
+    if (vals.length < 2) return;
+    const c = countBy(vals.map(([, v]) => v));
+    if (c.size === 1) agree.push(`${label}：<b>${esc(vals[0][1])}</b>`);
+    else differ.push(`${label}：${vals.map(([j, v]) => `${name(j)} ${esc(v)}`).join("；")}`);
+  };
+  facet("主导阶次", (j) => (o0(j).dominant_orders || []).slice().sort().map((o) => `${CN_NUM[o]}阶`).join("+"));
+  facet("体裁（媒介）", (j) => o0(j).medium);
+  facet("Adler 大类", (j) => o0(j).adler_kind);
+  facet("首要学科", (j) => (o0(j).genres || []).slice().sort((a, b) => (b.weight || 0) - (a.weight || 0))[0]?.genre);
+  [1, 2, 3, 4].forEach((l) => {
+    const vals = done.map((j) => [j, presenceOf(j, l)]).filter(([, v]) => v);
+    if (vals.length >= 2) {
+      const c = countBy(vals.map(([, v]) => v));
+      if (c.size === 1) agree.push(`${CN_NUM[l]}阶在场判定：${presBadge(vals[0][1])}`);
+      else differ.push(`${CN_NUM[l]}阶在场判定不一致：${vals.map(([j, v]) => `${name(j)} ${presBadge(v)}`).join(" ")}——回到原文核对该阶的引文依据（见下方并排）。`);
+    }
+    const sc = done.map((j) => [j, scoreOf(j, l)]).filter(([, v]) => typeof v === "number");
+    if (sc.length >= 2) {
+      const vs = sc.map(([, v]) => v); const spread = Math.max(...vs) - Math.min(...vs);
+      if (spread > 0.3) differ.push(`${CN_NUM[l]}阶强度分差 ${spread.toFixed(2)}：${sc.map(([j, v]) => `${name(j)} ${pct(v)}%`).join("；")}`);
+    }
+  });
+  return `<div class="cmp-find"><div class="card agree"><h6>✓ 共识（多个模型独立得出，较可靠）</h6>${agree.length ? `<ul>${agree.map((x) => `<li>${x}</li>`).join("")}</ul>` : `<p class="muted">没有完全一致的判定。</p>`}</div>
+    <div class="card differ"><h6>≠ 分歧（最值得回到原文核对之处）</h6>${differ.length ? `<ul>${differ.map((x) => `<li>${x}</li>`).join("")}</ul>` : `<p class="muted">主要判定没有分歧。</p>`}</div></div>`;
+}
+
+function renderCompare(jobs) {
+  const n = jobs.length;
+  const first = jobs[0] || {};
+  const d = first.document || {};
+  const hash = docHashOf(first);
+  const sameDoc = jobs.every((j) => docHashOf(j) === hash);
+  const title = first.library?.title || first.orders?.["0"]?.current?.title || d.title || "对比";
+  const cols = `style="--n:${n}"`;
+  const colHead = `<div class="cmp-corner"></div>${jobs.map((j, i) => `<div class="cmp-colh"><b class="cmp-l">${LETTERS[i]}</b>${esc(cmpName(j))}</div>`).join("")}`;
+
+  const cards = jobs.map((j, i) => {
+    const u = j.usage || {};
+    const running = ["queued", "running"].includes(j.status);
+    const dur = j.updated_at && j.created_at ? fmtDur(j.updated_at - j.created_at) : "—";
+    const conv = (j.rounds || []).some((r) => r.converged);
+    const cost = u.cost_usd != null ? ` · $${Number(u.cost_usd).toFixed(4)}` : u.equiv_cost_usd ? ` · 折合 $${Number(u.equiv_cost_usd).toFixed(4)}` : "";
+    return `<div class="card cmp-card"><div class="ttl"><b class="cmp-l">${LETTERS[i]}</b>${esc(cmpName(j))}</div>
+      <div class="row"><span>状态</span><i class="dot ${esc(j.status)}"></i> ${esc(STATUS[j.status] || j.status)}${running ? ` ${pct(j.progress)}% · ${esc(j.stage || "")}` : ""} ${j.error_kind ? hsChip({ status: j.error_kind, http_status: j.error_status }) : ""}</div>
+      ${j.status === "error" && j.error ? `<div class="row err-text">${esc(j.error).slice(0, 200)}</div>` : ""}
+      <div class="row"><span>${running ? "已运行" : "耗时"}</span>${dur}</div>
+      <div class="row"><span>调用 / 令牌</span>${u.calls || 0} 次 · 入 ${tok(u.input_tokens)} / 出 ${tok(u.output_tokens)}${cost}</div>
+      <div class="row"><span>反身审计</span>${(j.rounds || []).length} 轮${conv ? " · 已收敛" : ""}</div>
+      <div class="row"><span>严格分阶</span>${j.options?.strict === false ? "关" : "开"}</div>
+      <button class="linkish" type="button" data-job="${esc(j.id)}">打开完整报告 →</button></div>`;
+  }).join("");
+
+  const verdicts = jobs.map((j) => {
+    const v = j.synthesis?.order_structure_verdict || j.orders?.["0"]?.current?.order_structure;
+    return `<div class="cmp-cell">${v ? esc(v) : `<span class="muted">${j.orders?.["0"] ? "（无结构判定：旧版记录）" : "尚未完成零阶"}</span>`}</div>`;
+  }).join("");
+
+  const matrix = [0, 1, 2, 3, 4].map((l) => {
+    const pres = l > 0 ? jobs.map((j) => presenceOf(j, l)).filter(Boolean) : [];
+    const scores = jobs.map((j) => scoreOf(j, l)).filter((x) => typeof x === "number");
+    const spread = scores.length > 1 ? Math.max(...scores) - Math.min(...scores) : 0;
+    const pc = countBy(pres);
+    const diverge = pc.size > 1 || spread > 0.3;
+    const cells = jobs.map((j) => {
+      if (!j.orders?.[String(l)]) return `<div class="cmp-cell muted">—</div>`;
+      const pr = l > 0 ? presenceOf(j, l) : null;
+      const sc = scoreOf(j, l);
+      const sub = l === 0 ? `<div class="muted">${esc(j.orders["0"].current?.medium || "")}</div>` : "";
+      return `<div class="cmp-cell">${pr ? presBadge(pr) : ""} ${pr === "缺席" ? "" : typeof sc === "number" ? mini(sc, COLORS[l]) : ""}${sub}</div>`;
+    }).join("");
+    const cons = scores.length < 2 ? `<span class="muted">—</span>`
+      : `${l > 0 && pres.length ? (pc.size === 1 ? `一致：${esc(pres[0])}` : `分歧：${[...pc.entries()].map(([k, c]) => `${esc(k)}×${c}`).join(" / ")}`) : ""}<div class="muted">分差 ${spread.toFixed(2)}</div>`;
+    return `<div class="cmp-rowh" style="--c:${COLORS[l]}">${CN_NUM[l]}阶 · ${esc(S.orders[l]?.name || "")}</div>${cells}<div class="cmp-cons ${diverge ? "diverge" : ""}">${diverge ? "≠ " : "✓ "}${cons}</div>`;
+  }).join("");
+
+  const perOrder = [0, 1, 2, 3, 4].map((l) => {
+    const cells = jobs.map((j) => {
+      const slot = j.orders?.[String(l)];
+      if (!slot) return `<div class="cmp-cell muted">${j.status === "error" ? "任务中断，本阶未生成" : "本阶尚未完成"}</div>`;
+      if (slot.skipped && !slot.current) {
+        return `<div class="cmp-cell absent-mini"><b>○ 原文缺席</b>（未调用模型）${slot.skipped.reason ? `<p>${esc(slot.skipped.reason)}</p>` : ""}${quoteList(slot.skipped.quotes)}</div>`;
+      }
+      const out = slot.current || {};
+      if (l === 0) {
+        return `<div class="cmp-cell"><p>${esc(out.thesis || "")}</p><div class="chips">${[out.medium, out.adler_kind].filter(Boolean).map((c) => `<span class="chip">${esc(c)}</span>`).join("")}${(out.genres || []).map((g) => `<span class="chip w">${esc(g.genre)} ${pct(g.weight)}%</span>`).join("")}</div></div>`;
+      }
+      const p = out.presence;
+      return `<div class="cmp-cell">${p?.level ? `<div>${presBadge(p.level)}</div>` : ""}<p>${esc(out.summary || "")}</p>${p?.basis ? `<p class="muted">在场依据：${esc(p.basis)}</p>` : ""}${!isEmpty(out.analyst_extensions) ? `<p class="ext-note">另有分析者扩展 ${out.analyst_extensions.length || ""} 项（非原文，见完整报告）</p>` : ""}</div>`;
+    }).join("");
+    return `<div class="cmp-rowh" style="--c:${COLORS[l]}">${CN_NUM[l]}阶 · ${esc(S.orders[l]?.name || "")}</div>${cells}`;
+  }).join("");
+
+  const execs = jobs.map((j) => `<div class="cmp-cell">${j.synthesis?.executive_summary ? esc(j.synthesis.executive_summary) : `<span class="muted">${j.status === "error" ? "中断，未生成综合" : "综合尚未生成"}</span>`}</div>`).join("");
+
+  return `<section class="cmp">
+    <header class="lib-head">
+      <div><div class="kicker">多模型对比 · ${n} 个模型</div><h1 class="rep-title">${esc(title)}</h1>
+        <div class="chips">${hash ? `<span class="chip" title="原文规范化后的 SHA-256 前 16 位">原文指纹 ${esc(hash)}</span>` : ""}${d.char_count ? `<span class="chip">${d.char_count.toLocaleString()} 字符</span>` : ""}${d.media_type ? `<span class="chip">${esc(d.media_type)}</span>` : ""}</div></div>
+      <div class="toolbar">${isAdmin() ? `<button class="btn ghost small" id="cmp-rerun" type="button">＋ 再加模型剖析</button>` : ""}<a class="btn ghost small" href="#library">资料库</a></div>
+    </header>
+    ${sameDoc ? "" : `<div class="notice err">所选记录不是同一份原文（原文指纹不同），下面的比较只能作参考。</div>`}
+    <div class="notice cmp-why"><b>为什么是“并排对比”，而不是“版本迭代”？</b>
+      同一原文交给不同模型，得到的是<b>相互独立的观察</b>：彼此没有先后、没有修订关系，谁也不是谁的下一版，把它们排成 v1→v2 会伪造出一条并不存在的进化线。
+      本程序里的“版本”只留给<b>同一次剖析内部</b>由第四阶反身审计回写形成的修订（时间轴）。所以每个模型各存一条记录、按原文指纹归为一组，在这里并排比较：
+      多个模型独立得出的一致判定更可靠；分歧之处，正是最值得回到原文核对的地方。</div>
+    <div class="cmp-cards" ${cols}>${cards}</div>
+    ${section("一致与分歧", compareFindings(jobs))}
+    ${section("阶次结构判定", `<div class="cmp-scroll"><div class="cmp-grid nocons" ${cols}>${colHead}<div class="cmp-rowh">结构</div>${verdicts}</div></div>`)}
+    ${section("五阶在场与强度矩阵", `<div class="cmp-scroll"><div class="cmp-grid" ${cols}>${colHead}<div class="cmp-colh">共识</div>${matrix}</div></div><p class="muted cmp-tip">● 显性 ◐ 隐性 ○ 原文缺席；条长为文本在该阶的运作强度（零阶为分类置信度）。在场判定不一致或分差 &gt; 0.30 的行标为分歧。</p>`)}
+    ${section("各阶要点并排", `<div class="cmp-scroll"><div class="cmp-grid nocons" ${cols}>${colHead}${perOrder}</div></div>`)}
+    ${section("综合摘要并排", `<div class="cmp-scroll"><div class="cmp-grid nocons" ${cols}>${colHead}<div class="cmp-rowh">摘要</div>${execs}</div></div>`)}
+  </section>`;
+}
+
+// ------------------------------------------------------------------ 导出 HTML / PDF
+const EXPORT_CSS = `
+html, body { height: auto; background: #fff; }
+body { background: #fff; font-size: 14.5px; }
+body::before { display: none !important; content: none !important; }
+.x-doc { max-width: 980px; margin: 0 auto; padding: 40px 44px 60px; position: relative; z-index: 1; }
+.pane { animation: none !important; padding-top: 6px; }
+.source-text { max-height: none !important; overflow: visible !important; box-shadow: none; border: 1px solid var(--rule); }
+.x-head { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 28px; align-items: start; }
+.x-meta { font-size: 12.5px; margin-top: 12px; }
+.x-toc { margin: 26px 0 6px; padding: 14px 18px; border: 1px solid var(--rule); border-radius: 10px; font-size: 13.5px; background: var(--card); }
+.x-toc ol { columns: 2; margin: 6px 0 0; padding-left: 22px; }
+.x-toc a { color: var(--ink); text-decoration: none; }
+.x-sec { margin-top: 42px; }
+.x-h { font-family: var(--serif); font-size: 22px; margin: 0 0 4px; padding-bottom: 6px; border-bottom: 2px solid var(--c, var(--ink)); }
+.x-hist { margin-top: 30px; padding-top: 4px; border-top: 1px dashed var(--rule); }
+.x-h3 { font-family: var(--serif); font-size: 16px; color: var(--ink-2); }
+.x-ver { margin: 14px 0 24px; padding-left: 14px; border-left: 3px solid var(--rule); }
+.x-ver-h { font-weight: 600; color: var(--c); font-size: 13.5px; }
+.x-ver .order-banner { display: none; }
+.x-events { font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; line-height: 1.6; }
+.x-events .err { color: hsl(0 50% 38%); }
+.x-events .warn { color: hsl(30 60% 35%); }
+.x-foot { margin-top: 48px; padding-top: 12px; border-top: 1px solid var(--rule); font-size: 11.5px; color: var(--ink-3); }
+.diagram svg { max-width: 100%; height: auto; }
+.versions, .toolbar, .tabs { display: none !important; }
+.step { cursor: default; } .step:hover { transform: none; }
+@page { size: A4; margin: 16mm 14mm 18mm; }
+@media print {
+  html, body { font-size: 12.5px; }
+  .x-doc { max-width: none; padding: 0; }
+  .x-head { grid-template-columns: 1fr; }
+  .x-sec.order, #x-rounds, #x-src, #x-events { break-before: page; }
+  .x-h, .sec h4, .x-h3, .x-ver-h { break-after: avoid; }
+  .card, .mrow, .diagram, .dir, blockquote, .presbox, .absent-card, .revnote, tr, .step, .tl, .structure { break-inside: avoid; }
+  thead { display: table-header-group; }
+  .tbl-wrap { overflow: visible !important; }
+  .card, .mrow, .diagram, .source-text, .step { box-shadow: none !important; border: 1px solid var(--rule); }
+  .mrow { grid-template-columns: 96px 120px 1fr; }
+  .kv { grid-template-columns: 110px minmax(0, 1fr); }
+  .ladder, .x-toc, .order-banner { break-inside: avoid; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  a { color: inherit; text-decoration: none; }
+}`;
+
+const reportTitle = (job) => job.library?.title || job.orders?.["0"]?.current?.title || job.document?.title || job.id;
+const safeName = (s) => String(s || "report").replace(/[\\/:*?"<>|\r\n\t]+/g, "_").trim().slice(0, 80) || "report";
+
+async function pdfStatus(refresh = false) {
+  if (!S.pdfStatus || refresh) {
+    try { S.pdfStatus = await api(`/api/export/pdf/status${refresh ? "?refresh=1" : ""}`); }
+    catch (e) { S.pdfStatus = { available: false, reason: e.message }; }
+  }
+  return S.pdfStatus;
+}
+
+async function exportDialog(job, kind) {
+  const n = job.document?.char_count || 0;
+  const vers = Object.values(job.orders || {}).some((s) => (s.versions || []).length > 1);
+  const ps = kind === "pdf" ? await pdfStatus() : null;
+  const note = kind === "html"
+    ? "单个 .html 文件，离线可读：内联样式、已渲染的图表（SVG）、目录；文末内嵌数据块，可在“资料库 → 导入”中还原为记录。"
+    : ps.available ? `由服务端排版生成：A4、页眉页码、书签目录${ps.cjk_fonts === false ? "（⚠ 服务器未检测到中文字体，中文可能显示为方块，见部署文档）" : ""}${isAdmin() ? "" : "。访客每小时可用服务端排版若干次，超过后自动改用浏览器打印"}。`
+      : `服务端未启用 PDF 引擎（${esc(ps.reason || "未安装")}），将改用浏览器打印：在打印对话框中选择“另存为 PDF”。`;
+  const fd = await askDialog({
+    title: kind === "pdf" ? "导出 PDF" : "导出 HTML",
+    body: `<p class="muted" style="font-size:12.5px">${note}</p>
+      <p style="font-size:13px;margin:8px 0 4px">始终包含：报告头（来源、模型、指纹）、综合、零至四阶的最新版本（含原文在场判定、分析者扩展、证据、图表）。可选：</p>
+      <div class="radios">
+        ${canSource() ? `<label><input type="checkbox" name="o" value="source" ${n <= 50000 ? "checked" : ""}> 附带原文（${n.toLocaleString()} 字符${n > 50000 ? "，较长" : ""}）${kind === "html" ? "——数据块同时带上原文，导入后可重新剖析" : ""}</label>`
+          : `<label class="muted"><input type="checkbox" disabled> 附带原文——原文全文不对访客公开</label>`}
+        <label><input type="checkbox" name="o" value="history" ${vers ? "checked" : "disabled"}> 各阶的历史版本（反身修订前的各版）${vers ? "" : "——本记录没有修订"}</label>
+        <label><input type="checkbox" name="o" value="rounds" checked> 反身迭代时间线</label>
+        <label><input type="checkbox" name="o" value="events"> 运行日志</label>
+      </div>`,
+    okText: "导出",
+  });
+  if (!fd) return null;
+  const o = new Set(fd.getAll("o"));
+  return { source: o.has("source") && canSource(), history: o.has("history"), rounds: o.has("rounds"), events: o.has("events") };
+}
+
+async function buildReportHTML(job, opt) {
+  const css = await fetch("/static/style.css").then((r) => (r.ok ? r.text() : "")).catch(() => "");
+  const d = job.document || {};
+  const o0 = job.orders?.["0"]?.current || {};
+  const title = reportTitle(job);
+  const p = job.options?.provider;
+  const secs = []; const toc = [];
+  const add = (id, label, html, cls = "", c = "var(--ink)") => {
+    toc.push([id, label]);
+    secs.push(`<section class="x-sec ${cls}" id="${id}" style="--c:${c}"><h2 class="x-h">${esc(label)}</h2>${html}</section>`);
+  };
+  add("x-synth", "综合", renderSynthesis(job));
+  S.orders.forEach((o) => {
+    const l = o.level;
+    const slot = job.orders?.[String(l)];
+    let html = renderOrderPane(job, l, { exp: true });
+    const vs = slot?.versions || [];
+    if (opt.history && vs.length > 1) {
+      html += `<div class="x-hist"><h3 class="x-h3">本阶的历史版本（共 ${vs.length - 1} 个，按时间先后）</h3>${vs.slice(0, -1).map((v, i) => `<div class="x-ver"><div class="x-ver-h">${
+        l === 4 ? `第 ${v.round} 轮审计` : i === 0 ? "初版" : `第 ${v.round} 轮修订`}</div>${renderOrderPane(job, l, { exp: true, idx: i })}</div>`).join("")}</div>`;
+    }
+    add(`x-o${l}`, `${CN_NUM[l]}阶 · ${o.name}`, html, "order", COLORS[l]);
+  });
+  if (opt.rounds) add("x-rounds", "反身迭代", renderRounds(job), "", "var(--o4)");
+  let text = "";
+  if (opt.source) {
+    try { const r = await fetch(`/api/jobs/${job.id}/text`); if (r.ok) text = await r.text(); } catch { /* ignore */ }
+    add("x-src", `原文（${(d.char_count || text.length).toLocaleString()} 字符）`, text ? `<div class="source-text">${esc(text)}</div>` : `<p class="muted">这条记录没有保存原文。</p>`, "", "var(--ink-3)");
+  }
+  if (opt.events) add("x-events", "运行日志", `<div class="x-events">${(job.events || []).map((e) => `<div class="${esc(e.level)}">${esc(fmtFull(e.t))}　${esc(e.msg)}</div>`).join("")}</div>`, "", "var(--ink-3)");
+
+  const usage = job.usage || {};
+  const meta = [
+    ["来源", d.source], ["类型", d.media_type], ["篇幅", d.char_count ? `${d.char_count.toLocaleString()} 字符` : ""],
+    ["作者", d.meta?.author || (o0.author && o0.author !== "未知" ? o0.author : "")],
+    ["模型", `${providerLabel(p)} · ${modelLabel(job.options?.model, isCliId(p))}`],
+    ["严格分阶", job.options?.strict === false ? "关" : "开"],
+    ["反身审计", `${(job.rounds || []).length} 轮${(job.rounds || []).some((r) => r.converged) ? "，已收敛" : ""}`],
+    ["调用", usage.calls ? `${usage.calls} 次 · 入 ${tok(usage.input_tokens)} / 出 ${tok(usage.output_tokens)} 令牌` : ""],
+    ["状态", STATUS[job.status] || job.status], ["创建时间", fmtFull(job.created_at)],
+    ["原文指纹", docHashOf(job)], ["记录 ID", job.id], ["导出时间", new Date().toLocaleString("zh-CN")],
+  ].filter(([, v]) => v);
+  const chips = [o0.medium, o0.adler_kind, o0.subject_domain].filter(Boolean).map((c) => `<span class="chip">${esc(c)}</span>`).join("")
+    + (o0.genres || []).map((g) => `<span class="chip w">${esc(g.genre)}</span>`).join("");
+  const head = `<header class="x-head"><div>
+      <div class="kicker">五阶反身剖析报告${job.example ? " · 内置示例" : ""}</div>
+      <h1 class="rep-title">${esc(title)}</h1><div class="chips">${chips}</div>
+      ${o0.thesis ? `<p class="thesis">${esc(o0.thesis)}</p>` : ""}
+      ${job.library?.note ? `<p class="lib-note">备注：${esc(job.library.note)}</p>` : ""}
+      <dl class="kv x-meta">${meta.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+    </div>${ladder(job)}</header>
+    <nav class="x-toc"><b>目录</b><ol>${toc.map(([id, l]) => `<li><a href="#${id}">${esc(l)}</a></li>`).join("")}</ol></nav>`;
+
+  // 离屏渲染 Mermaid，得到内联 SVG（导出文件不依赖脚本）
+  const host = document.createElement("div");
+  host.className = "x-doc";
+  host.style.cssText = "position:absolute;left:-12000px;top:0;width:960px;visibility:hidden;";
+  host.innerHTML = head + secs.join("");
+  document.body.appendChild(host);
+  try { await runMermaid(host); } finally { host.remove(); }
+  $$(".step.on", host).forEach((x) => x.classList.remove("on"));
+  const bodyHTML = host.innerHTML;
+
+  let block = "";
+  if (opt.data) {
+    try { const r = await fetch(`/api/jobs/${job.id}/datablock?text=${opt.source ? 1 : 0}`); if (r.ok) block = await r.text(); } catch { /* ignore */ }
+  }
+  const fonts = opt.webfonts ? `<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Serif+SC:wght@500;700&family=Noto+Sans+SC:wght@400;500;600&display=swap" rel="stylesheet">` : "";
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)} · 五阶反身剖析</title><meta name="generator" content="五阶反身阅读器">${fonts}
+<style>${css}\n${EXPORT_CSS}</style></head>
+<body><main class="x-doc">${bodyHTML}
+<footer class="x-foot">由 五阶反身阅读器 导出 · ${esc(new Date().toLocaleString("zh-CN"))}${block ? " · 本文件末尾内嵌数据块，可在“资料库 → 导入”中还原为记录" : ""}</footer></main>
+${block}</body></html>`;
+}
+
+async function exportHTML(job, btn) {
+  const opt = await exportDialog(job, "html");
+  if (!opt) return;
+  await busy(btn, "生成中…", async () => {
+    const html = await buildReportHTML(job, { ...opt, data: true, webfonts: true });
+    downloadBlob(new Blob([html], { type: "text/html;charset=utf-8" }), `${safeName(reportTitle(job))}-五阶剖析.html`);
+    toast("HTML 已导出。");
+  });
+}
+
+function printViaIframe(html) {
+  const f = document.createElement("iframe");
+  f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
+  f.setAttribute("aria-hidden", "true");
+  f.onload = async () => {
+    try { await f.contentDocument.fonts.ready; } catch { /* ignore */ }
+    setTimeout(() => { f.contentWindow.focus(); f.contentWindow.print(); setTimeout(() => f.remove(), 60000); }, 300);
+  };
+  f.srcdoc = html;
+  document.body.appendChild(f);
+}
+
+async function exportPDF(job, btn) {
+  const opt = await exportDialog(job, "pdf");
+  if (!opt) return;
+  await busy(btn, "排版中…", async () => {
+    const title = reportTitle(job);
+    const name = `${safeName(title)}-五阶剖析.pdf`;
+    const html = await buildReportHTML(job, { ...opt, data: false, webfonts: false });
+    if (S.pdfStatus?.available) {
+      const r = await fetch("/api/export/pdf", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ html, filename: name, title }) });
+      if (r.ok) { downloadBlob(await r.blob(), name); toast("PDF 已生成。"); return; }
+      let msg = `HTTP ${r.status}`;
+      try { msg = (await r.json()).detail || msg; } catch { /* ignore */ }
+      if (r.status === 501) S.pdfStatus = { available: false, reason: msg };
+      toast(`服务端生成 PDF 失败（${msg}），改用浏览器打印。`, 7000);
+    }
+    printViaIframe(html);
+    toast("已打开打印对话框：目标选“另存为 PDF”，并勾选“背景图形”，即可得到与页面一致的 PDF。", 10000);
+  });
+}
+
+// ------------------------------------------------------------------ 网页设置（仅管理员）
+const SRC_BADGE = { web: "网页", env: ".env", default: "默认" };
+const LIST_KINDS = ["models", "providers"];
+
+function setValStr(f, v) {
+  if (Array.isArray(v)) return v.join(", ");
+  if (v === null || v === undefined) return "";
+  return String(v);
+}
+
+function settingInput(f) {
+  const id = `set-${f.key}`;
+  const a = `id="${id}" data-set="${esc(f.key)}"`;
+  const v = f.value;
+  if (f.kind === "bool") return `<label class="chk set-bool"><input type="checkbox" ${a} ${v ? "checked" : ""}> 开启</label>`;
+  if (f.kind === "int") return `<input type="number" ${a} min="${f.lo}" max="${f.hi}" step="1" value="${esc(v)}">`;
+  if (f.kind === "choice") return `<select ${a}>${f.choices.map((c) => `<option value="${esc(c)}" ${c === v ? "selected" : ""}>${esc(c || "（留空 = 模型默认）")}</option>`).join("")}</select>`;
+  if (f.kind === "provider") {
+    return `<select ${a}>${S.settings.providers.map((p) => `<option value="${esc(p.id)}" ${p.id === v ? "selected" : ""}>${esc(p.label)}${p.ready ? "" : "（未就绪）"}</option>`).join("")}</select>`;
+  }
+  if (f.kind === "model") {
+    return `<input type="text" ${a} value="${esc(v)}" list="dl-set-${esc(f.provider)}" spellcheck="false" placeholder="${f.cli ? "留空 = CLI 自己的默认模型" : "模型名"}">`;
+  }
+  const ph = f.kind === "providers" ? "如 gemini, claude_cli, codex_cli（逗号分隔）" : f.kind === "models" ? "逗号分隔；留空 = 内置候选" : "";
+  return `<input type="text" ${a} value="${esc(setValStr(f, v))}" spellcheck="false" placeholder="${esc(ph)}" ${f.kind === "text" ? 'maxlength="40"' : ""}>`;
+}
+
+function settingRow(f) {
+  const envStr = setValStr(f, f.env_value);
+  const revert = f.source === "web"
+    ? `<span class="set-env">.env / 默认值：<code>${esc(envStr || "（空）")}</code> <button class="linkish" type="button" data-set-revert="${esc(f.key)}">恢复</button></span>` : "";
+  return `<div class="set-row" data-row="${esc(f.key)}">
+    <div class="set-label"><label for="set-${esc(f.key)}">${esc(f.label)}</label>
+      <span class="src-badge src-${esc(f.source)}" title="当前取值来源">${SRC_BADGE[f.source] || f.source}</span>
+      <code class="set-key">${esc(f.key)}</code></div>
+    <div class="set-ctl field">${settingInput(f)}</div>
+    <div class="set-help">${esc(f.help)}${revert}</div>
+  </div>`;
+}
+
+function readonlyHTML(ro) {
+  const row = (k, v) => `<tr><th>${k}</th><td>${v}</td></tr>`;
+  const code = (s) => `<code>${esc(s)}</code>`;
+  const src = ro.sources || {};
+  const mb = (n) => `${((Number(n) || 0) / 1024 / 1024).toFixed(1)} MB`;
+  return `<details class="set-ro">
+    <summary>只能在服务器 .env 中修改的项（只读）</summary>
+    <p class="muted">以下各项出于安全考虑不在网页上开放：API 密钥一旦可在网页修改，管理员登录被盗就可能被替换或套取；接口地址改成别人的服务器，密钥会随请求一起发过去；
+      CLI 路径与参数等于在服务器上执行命令；数据目录、签名密钥、账号、Cookie / 代理、上传上限、并发数属于部署层面，需要与 Nginx / systemd 配合并重启服务。
+      修改方法：服务器上编辑程序目录下的 <code>.env</code>（一键安装时为 <code>/opt/reflexive-reader/.env</code>），然后 <code>sudo systemctl restart reflexive-reader</code>。</p>
+    <table class="ro-table"><tbody>
+      ${row("API 密钥", ro.api_keys.map((k) => `${code(k.key)} ${k.set ? "<b class=\"ok-text\">已设置</b>" : "<span class=\"muted\">未设置</span>"}`).join("<br>"))}
+      ${row("接口地址", Object.entries(ro.base_urls).map(([k, v]) => `${code(k)} ${esc(v)}`).join("<br>") + `<br>${code("OPENAI_API_MODE")} ${esc(ro.openai_api_mode)}`)}
+      ${row("命令行工具（CLI）", ro.clis.map((c) => `${code(c.provider)} 路径 ${code(c.path)}${c.args ? "（有追加参数）" : ""} → ${c.error ? `<span class="err-text">${esc(c.error)}</span>` : `<span class="ok-text">${esc(c.resolved || "可用")}</span>`}`).join("<br>")
+        + `<br>${code("CLI_KEEP_API_KEYS")} ${ro.cli_keep_api_keys ? "1（订阅 CLI 也会用 API 密钥计费）" : "0（订阅 CLI 只用订阅登录）"}；gemini_api_cli 不受此项影响，始终用 GEMINI_API_KEY`)}
+      ${row("数据目录", `${code(ro.data_dir)}<br>原文库 sources/：${src.count || 0} 份${src.legacy_count ? `；旧版逐条保存的原文 ${src.legacy_count} 份（仍可读取）` : ""}；原文合计 ${mb(src.bytes)}`)}
+      ${row("并发与上限", `同时运行的剖析 ${code(ro.max_concurrent_jobs)}（改后需重启）· 上传 ${code(ro.max_upload_mb + " MB")} · 导入 ${code(ro.max_import_mb + " MB")}`)}
+      ${row("管理员", `${ro.admins.length ? ro.admins.map(code).join(" ") : "未配置（仅本机访问有管理权限）"} · 增删改：<code>python -m app.users</code>`)}
+      ${row("登录 Cookie", `签名密钥：${esc(ro.secret_key)} · ${code("COOKIE_SECURE")} ${esc(ro.cookie_secure)} · ${code("TRUSTED_PROXIES")} ${esc((ro.trusted_proxies || []).join(", "))}`)}
+    </tbody></table>
+  </details>`;
+}
+
+function renderSettings() {
+  const d = S.settings;
+  const dls = Object.entries(d.model_choices || {}).map(([p, ms]) => `<datalist id="dl-set-${esc(p)}">${ms.map((m) => `<option value="${esc(m)}">`).join("")}</datalist>`).join("");
+  $("#main").innerHTML = `<section class="settings">
+    <header class="lib-head">
+      <div><div class="kicker">管理员</div><h1 class="rep-title">网页设置</h1></div>
+      <div class="toolbar"><button class="btn small" id="set-save" type="button" disabled>保存</button><button class="btn ghost small" id="set-reset" type="button" disabled>撤销修改</button></div>
+    </header>
+    <p class="muted set-intro">这里的修改保存在数据目录的 <code>settings.json</code>，<b>立即生效、无需重启</b>（对之后新开始的剖析生效，正在运行的不受影响），升级程序不会丢失。
+      网页上改过的项优先于 .env；点“恢复”即回到 .env / 默认值。${d.updated_at ? `上次修改：${esc(fmtTime(d.updated_at))}${d.updated_by ? `（${esc(d.updated_by)}）` : ""}。` : ""}</p>
+    <div class="notice set-msg hidden" id="set-msg" role="status"></div>
+    ${d.groups.map((g) => `<section class="set-group"><h3>${esc(g.name)}</h3>${g.fields.map(settingRow).join("")}</section>`).join("")}
+    ${readonlyHTML(d.readonly)}
+    ${dls}
+  </section>`;
+}
+
+function settingsChanges() {
+  const out = {};
+  for (const g of S.settings?.groups || []) {
+    for (const f of g.fields) {
+      const el = document.getElementById(`set-${f.key}`);
+      if (!el) continue;
+      if (f.kind === "bool") { if (el.checked !== !!f.value) out[f.key] = el.checked; continue; }
+      let now = el.value.trim();
+      if (LIST_KINDS.includes(f.kind)) now = now.split(/[,，]/).map((x) => x.trim()).filter(Boolean).join(", ");
+      if (now !== setValStr(f, f.value)) out[f.key] = now;
+    }
+  }
+  return out;
+}
+
+function updateSettingsDirty() {
+  const ch = settingsChanges();
+  const n = Object.keys(ch).length;
+  $$(".set-row").forEach((r) => r.classList.toggle("dirty", r.dataset.row in ch));
+  const save = $("#set-save");
+  if (save) { save.disabled = !n; save.textContent = n ? `保存（${n} 项）` : "保存"; }
+  const reset = $("#set-reset"); if (reset) reset.disabled = !n;
+}
+
+async function saveSettings(values) {
+  const msg = $("#set-msg");
+  try {
+    const res = await api("/api/admin/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ values }) });
+    S.settings = res;
+    renderSettings();
+    // 服务商 / 模型菜单、默认轮数等跟着刷新
+    try {
+      S.config = await api("/api/config");
+      $("#rounds-input").value = S.config.default_max_rounds; $("#rounds-val").textContent = S.config.default_max_rounds;
+      $("#cfg-line").textContent = `输出语言：${S.config.language}`;
+      renderProviderSelect();
+    } catch { /* ignore */ }
+    toast(res.changed.length ? `已保存 ${res.changed.length} 项，立即生效（对之后新开始的剖析生效）。` : "没有需要保存的改动。");
+  } catch (e) {
+    msg.classList.remove("hidden"); msg.classList.add("err"); msg.textContent = `保存失败：${e.message}`;
+  }
+}
+
+async function openSettings() {
+  clearTimeout(S.poll);
+  S.view = "settings"; S.job = null;
+  renderHistory();
+  if (!isAdmin()) { $("#main").innerHTML = `<div class="notice err">网页设置需要管理员登录。</div>`; return; }
+  $("#main").innerHTML = `<section class="settings"><p class="muted">加载中…</p></section>`;
+  try { S.settings = await api("/api/admin/settings"); renderSettings(); } catch (e) { $("#main").innerHTML = `<div class="notice err">${esc(e.message)}</div>`; }
+  if (matchMedia("(max-width: 860px)").matches) $("#main").scrollIntoView(); else window.scrollTo(0, 0);  // 手机上内容区在侧栏下方
+}
+
+// ------------------------------------------------------------------ routing
+function route() {
+  const h = decodeURIComponent(location.hash.slice(1));
+  if (h === "library") return openLibrary();
+  if (h === "settings") return openSettings();
+  if (h.startsWith("compare/")) return openCompare(h.slice(8));
+  if (h && S.jobs.some((j) => j.id === h)) { if (S.job?.id !== h || S.view !== "job") openJob(h); return; }
+  renderEmpty();
+}
+
+// ------------------------------------------------------------------ events
+let libSearchTimer = null;
+document.addEventListener("click", async (e) => {
+  if (e.target.id === "login-btn") { openLogin(); return; }
+  if (e.target.id === "logout-btn") { doLogout(); return; }
+  if (e.target.id === "set-save") { const ch = settingsChanges(); if (Object.keys(ch).length) await saveSettings(ch); return; }
+  if (e.target.id === "set-reset") { renderSettings(); return; }
+  const sr = e.target.closest("[data-set-revert]");
+  if (sr) { await saveSettings({ [sr.dataset.setRevert]: null }); return; }
+  if (e.target.closest("[data-login-cancel]")) { $("#login-dlg").close(); return; }
+  const t = e.target.closest("[data-tab]");
+  if (t && !t.disabled) { S.tab = t.dataset.tab; await renderJob(false); return; }
+  const v = e.target.closest("[data-ver]");
+  if (v) { const [lv, i] = v.dataset.ver.split(":").map(Number); S.versionSel[lv] = i; await renderJob(false); return; }
+  const h = e.target.closest("[data-job]");
+  if (h) { openJob(h.dataset.job); return; }
+  if (e.target.closest("[data-src]")) { setSrc(e.target.closest("[data-src]").dataset.src); return; }
+  if (e.target.closest("[data-quick]")) { S.quick = e.target.closest("[data-quick]").dataset.quick; renderHistory(); return; }
+  if (e.target.closest("#open-library, [data-goto-lib]")) { if (location.hash === "#library") openLibrary(); else location.hash = "library"; return; }
+
+  // —— 模型状态 / 对比 / 导出
+  const hc = e.target.closest("[data-hcheck]");
+  if (hc) { const [p, m] = splitKey(hc.dataset.hcheck); checkModel(p, m); return; }
+  if (e.target.id === "open-health") { openHealth(); return; }
+  if (e.target.id === "hcheck-all") { checkAllHealth(); return; }
+  const cp = e.target.closest("[data-compare]");
+  if (cp) { e.stopPropagation(); go(`compare/${cp.dataset.compare}`); return; }
+  if (e.target.id === "cmp-btn") { go(`compare/${docHashOf(S.job)}`); return; }
+  if (e.target.id === "rerun-btn") { try { await rerunDialog(S.job); } catch (err) { alert(err.message); } return; }
+  if (e.target.id === "cmp-rerun") { const j = S.cmp?.jobs?.[0]; if (j) { try { await rerunDialog(j); } catch (err) { alert(err.message); } } return; }
+  if (e.target.id === "exp-html") { try { await exportHTML(S.job, e.target); } catch (err) { alert(`导出失败：${err.message}`); } return; }
+  if (e.target.id === "exp-pdf") { try { await exportPDF(S.job, e.target); } catch (err) { alert(`导出失败：${err.message}`); } return; }
+
+  // —— 资料库
+  const star = e.target.closest("[data-star]");
+  if (star) {
+    e.stopPropagation();
+    const j = S.jobs.find((x) => x.id === star.dataset.star);
+    if (j) { await saveLibrary(j.id, { starred: !j.starred }); await loadHistory(); }
+    return;
+  }
+  if (e.target.closest("[data-check]")) { return; } // 由 change 事件处理
+  const fm = e.target.closest("[data-facet-more]");
+  if (fm) { const L = libState(); const k = fm.dataset.facetMore; L.more.has(k) ? L.more.delete(k) : L.more.add(k); renderLibrary(); return; }
+  const fc = e.target.closest("[data-facet-clear]");
+  if (fc) { const L = libState(); delete L.sel[fc.dataset.facetClear]; L.limit = 200; saveLibState(); renderLibrary(); return; }
+  const uf = e.target.closest("[data-unfacet]");
+  if (uf) { const L = libState(); L.sel[uf.dataset.unfacet]?.delete(uf.dataset.v); saveLibState(); renderLibrary(); return; }
+  if (e.target.id === "lib-clear") { const L = libState(); L.sel = {}; L.q = ""; saveLibState(); renderLibrary(); return; }
+  if (e.target.closest("[data-lib-more]")) { libState().limit += 200; renderLibrary(); return; }
+  if (e.target.closest("[data-dismiss-notice]")) { libState().notice = ""; renderLibrary(); return; }
+  const bk = e.target.closest("[data-bulk]");
+  if (bk) { try { await bulkAction(bk.dataset.bulk); } catch (err) { alert(err.message); } return; }
+  if (e.target.id === "lib-import") { $("#import-input").click(); return; }
+  const row = e.target.closest("[data-open]");
+  if (row && !e.target.closest("input, button, a, label")) { openJob(row.dataset.open); return; }
+
+  // —— 报告页
+  if (e.target.id === "cancel-btn") { await api(`/api/jobs/${S.job.id}/cancel`, { method: "POST" }); return; }
+  if (e.target.id === "del-btn" && confirm("删除这份剖析记录？删除后无法恢复，建议先导出 JSON 备份。")) {
+    await api(`/api/jobs/${S.job.id}`, { method: "DELETE" }); history.replaceState(null, "", "#"); await loadHistory(); renderEmpty();
+    return;
+  }
+  if (e.target.id === "vis-btn") {
+    try {
+      const want = S.job.visibility === "private" ? "public" : "private";
+      const res = await api(`/api/jobs/${S.job.id}/library`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ visibility: want }) });
+      S.job.visibility = res.visibility; $("#head").innerHTML = header(S.job); loadHistory();
+      toast(res.visibility === "public" ? (S.job.status === "done" ? "已设为访客可见：未登录的访客也能浏览和导出这条记录。" : "已设为访客可见：完成后访客即可浏览。") : "已设为仅管理员可见：访客看不到这条记录。");
+    } catch (err) { alert(err.message); }
+    return;
+  }
+  if (e.target.id === "star-btn") { await saveLibrary(S.job.id, { starred: !S.job.library?.starred }); $("#head").innerHTML = header(S.job); loadHistory(); return; }
+  if (e.target.id === "org-btn") { S.orgOpen = !S.orgOpen; $("#head").innerHTML = header(S.job); return; }
+  if (e.target.id === "org-cancel") { S.orgOpen = false; $("#head").innerHTML = header(S.job); return; }
+  const sg = e.target.closest("[data-sugg]");
+  if (sg) { const inp = $("#org-tags"); inp.value = [inp.value.trim(), sg.dataset.sugg].filter(Boolean).join(", "); sg.remove(); return; }
+  if (e.target.id === "org-save") {
+    try {
+      await saveLibrary(S.job.id, { title: $("#org-title").value, shelf: $("#org-shelf").value, tags: $("#org-tags").value, note: $("#org-note").value });
+      S.orgOpen = false; $("#head").innerHTML = header(S.job); loadHistory();
+    } catch (err) { alert(err.message); }
+  }
+});
+
+document.addEventListener("change", (e) => {
+  if (e.target.matches("[data-set]")) { updateSettingsDirty(); return; }
+  const L = S.lib;
+  if (e.target.matches("[data-facet]")) {
+    const k = e.target.dataset.facet; L.sel[k] = L.sel[k] || new Set();
+    e.target.checked ? L.sel[k].add(e.target.value) : L.sel[k].delete(e.target.value);
+    L.limit = 200; saveLibState(); renderLibrary(); return;
+  }
+  if (e.target.matches("[data-check]")) {
+    e.target.checked ? L.checked.add(e.target.dataset.check) : L.checked.delete(e.target.dataset.check);
+    renderLibrary(); return;
+  }
+  if (e.target.id === "lib-check-all") {
+    const items = libFiltered();
+    if (e.target.checked) items.forEach((j) => L.checked.add(j.id)); else items.forEach((j) => L.checked.delete(j.id));
+    renderLibrary(); return;
+  }
+  if (e.target.id === "lib-sort") { L.sort = e.target.value; saveLibState(); renderLibrary(); return; }
+  if (e.target.id === "lib-group") { L.group = e.target.value; saveLibState(); renderLibrary(); return; }
+  if (e.target.id === "lib-detail") { L.detail = e.target.checked; saveLibState(); renderLibrary(); return; }
+  if (e.target.id === "import-input") { const files = [...e.target.files]; e.target.value = ""; importFiles(files); return; }
+  if (e.target.id === "provider-select") { LS.set("provider", e.target.value); renderModelSelect(); return; }
+  if (e.target.id === "model-select") { $("#model-custom-wrap").classList.toggle("hidden", e.target.value !== CUSTOM); saveModelChoice(); renderHealthLine(); renderCmpList(); return; }
+  if (e.target.matches("[data-cmp]")) {
+    const set = new Set(LS.get("cmpExtra", []));
+    e.target.checked ? set.add(e.target.dataset.cmp) : set.delete(e.target.dataset.cmp);
+    LS.set("cmpExtra", [...set]); renderCmpList(); return;
+  }
+  if (e.target.id === "strict-input") { LS.set("strict", e.target.checked); }
+});
+
+document.addEventListener("input", (e) => {
+  if (e.target.matches("[data-set]")) { updateSettingsDirty(); return; }
+  if (e.target.id === "side-search") { renderHistory(); return; }
+  if (e.target.id === "model-custom") { saveModelChoice(); renderHealthLine(); return; }
+  if (e.target.id === "lib-search") {
+    clearTimeout(libSearchTimer);
+    const val = e.target.value;
+    libSearchTimer = setTimeout(() => { const L = libState(); L.q = val; L.limit = 200; saveLibState(); S._libFocus = true; renderLibrary(); }, 160);
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.id === "side-search") {
+    // 回车：把侧栏的搜索带到资料库里查看全部结果
+    libState().q = e.target.value; saveLibState();
+    if (location.hash === "#library") openLibrary(); else location.hash = "library";
+  }
+  if (e.key === "/" && !e.target.closest("input, textarea, select") && S.view === "library") { e.preventDefault(); $("#lib-search")?.focus(); }
+});
+
+document.addEventListener("submit", (e) => {
+  if (e.target.matches("[data-login-form]")) { e.preventDefault(); doLogin(e.target); }
+});
+
+function bindForm() {
+  $("#analyze-form").addEventListener("submit", submit);
+  $("#rounds-input").addEventListener("input", (e) => { $("#rounds-val").textContent = e.target.value; });
+  const input = $("#file-input"), drop = $("#drop");
+  const setFile = (f) => { S.file = f; $("#fname").textContent = f ? `${f.name} · ${(f.size / 1024 / 1024).toFixed(2)} MB` : ""; };
+  input.addEventListener("change", () => setFile(input.files[0]));
+  ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", (e) => { const f = e.dataTransfer.files[0]; if (f) setFile(f); });
+}
+
+async function init() {
+  bindForm();
+  S.quick = "all";
+  try { S.session = await api("/api/session"); } catch { S.session = { role: "guest", public_access: true }; }
+  document.body.classList.toggle("guest", !isAdmin());
+  renderAccount();
+  if (!isAdmin() && S.session.public_access === false) { renderPrivateLogin(); return; }
+  const [fw, cfg] = await Promise.all([api("/api/framework"), api("/api/config")]);
+  S.orders = fw.orders; S.labels = fw.labels; S.config = cfg;
+  S.health = { ...(cfg.health || {}) };
+  $("#rounds-input").value = cfg.default_max_rounds; $("#rounds-val").textContent = cfg.default_max_rounds;
+  $("#cfg-line").textContent = `输出语言：${cfg.language}`;
+  if (isAdmin()) {
+    $("#strict-input").checked = LS.get("strict", cfg.strict_orders !== false);
+    renderProviderSelect();
+  } else {
+    renderGuestIntro();
+  }
+  await loadHistory();
+  window.addEventListener("hashchange", route);
+  route();
+}
+
+init();

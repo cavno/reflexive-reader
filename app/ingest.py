@@ -1,0 +1,279 @@
+"""把各种上传媒介统一解析成纯文本 + 元数据。
+
+支持：PDF / EPUB / DOCX / TXT / Markdown / HTML 文件、网页 URL、直接粘贴的文本。
+"""
+from __future__ import annotations
+
+import io
+import posixpath
+import re
+import zipfile
+from dataclasses import dataclass, field
+from xml.etree import ElementTree as ET
+
+import httpx
+from bs4 import BeautifulSoup
+
+
+@dataclass
+class Document:
+    title: str
+    source: str  # 文件名 / URL / "粘贴文本"
+    media_type: str  # pdf / epub / docx / text / markdown / html / url
+    text: str
+    meta: dict = field(default_factory=dict)
+
+    @property
+    def char_count(self) -> int:
+        return len(self.text)
+
+
+class IngestError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- helpers
+def _decode(data: bytes) -> str:
+    for enc in ("utf-8-sig", "utf-8", "gb18030", "big5", "utf-16"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def _clean(text: str) -> str:
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\u00a0", " ")
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+def _html_to_text(html: str, prefer_main: bool = True) -> tuple[str, str]:
+    soup = BeautifulSoup(html, "lxml")
+    title = ""
+    if soup.title and soup.title.string:
+        title = soup.title.string.strip()
+    h1 = soup.find("h1")
+    if not title and h1:
+        title = h1.get_text(" ", strip=True)
+    for tag in soup(["script", "style", "noscript", "svg", "iframe", "form", "button"]):
+        tag.decompose()
+    root = None
+    if prefer_main:
+        for tag in soup(["nav", "header", "footer", "aside"]):
+            tag.decompose()
+        candidates = soup.find_all(["article", "main"])
+        if candidates:
+            root = max(candidates, key=lambda c: len(c.get_text()))
+    root = root or soup.body or soup
+    # 让块级元素换行
+    for br in root.find_all("br"):
+        br.replace_with("\n")
+    for blk in root.find_all(["p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "blockquote", "pre"]):
+        blk.insert_after("\n")
+    for h in root.find_all(["h1", "h2", "h3", "h4"]):
+        level = int(h.name[1])
+        h.insert_before("\n" + "#" * level + " ")
+    return title, _clean(root.get_text())
+
+
+# ---------------------------------------------------------------- parsers
+def parse_pdf(data: bytes, name: str) -> Document:
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(io.BytesIO(data))
+    except Exception as exc:  # noqa: BLE001
+        raise IngestError(f"PDF 无法打开：{exc}") from exc
+    parts = []
+    for i, page in enumerate(reader.pages, 1):
+        try:
+            txt = page.extract_text() or ""
+        except Exception:  # noqa: BLE001
+            txt = ""
+        if txt.strip():
+            parts.append(f"[p.{i}]\n{txt}")
+    text = _clean("\n\n".join(parts))
+    if not text:
+        raise IngestError("PDF 中没有可提取的文字（可能是扫描版，需要先 OCR）。")
+    title = ""
+    try:
+        title = (reader.metadata.title or "").strip() if reader.metadata else ""
+    except Exception:  # noqa: BLE001
+        pass
+    return Document(title or name, name, "pdf", text, {"pages": len(reader.pages)})
+
+
+def parse_epub(data: bytes, name: str) -> Document:
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise IngestError("EPUB 文件损坏或不是有效的 zip 包。") from exc
+    ns = {
+        "c": "urn:oasis:names:tc:opendocument:xmlns:container",
+        "opf": "http://www.idpf.org/2007/opf",
+        "dc": "http://purl.org/dc/elements/1.1/",
+    }
+    try:
+        container = ET.fromstring(zf.read("META-INF/container.xml"))
+        opf_path = container.find(".//c:rootfile", ns).attrib["full-path"]
+        opf = ET.fromstring(zf.read(opf_path))
+    except Exception as exc:  # noqa: BLE001
+        raise IngestError(f"EPUB 结构无法解析：{exc}") from exc
+    base = posixpath.dirname(opf_path)
+    title_el = opf.find(".//dc:title", ns)
+    creator_el = opf.find(".//dc:creator", ns)
+    manifest = {
+        item.attrib["id"]: item.attrib["href"]
+        for item in opf.findall(".//opf:manifest/opf:item", ns)
+        if "id" in item.attrib and "href" in item.attrib
+    }
+    spine = [ref.attrib.get("idref") for ref in opf.findall(".//opf:spine/opf:itemref", ns)]
+    chapters = []
+    for idref in spine:
+        href = manifest.get(idref)
+        if not href:
+            continue
+        path = posixpath.normpath(posixpath.join(base, href.split("#")[0]))
+        try:
+            html = _decode(zf.read(path))
+        except KeyError:
+            continue
+        _, txt = _html_to_text(html, prefer_main=False)
+        if txt.strip():
+            chapters.append(txt)
+    text = _clean("\n\n".join(chapters))
+    if not text:
+        raise IngestError("EPUB 中没有可提取的文字。")
+    meta = {"chapters": len(chapters)}
+    if creator_el is not None and creator_el.text:
+        meta["author"] = creator_el.text.strip()
+    title = title_el.text.strip() if title_el is not None and title_el.text else name
+    return Document(title, name, "epub", text, meta)
+
+
+def parse_docx(data: bytes, name: str) -> Document:
+    import docx
+
+    try:
+        d = docx.Document(io.BytesIO(data))
+    except Exception as exc:  # noqa: BLE001
+        raise IngestError(f"DOCX 无法打开：{exc}") from exc
+    lines = []
+    for p in d.paragraphs:
+        t = p.text.strip()
+        if not t:
+            continue
+        style = (p.style.name or "").lower() if p.style is not None else ""
+        if style.startswith("heading"):
+            m = re.search(r"(\d)", style)
+            lines.append("#" * int(m.group(1) if m else 2) + " " + t)
+        else:
+            lines.append(t)
+    for table in d.tables:
+        for row in table.rows:
+            lines.append(" | ".join(c.text.strip() for c in row.cells))
+    text = _clean("\n\n".join(lines))
+    if not text:
+        raise IngestError("DOCX 中没有可提取的文字。")
+    title = (d.core_properties.title or "").strip() or name
+    meta = {}
+    if d.core_properties.author:
+        meta["author"] = d.core_properties.author
+    return Document(title, name, "docx", text, meta)
+
+
+def parse_text(data: bytes, name: str, media_type: str = "text") -> Document:
+    text = _clean(_decode(data))
+    if not text:
+        raise IngestError("文件为空。")
+    title = name
+    m = re.search(r"^#\s+(.+)$", text, re.M)
+    if m:
+        title = m.group(1).strip()
+    return Document(title, name, media_type, text)
+
+
+def parse_html(data: bytes, name: str) -> Document:
+    title, text = _html_to_text(_decode(data))
+    if not text:
+        raise IngestError("HTML 中没有可提取的文字。")
+    return Document(title or name, name, "html", text)
+
+
+def parse_file(data: bytes, filename: str) -> Document:
+    lower = filename.lower()
+    if lower.endswith(".pdf") or data[:5] == b"%PDF-":
+        return parse_pdf(data, filename)
+    if lower.endswith(".epub"):
+        return parse_epub(data, filename)
+    if lower.endswith(".docx"):
+        return parse_docx(data, filename)
+    if lower.endswith((".html", ".htm", ".xhtml")):
+        return parse_html(data, filename)
+    if lower.endswith((".md", ".markdown")):
+        return parse_text(data, filename, "markdown")
+    if lower.endswith((".txt", ".text", ".rst", ".org", ".csv")) or "." not in lower:
+        return parse_text(data, filename, "text")
+    raise IngestError(f"暂不支持的文件类型：{filename}（支持 PDF / EPUB / DOCX / TXT / MD / HTML）")
+
+
+def parse_url(url: str) -> Document:
+    if not re.match(r"^https?://", url):
+        url = "http://" + url
+    try:
+        with httpx.Client(follow_redirects=True, timeout=40, headers={
+            "User-Agent": "Mozilla/5.0 (ReflexiveReader/1.0)"
+        }) as client:
+            resp = client.get(url)
+            resp.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise IngestError(f"无法获取网页：{exc}") from exc
+    ctype = resp.headers.get("content-type", "").lower()
+    if "pdf" in ctype or resp.content[:5] == b"%PDF-":
+        doc = parse_pdf(resp.content, url)
+    elif "epub" in ctype:
+        doc = parse_epub(resp.content, url)
+    elif "html" in ctype or "xml" in ctype or not ctype:
+        title, text = _html_to_text(resp.text)
+        if not text:
+            raise IngestError("网页中没有可提取的正文。")
+        doc = Document(title or url, url, "url", text)
+    else:
+        doc = parse_text(resp.content, url)
+    doc.media_type = "url"
+    doc.meta["url"] = url
+    return doc
+
+
+def parse_pasted(text: str, title: str | None = None) -> Document:
+    text = _clean(text)
+    if not text:
+        raise IngestError("粘贴的文本为空。")
+    first = text.splitlines()[0].lstrip("# ").strip()
+    return Document(title or first[:60] or "粘贴文本", "粘贴文本", "text", text)
+
+
+# ---------------------------------------------------------------- chunking
+def chunk_text(text: str, size: int) -> list[str]:
+    """按段落边界切块，每块约 size 字符。"""
+    if len(text) <= size:
+        return [text]
+    paras = text.split("\n\n")
+    chunks, buf, n = [], [], 0
+    for p in paras:
+        while len(p) > size:  # 超长段落硬切
+            if buf:
+                chunks.append("\n\n".join(buf))
+                buf, n = [], 0
+            chunks.append(p[:size])
+            p = p[size:]
+        if n + len(p) > size and buf:
+            chunks.append("\n\n".join(buf))
+            buf, n = [], 0
+        buf.append(p)
+        n += len(p) + 2
+    if buf:
+        chunks.append("\n\n".join(buf))
+    return chunks

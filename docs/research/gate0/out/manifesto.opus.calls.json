@@ -1,0 +1,133 @@
+{
+ "key": "manifesto",
+ "tag": "opus",
+ "title": "The Communist Manifesto (Marx and Engels, 1848)",
+ "chars": 72883,
+ "status": "done",
+ "error": null,
+ "rounds": 2,
+ "calls": 11,
+ "wall_seconds": 1368,
+ "usage": {
+  "input_tokens": 22,
+  "output_tokens": 150600,
+  "cache_read_input_tokens": 22289,
+  "cache_creation_input_tokens": 609609,
+  "calls": 11,
+  "equiv_cost_usd": 7.89342
+ },
+ "per_call": [
+  {
+   "tool": "order_0_genre",
+   "seconds": 63.2,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 6294,
+   "cache_read_input_tokens": 4279,
+   "cache_creation_input_tokens": 25976,
+   "equiv_cost_usd": 0.334552
+  },
+  {
+   "tool": "order_1_proof",
+   "seconds": 177.8,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 18699,
+   "cache_read_input_tokens": 3660,
+   "cache_creation_input_tokens": 30479,
+   "equiv_cost_usd": 0.618552
+  },
+  {
+   "tool": "order_2_generative",
+   "seconds": 192.6,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 20765,
+   "cache_read_input_tokens": 3642,
+   "cache_creation_input_tokens": 44081,
+   "equiv_cost_usd": 0.768684
+  },
+  {
+   "tool": "order_3_learning",
+   "seconds": 105.0,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 10850,
+   "cache_read_input_tokens": 3582,
+   "cache_creation_input_tokens": 59317,
+   "equiv_cost_usd": 0.69226
+  },
+  {
+   "tool": "order_4_reflexive",
+   "seconds": 193.3,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 19136,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 69610,
+   "equiv_cost_usd": 0.939812
+  },
+  {
+   "tool": "order_0_genre",
+   "seconds": 45.8,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 5352,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 33101,
+   "equiv_cost_usd": 0.37206
+  },
+  {
+   "tool": "order_1_proof",
+   "seconds": 125.2,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 16711,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 47179,
+   "equiv_cost_usd": 0.711864
+  },
+  {
+   "tool": "order_2_generative",
+   "seconds": 162.8,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 21100,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 63973,
+   "equiv_cost_usd": 0.933996
+  },
+  {
+   "tool": "order_3_learning",
+   "seconds": 96.5,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 11809,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 74563,
+   "equiv_cost_usd": 0.832896
+  },
+  {
+   "tool": "order_4_reflexive",
+   "seconds": 128.9,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 12549,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 77881,
+   "equiv_cost_usd": 0.87424
+  },
+  {
+   "tool": "synthesis",
+   "seconds": 77.1,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 7335,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 83449,
+   "equiv_cost_usd": 0.814504
+  }
+ ],
+ "model": "opus",
+ "language": "English"
+}

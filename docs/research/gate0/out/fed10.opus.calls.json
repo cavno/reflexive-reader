@@ -1,0 +1,83 @@
+{
+ "key": "fed10",
+ "tag": "opus",
+ "title": "The Federalist No. 10 (James Madison, 1787)",
+ "chars": 17928,
+ "status": "done",
+ "error": null,
+ "rounds": 1,
+ "calls": 6,
+ "wall_seconds": 756,
+ "usage": {
+  "input_tokens": 14,
+  "output_tokens": 81013,
+  "cache_read_input_tokens": 25461,
+  "cache_creation_input_tokens": 207402,
+  "calls": 6,
+  "equiv_cost_usd": 3.284624
+ },
+ "per_call": [
+  {
+   "tool": "order_0_genre",
+   "seconds": 51.6,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 5412,
+   "cache_read_input_tokens": 0,
+   "cache_creation_input_tokens": 12422,
+   "equiv_cost_usd": 0.207624
+  },
+  {
+   "tool": "order_1_proof",
+   "seconds": 246.2,
+   "error": null,
+   "input_tokens": 4,
+   "output_tokens": 29277,
+   "cache_read_input_tokens": 16201,
+   "cache_creation_input_tokens": 33250,
+   "equiv_cost_usd": 0.854796
+  },
+  {
+   "tool": "order_2_generative",
+   "seconds": 147.5,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 15931,
+   "cache_read_input_tokens": 3642,
+   "cache_creation_input_tokens": 25035,
+   "equiv_cost_usd": 0.519636
+  },
+  {
+   "tool": "order_3_learning",
+   "seconds": 79.5,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 8089,
+   "cache_read_input_tokens": 3582,
+   "cache_creation_input_tokens": 37191,
+   "equiv_cost_usd": 0.460032
+  },
+  {
+   "tool": "order_4_reflexive",
+   "seconds": 158.5,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 15338,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 45541,
+   "equiv_cost_usd": 0.6713
+  },
+  {
+   "tool": "synthesis",
+   "seconds": 73.1,
+   "error": null,
+   "input_tokens": 2,
+   "output_tokens": 6966,
+   "cache_read_input_tokens": 1018,
+   "cache_creation_input_tokens": 53963,
+   "equiv_cost_usd": 0.571236
+  }
+ ],
+ "model": "opus",
+ "language": "English"
+}

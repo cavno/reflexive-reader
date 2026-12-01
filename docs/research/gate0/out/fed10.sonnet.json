@@ -1,0 +1,2764 @@
+{
+ "id": "20261126-122256-cb9921",
+ "created_at": 1795666976.703,
+ "updated_at": 1795667295.229,
+ "status": "done",
+ "stage": "完成",
+ "progress": 1.0,
+ "error": null,
+ "options": {
+  "max_rounds": 3,
+  "provider": "claude_cli",
+  "model": "",
+  "language": "English",
+  "strict": null
+ },
+ "document": {
+  "title": "The Federalist No. 10 (James Madison, 1787)",
+  "source": "粘贴文本",
+  "media_type": "text",
+  "char_count": 17928,
+  "meta": {},
+  "excerpt": "To the People of the State of New York:\n\nAMONG the numerous advantages promised by a wellconstructed Union, none deserves to be more accurately developed than its tendency to break and control the violence of faction. The friend of popular governments never finds himself so much alarmed for their character and fate, as when he contemplates their propensity to this dangerous vice. He will not fail, therefore, to set a due value on any plan which, without violating the principles to which he is attached, provides a proper cure for it. The instability, injustice, and confusion introduced into the public councils, have, in truth, been the mortal diseases under which popular governments have everywhere perished; as they continue to be the favorite and fruitful topics from which the adversaries to liberty derive their most specious declamations. The valuable improvements made by the American constitutions on the popular models, both ancient and modern, cannot certainly be too much admired; but it would be an unwarrantable partiality, to contend that they have as effectually obviated the danger on this side, as was wished and expected. Complaints are everywhere heard from our most conside",
+  "doc_hash": "6f7c63c05dfeaf5b"
+ },
+ "framework": [
+  {
+   "level": 0,
+   "key": "genre",
+   "name": "体裁",
+   "title": "零阶 · 体裁与定位",
+   "invariant": "类别本身（论域 / 属）",
+   "variable": "无——只做识别与路由",
+   "question": "这是什么文本？它在玩哪一种理性游戏？各阶的权重如何？",
+   "color": "#7a7a72"
+  },
+  {
+   "level": 1,
+   "key": "proof",
+   "name": "证明",
+   "title": "一阶 · 证明理性",
+   "invariant": "定义、公理与推理规则",
+   "variable": "结论（可推导、可检验）",
+   "question": "文本主张了什么？论证是否有效、前提是否可靠？如何检验？",
+   "color": "#2f5d8a"
+  },
+  {
+   "level": 2,
+   "key": "generative",
+   "name": "生成",
+   "title": "二阶 · 生成理性",
+   "invariant": "状态变量与作用规则",
+   "variable": "历史与结果（开放）",
+   "question": "现象是由哪些状态与规则、经由怎样的反馈回路“运行”出来的？",
+   "color": "#3d7a4f"
+  },
+  {
+   "level": 3,
+   "key": "learning",
+   "name": "学习",
+   "title": "三阶 · 学习理性",
+   "invariant": "元规则（更新机制、损失函数）",
+   "variable": "规则与模型本身",
+   "question": "哪些规则应当由数据与误差来修订？怎样设计持续学习的闭环？",
+   "color": "#a5682a"
+  },
+  {
+   "level": 4,
+   "key": "reflexive",
+   "name": "反身",
+   "title": "四阶 · 反身理性",
+   "invariant": "仅“可修订”这一能力",
+   "variable": "目标、框架、观察者",
+   "question": "为什么优化这个目标？谁定义了问题？观察者如何塑造了对象？本分析自身有何偏差？",
+   "color": "#8a3b3b"
+  }
+ ],
+ "events": [
+  {
+   "t": 1795666976.709,
+   "msg": "原文 17,928 字符，整篇送入分析（启用缓存）。",
+   "level": "info"
+  },
+  {
+   "t": 1795666976.709,
+   "msg": "零阶 · 体裁与定位：开始分析。",
+   "level": "info"
+  },
+  {
+   "t": 1795666999.67,
+   "msg": "零阶 · 体裁与定位：分析完成。",
+   "level": "info"
+  },
+  {
+   "t": 1795666999.671,
+   "msg": "一阶 · 证明理性：开始分析。",
+   "level": "info"
+  },
+  {
+   "t": 1795667075.32,
+   "msg": "一阶 · 证明理性：分析完成。",
+   "level": "info"
+  },
+  {
+   "t": 1795667075.322,
+   "msg": "二阶 · 生成理性：开始分析。",
+   "level": "info"
+  },
+  {
+   "t": 1795667144.534,
+   "msg": "二阶 · 生成理性：分析完成。",
+   "level": "info"
+  },
+  {
+   "t": 1795667144.537,
+   "msg": "三阶 · 学习理性：零阶判定原文在本阶缺席，按严格分阶跳过（不调用模型）。",
+   "level": "info"
+  },
+  {
+   "t": 1795667144.539,
+   "msg": "四阶 · 反身理性：开始分析（第 1 轮）。",
+   "level": "info"
+  },
+  {
+   "t": 1795667260.818,
+   "msg": "四阶 · 反身理性：分析完成。",
+   "level": "info"
+  },
+  {
+   "t": 1795667260.82,
+   "msg": "反身迭代结束：四阶判定已收敛（共 1 轮审计）。",
+   "level": "info"
+  },
+  {
+   "t": 1795667260.821,
+   "msg": "开始跨阶综合。",
+   "level": "info"
+  },
+  {
+   "t": 1795667295.229,
+   "msg": "全部完成。",
+   "level": "info"
+  }
+ ],
+ "orders": {
+  "0": {
+   "versions": [
+    {
+     "round": 0,
+     "output": {
+      "title": "The Federalist No. 10",
+      "author": "James Madison (published as \"Publius\")",
+      "medium": "文章/随笔",
+      "adler_kind": "理论性",
+      "genres": [
+       {
+        "genre": "社会科学",
+        "weight": 0.45
+       },
+       {
+        "genre": "评论/观点",
+        "weight": 0.25
+       },
+       {
+        "genre": "政策/规划",
+        "weight": 0.2
+       },
+       {
+        "genre": "哲学",
+        "weight": 0.1
+       }
+      ],
+      "subject_domain": "Political theory: the problem of faction in popular government, and the case for representation and an extended republic (the federal Union) as its remedy",
+      "central_question": "How can popular government secure the public good and private rights against the violence of faction, especially a majority faction, while preserving the spirit and form of popular government?",
+      "thesis": "The causes of faction are rooted in human nature and liberty and cannot be removed, so only its effects can be controlled. A large representative republic, the federal Union, does this better than a small republic or a pure democracy, because it brings in more parties and interests and better representatives, and it makes a majority harder to unite.",
+      "structure_outline": [
+       {
+        "part": "¶1 Introduction",
+        "gist": "The Union's value lies in controlling the violence of faction. Popular governments have perished from instability and injustice, and current complaints in America are partly well founded."
+       },
+       {
+        "part": "¶2–7 Defining faction and its causes",
+        "gist": "Faction is defined. There are two cures: remove its causes or control its effects. Removing the causes is either destructive (abolishing liberty) or impracticable (uniform opinions and interests). The causes are sown in human nature, and the most durable is the unequal distribution of property."
+       },
+       {
+        "part": "¶8–10 Why legislators cannot be trusted to adjust interests",
+        "gist": "Legislators are judges in their own cause. Enlightened statesmen cannot be relied on. The conclusion is that only the effects can be controlled."
+       },
+       {
+        "part": "¶11–13 Minority and majority faction; pure democracy",
+        "gist": "A minority faction is defeated by majority vote. A majority faction is the real danger. Two means exist: prevent a common interest in a majority, or make the majority unable to act together. Pure democracy has no cure."
+       },
+       {
+        "part": "¶14–19 Republic versus democracy",
+        "gist": "The republic differs in two ways: delegation to representatives, and a larger citizenry and territory. A larger republic gives a wider choice of fit representatives and makes it harder to practice vicious electoral arts. A mean is needed, and the federal division of powers provides it."
+       },
+       {
+        "part": "¶20–23 Extended sphere and the Union",
+        "gist": "A larger sphere means more parties, so a majority is less likely to form and harder to coordinate. The Union therefore beats the individual states. Local fires cannot spread, and the closing line urges zeal for Federalism."
+       }
+      ],
+      "key_terms": [
+       "faction",
+       "popular government",
+       "pure democracy",
+       "republic",
+       "representation",
+       "causes vs. effects of faction",
+       "majority faction",
+       "extent of the sphere (Union)",
+       "property / unequal faculties",
+       "public good and private rights",
+       "liberty"
+      ],
+      "order_profile": {
+       "o1": {
+        "presence": "显性",
+        "score": 0.85,
+        "rationale": "The text is built as a proof-like argument. It defines faction, democracy and republic. It runs an exhaustive disjunction of cures (remove causes or control effects, then each branch), rejects branches, and draws explicit conclusions ('The inference to which we are brought is...'). It is also persuasive and polemical, aimed at ratification, and it relies on empirical-historical claims rather than formal deduction.",
+        "quotes": [
+         "By a faction, I understand a number of citizens",
+         "There are two methods of curing the mischiefs of faction",
+         "The inference to which we are brought is, that the CAUSES of faction cannot be removed"
+        ]
+       },
+       "o2": {
+        "presence": "隐性",
+        "score": 0.45,
+        "rationale": "There is no explicit dynamic model, but there are generative mechanisms with state, rule and feedback. Liberty and fallible reason produce differing opinions, and those produce property inequality, then interests, then parties. Scale shapes the number of interests, which shapes the chance of a majority forming and its ability to coordinate. This is a causal chain reconstructed from the text. It is not presented as a simulation or a feedback loop that evolves over time.",
+        "quotes": [
+         "Liberty is to faction what air is to fire",
+         "The smaller the society, the fewer probably will be the distinct parties and interests composing it",
+         "Extend the sphere, and you take in a greater variety of parties and interests"
+        ]
+       },
+       "o3": {
+        "presence": "缺席",
+        "score": 0,
+        "rationale": "The text does not discuss revising models or rules from data and error. The structure is fixed, and the recommended institutional design is not described as being updated by feedback. The opening cites 'known facts' as evidence, but it does not set up a learning mechanism.",
+        "quotes": []
+       },
+       "o4": {
+        "presence": "缺席",
+        "score": 0,
+        "rationale": "The text does not question its own goal (securing the public good and private rights while keeping popular government), its definition of faction, or its position as an advocate. It does not ask who defines 'public good'. It does note that legislators are parties to their own cause, but it applies this to others and does not turn it on the author or the Federalist project. The closing is partisan, not reflexive.",
+        "quotes": []
+       }
+      },
+      "dominant_orders": [
+       1
+      ],
+      "order_structure": "First order explicit and dominant; second order implicit (generative causal mechanisms, reconstructed); third and fourth orders absent from the text.",
+      "analysis_plan": [
+       {
+        "order": 1,
+        "focus": "Reconstruct the argument. Cover the definition of faction, the exhaustive disjunction (remove causes vs. control effects), the rejection of removing causes, the republic vs. democracy contrast, and the two scale arguments (better representatives, and more interests making coordination harder). Test the key premises: that human nature is fixed, that representatives are wiser, and that more interests means less oppression."
+       },
+       {
+        "order": 2,
+        "focus": "Reconstruct the generative chain: liberty + fallible reason + self-love → differing opinions and unequal property → interests and parties → the probability of a majority forming and coordinating, as a function of the size of the sphere. Mark this as the analyst's reconstruction and note that the text gives no explicit feedback loops."
+       },
+       {
+        "order": 3,
+        "focus": "原文缺席,不做分析"
+       },
+       {
+        "order": 4,
+        "focus": "原文缺席,不做分析"
+       }
+      ],
+      "classification_confidence": 0.85,
+      "classification_caveats": "It is mainly a work of theoretical political science, but it is also an occasional piece of political advocacy in a ratification campaign (a newspaper essay), so it blends theory, practical policy recommendation, and rhetoric. The ending is persuasive, and some premises are asserted instead of demonstrated. The second-order judgment depends on a reconstruction, so the score is capped at the implicit range.",
+      "evidence": [
+       {
+        "quote": "By a faction, I understand a number of citizens",
+        "location": "Paragraph 2 (definition)",
+        "supports": "First order: the key term is stipulated before the argument begins."
+       },
+       {
+        "quote": "There are two methods of curing the mischiefs of faction",
+        "location": "Paragraph 3",
+        "supports": "First order: an exhaustive disjunction structures the proof."
+       },
+       {
+        "quote": "The inference to which we are brought is, that the CAUSES of faction cannot be removed",
+        "location": "Paragraph 10",
+        "supports": "First order: an explicit inference drawn from the premises."
+       },
+       {
+        "quote": "Liberty is to faction what air is to fire",
+        "location": "Paragraph 5",
+        "supports": "Second order (implicit): a causal dependence between liberty and faction."
+       },
+       {
+        "quote": "Extend the sphere, and you take in a greater variety of parties and interests",
+        "location": "Paragraph 20",
+        "supports": "Second order (implicit): scale shapes the probability and ability of a majority to coordinate."
+       },
+       {
+        "quote": "we behold a republican remedy for the diseases most incident to republican government",
+        "location": "Final paragraph",
+        "supports": "The conclusion is a policy recommendation and advocacy for the Union."
+       }
+      ],
+      "revision_notes": ""
+     },
+     "directives": [],
+     "upstream_changed": []
+    }
+   ],
+   "current": {
+    "title": "The Federalist No. 10",
+    "author": "James Madison (published as \"Publius\")",
+    "medium": "文章/随笔",
+    "adler_kind": "理论性",
+    "genres": [
+     {
+      "genre": "社会科学",
+      "weight": 0.45
+     },
+     {
+      "genre": "评论/观点",
+      "weight": 0.25
+     },
+     {
+      "genre": "政策/规划",
+      "weight": 0.2
+     },
+     {
+      "genre": "哲学",
+      "weight": 0.1
+     }
+    ],
+    "subject_domain": "Political theory: the problem of faction in popular government, and the case for representation and an extended republic (the federal Union) as its remedy",
+    "central_question": "How can popular government secure the public good and private rights against the violence of faction, especially a majority faction, while preserving the spirit and form of popular government?",
+    "thesis": "The causes of faction are rooted in human nature and liberty and cannot be removed, so only its effects can be controlled. A large representative republic, the federal Union, does this better than a small republic or a pure democracy, because it brings in more parties and interests and better representatives, and it makes a majority harder to unite.",
+    "structure_outline": [
+     {
+      "part": "¶1 Introduction",
+      "gist": "The Union's value lies in controlling the violence of faction. Popular governments have perished from instability and injustice, and current complaints in America are partly well founded."
+     },
+     {
+      "part": "¶2–7 Defining faction and its causes",
+      "gist": "Faction is defined. There are two cures: remove its causes or control its effects. Removing the causes is either destructive (abolishing liberty) or impracticable (uniform opinions and interests). The causes are sown in human nature, and the most durable is the unequal distribution of property."
+     },
+     {
+      "part": "¶8–10 Why legislators cannot be trusted to adjust interests",
+      "gist": "Legislators are judges in their own cause. Enlightened statesmen cannot be relied on. The conclusion is that only the effects can be controlled."
+     },
+     {
+      "part": "¶11–13 Minority and majority faction; pure democracy",
+      "gist": "A minority faction is defeated by majority vote. A majority faction is the real danger. Two means exist: prevent a common interest in a majority, or make the majority unable to act together. Pure democracy has no cure."
+     },
+     {
+      "part": "¶14–19 Republic versus democracy",
+      "gist": "The republic differs in two ways: delegation to representatives, and a larger citizenry and territory. A larger republic gives a wider choice of fit representatives and makes it harder to practice vicious electoral arts. A mean is needed, and the federal division of powers provides it."
+     },
+     {
+      "part": "¶20–23 Extended sphere and the Union",
+      "gist": "A larger sphere means more parties, so a majority is less likely to form and harder to coordinate. The Union therefore beats the individual states. Local fires cannot spread, and the closing line urges zeal for Federalism."
+     }
+    ],
+    "key_terms": [
+     "faction",
+     "popular government",
+     "pure democracy",
+     "republic",
+     "representation",
+     "causes vs. effects of faction",
+     "majority faction",
+     "extent of the sphere (Union)",
+     "property / unequal faculties",
+     "public good and private rights",
+     "liberty"
+    ],
+    "order_profile": {
+     "o1": {
+      "presence": "显性",
+      "score": 0.85,
+      "rationale": "The text is built as a proof-like argument. It defines faction, democracy and republic. It runs an exhaustive disjunction of cures (remove causes or control effects, then each branch), rejects branches, and draws explicit conclusions ('The inference to which we are brought is...'). It is also persuasive and polemical, aimed at ratification, and it relies on empirical-historical claims rather than formal deduction.",
+      "quotes": [
+       "By a faction, I understand a number of citizens",
+       "There are two methods of curing the mischiefs of faction",
+       "The inference to which we are brought is, that the CAUSES of faction cannot be removed"
+      ]
+     },
+     "o2": {
+      "presence": "隐性",
+      "score": 0.45,
+      "rationale": "There is no explicit dynamic model, but there are generative mechanisms with state, rule and feedback. Liberty and fallible reason produce differing opinions, and those produce property inequality, then interests, then parties. Scale shapes the number of interests, which shapes the chance of a majority forming and its ability to coordinate. This is a causal chain reconstructed from the text. It is not presented as a simulation or a feedback loop that evolves over time.",
+      "quotes": [
+       "Liberty is to faction what air is to fire",
+       "The smaller the society, the fewer probably will be the distinct parties and interests composing it",
+       "Extend the sphere, and you take in a greater variety of parties and interests"
+      ]
+     },
+     "o3": {
+      "presence": "缺席",
+      "score": 0,
+      "rationale": "The text does not discuss revising models or rules from data and error. The structure is fixed, and the recommended institutional design is not described as being updated by feedback. The opening cites 'known facts' as evidence, but it does not set up a learning mechanism.",
+      "quotes": []
+     },
+     "o4": {
+      "presence": "缺席",
+      "score": 0,
+      "rationale": "The text does not question its own goal (securing the public good and private rights while keeping popular government), its definition of faction, or its position as an advocate. It does not ask who defines 'public good'. It does note that legislators are parties to their own cause, but it applies this to others and does not turn it on the author or the Federalist project. The closing is partisan, not reflexive.",
+      "quotes": []
+     }
+    },
+    "dominant_orders": [
+     1
+    ],
+    "order_structure": "First order explicit and dominant; second order implicit (generative causal mechanisms, reconstructed); third and fourth orders absent from the text.",
+    "analysis_plan": [
+     {
+      "order": 1,
+      "focus": "Reconstruct the argument. Cover the definition of faction, the exhaustive disjunction (remove causes vs. control effects), the rejection of removing causes, the republic vs. democracy contrast, and the two scale arguments (better representatives, and more interests making coordination harder). Test the key premises: that human nature is fixed, that representatives are wiser, and that more interests means less oppression."
+     },
+     {
+      "order": 2,
+      "focus": "Reconstruct the generative chain: liberty + fallible reason + self-love → differing opinions and unequal property → interests and parties → the probability of a majority forming and coordinating, as a function of the size of the sphere. Mark this as the analyst's reconstruction and note that the text gives no explicit feedback loops."
+     },
+     {
+      "order": 3,
+      "focus": "原文缺席,不做分析"
+     },
+     {
+      "order": 4,
+      "focus": "原文缺席,不做分析"
+     }
+    ],
+    "classification_confidence": 0.85,
+    "classification_caveats": "It is mainly a work of theoretical political science, but it is also an occasional piece of political advocacy in a ratification campaign (a newspaper essay), so it blends theory, practical policy recommendation, and rhetoric. The ending is persuasive, and some premises are asserted instead of demonstrated. The second-order judgment depends on a reconstruction, so the score is capped at the implicit range.",
+    "evidence": [
+     {
+      "quote": "By a faction, I understand a number of citizens",
+      "location": "Paragraph 2 (definition)",
+      "supports": "First order: the key term is stipulated before the argument begins."
+     },
+     {
+      "quote": "There are two methods of curing the mischiefs of faction",
+      "location": "Paragraph 3",
+      "supports": "First order: an exhaustive disjunction structures the proof."
+     },
+     {
+      "quote": "The inference to which we are brought is, that the CAUSES of faction cannot be removed",
+      "location": "Paragraph 10",
+      "supports": "First order: an explicit inference drawn from the premises."
+     },
+     {
+      "quote": "Liberty is to faction what air is to fire",
+      "location": "Paragraph 5",
+      "supports": "Second order (implicit): a causal dependence between liberty and faction."
+     },
+     {
+      "quote": "Extend the sphere, and you take in a greater variety of parties and interests",
+      "location": "Paragraph 20",
+      "supports": "Second order (implicit): scale shapes the probability and ability of a majority to coordinate."
+     },
+     {
+      "quote": "we behold a republican remedy for the diseases most incident to republican government",
+      "location": "Final paragraph",
+      "supports": "The conclusion is a policy recommendation and advocacy for the Union."
+     }
+    ],
+    "revision_notes": ""
+   }
+  },
+  "1": {
+   "versions": [
+    {
+     "round": 0,
+     "output": {
+      "presence": {
+       "level": "显性",
+       "basis": "The essay is built as a proof-like argument: it defines faction, enumerates an exhaustive disjunction of cures, eliminates branches, and states explicit inferences. Located in ¶2–¶13 (definition, 'two methods', 'The inference to which we are brought') and ¶14–¶23 (republic vs. democracy, scale arguments).",
+       "quotes": [
+        "By a faction, I understand a number of citizens",
+        "There are two methods of curing the mischiefs of faction",
+        "The inference to which we are brought is, that the CAUSES of faction cannot be removed",
+        "Hence, it clearly appears, that the same advantage which a republic has over a democracy"
+       ]
+      },
+      "terms": [
+       {
+        "term": "faction",
+        "definition": "\"a number of citizens, whether amounting to a majority or a minority of the whole, who are united and actuated by some common impulse of passion, or of interest, adversed to the rights of other citizens, or to the permanent and aggregate interests of the community.\"",
+        "ambiguity": "The definition is built on the criterion of being adverse to \"rights\" and the \"permanent and aggregate interests\". The text never says who decides what these are. Without that, any group the author disapproves of (e.g. debtors seeking debt abolition) can count as a faction. Later uses (\"factious spirit\", \"interested and overbearing majority\") slide toward a pejorative sense."
+       },
+       {
+        "term": "pure democracy",
+        "definition": "\"a society consisting of a small number of citizens, who assemble and administer the government in person.\"",
+        "ambiguity": "Two features are bundled: direct participation and small size. The later argument that democracy fails because it is small cannot be separated from the claim that it fails because it is direct."
+       },
+       {
+        "term": "republic",
+        "definition": "\"a government in which the scheme of representation takes place.\"",
+        "ambiguity": "It is defined by representation alone, yet the second difference (greater size and territory) is added as a contingent feature. The text then credits \"republic\" with the benefits of both."
+       },
+       {
+        "term": "causes vs. effects of faction",
+        "definition": "Causes are liberty, fallible reason, self-love and unequal faculties/property. Effects are the oppression and instability produced when a faction acts.",
+        "ambiguity": "Property inequality is called a cause that cannot be removed, but it also arises from the \"protection of faculties\", which government is meant to do. Whether it is a cause or the very object of government protection is left unclear."
+       },
+       {
+        "term": "public good / justice / rights of the minor party",
+        "definition": "Used as the standard against which faction is judged: \"rules of justice and the rights of the minor party\".",
+        "ambiguity": "Never defined. It is treated as discernible by \"enlightened statesmen\" and by representatives of \"wisdom\", yet also as not reliably recognizable by legislators who are parties in their own cause."
+       },
+       {
+        "term": "majority",
+        "definition": "A group large enough to prevail by regular vote.",
+        "ambiguity": "Treated as a single bloc that must \"discover its strength\" and \"concert\", but the text also treats coalitions as arising from interest overlap. Whether a majority is a stable group or a shifting coalition is not settled."
+       },
+       {
+        "term": "extent of the sphere / Union",
+        "definition": "Greater number of citizens and greater territory.",
+        "ambiguity": "Population size and territorial size are used interchangeably. The text also uses \"the Union over the States\" as an instance of \"large over small republic\" without separating them."
+       }
+      ],
+      "propositions": [
+       {
+        "id": "P1",
+        "statement": "Popular governments have perished and are discredited because of instability, injustice and confusion caused by faction, and current American complaints are \"in some degree true\".",
+        "kind": "描述性",
+        "role": "前提"
+       },
+       {
+        "id": "P2",
+        "statement": "A faction is a group (majority or minority) united by a common passion or interest adverse to others' rights or the community's permanent and aggregate interests.",
+        "kind": "定义性",
+        "role": "前提"
+       },
+       {
+        "id": "P3",
+        "statement": "There are only two ways to cure faction: remove its causes, or control its effects. Removing the causes can be done only by destroying liberty or by making all citizens uniform in opinion, passion and interest.",
+        "kind": "描述性",
+        "role": "前提"
+       },
+       {
+        "id": "P4",
+        "statement": "Destroying liberty is worse than the disease, because liberty is essential to political life.",
+        "kind": "规范性",
+        "role": "分论点"
+       },
+       {
+        "id": "P5",
+        "statement": "Uniformity of opinions and interests is impracticable, because reason is fallible, reason and self-love influence each other, and unequal faculties produce unequal property and different interests.",
+        "kind": "因果性",
+        "role": "分论点"
+       },
+       {
+        "id": "P6",
+        "statement": "The most common and durable source of faction is the various and unequal distribution of property, and regulating these interests is the main task of modern legislation.",
+        "kind": "描述性",
+        "role": "前提"
+       },
+       {
+        "id": "P7",
+        "statement": "Legislators are in effect judges and parties in their own cause, and enlightened statesmen cannot be relied on to adjust interests.",
+        "kind": "描述性",
+        "role": "分论点"
+       },
+       {
+        "id": "P8",
+        "statement": "The causes of faction cannot be removed, so relief lies only in controlling its effects.",
+        "kind": "因果性",
+        "role": "分论点"
+       },
+       {
+        "id": "P9",
+        "statement": "A minority faction is defeated by regular vote under the republican principle, so the real danger is a majority faction.",
+        "kind": "因果性",
+        "role": "分论点"
+       },
+       {
+        "id": "P10",
+        "statement": "A majority faction can be handled only by preventing a common passion or interest in a majority, or by making the majority unable to concert and carry out oppression. Moral and religious motives are not adequate controls.",
+        "kind": "因果性",
+        "role": "分论点"
+       },
+       {
+        "id": "P11",
+        "statement": "A pure democracy can admit of no cure for the mischiefs of faction.",
+        "kind": "因果性",
+        "role": "分论点"
+       },
+       {
+        "id": "P12",
+        "statement": "Representation by a chosen few can refine public views, though it may also be inverted by intrigue and corruption. A larger republic gives a wider choice of fit representatives and makes electoral corruption harder.",
+        "kind": "因果性",
+        "role": "分论点"
+       },
+       {
+        "id": "P13",
+        "statement": "A larger sphere includes more parties and interests, making a common majority motive less probable and coordination more difficult.",
+        "kind": "因果性",
+        "role": "分论点"
+       },
+       {
+        "id": "P14",
+        "statement": "The Union therefore controls faction better than the individual States, and local conflagrations (factious leaders, sects, paper money, debt abolition) are less likely to spread nationally.",
+        "kind": "因果性",
+        "role": "分论点"
+       },
+       {
+        "id": "P15",
+        "statement": "The Union is a republican remedy for the diseases most incident to republican government, and Americans should therefore support Federalism.",
+        "kind": "规范性",
+        "role": "主论点"
+       },
+       {
+        "id": "P16",
+        "statement": "Representatives must be numerous enough to resist cabals and few enough to avoid the confusion of a multitude. The federal division of powers gives a \"happy combination\" of national and local interests.",
+        "kind": "规范性",
+        "role": "分论点"
+       },
+       {
+        "id": "P17",
+        "statement": "The proportion of fit characters is not less in a large republic than in a small one.",
+        "kind": "描述性",
+        "role": "隐含前提"
+       },
+       {
+        "id": "P18",
+        "statement": "The interests of a majority in a large republic will be diverse enough that they are not easily aligned against the rights of a minority.",
+        "kind": "预测性",
+        "role": "隐含前提"
+       }
+      ],
+      "arguments": [
+       {
+        "id": "A1",
+        "conclusion": "P8",
+        "premises": [
+         "P3",
+         "P4",
+         "P5",
+         "P6",
+         "P7"
+        ],
+        "inference": "演绎",
+        "hidden_assumptions": [
+         "The two-branch disjunction is exhaustive: no cure exists that partly reduces causes (e.g. reducing inequality, civic education, shared institutions).",
+         "The causes are fixed in human nature and not significantly shaped by institutions.",
+         "Faction's causes must be eliminated completely, not reduced, to count as 'removed'."
+        ],
+        "evidence_used": "Analogy: liberty is to faction as air is to fire. Claims about fallible reason, self-love, unequal faculties; historical observation of parties over religion, leaders, property.",
+        "validity": 0.7,
+        "soundness": 0.6,
+        "assessment": "The form is a clean elimination, but exhaustiveness is assumed rather than shown. 'Remove' is defined as total uniformity, which is a straw alternative. Partial mitigation of causes is never considered. The air/fire analogy supports P4 rhetorically and does not prove it."
+       },
+       {
+        "id": "A2",
+        "conclusion": "P11",
+        "premises": [
+         "P9",
+         "P10",
+         "P2"
+        ],
+        "inference": "演绎",
+        "hidden_assumptions": [
+         "In a small society a common passion will in almost every case be felt by a majority.",
+         "Direct assembly guarantees communication and concert.",
+         "Historical short lives of democracies are caused by faction, not other factors."
+        ],
+        "evidence_used": "General claim about 'spectacles of turbulence and contention'; unnamed historical democracies.",
+        "validity": 0.7,
+        "soundness": 0.5,
+        "assessment": "Follows from the premise that a small direct body makes majority concert easy. Support is a historical generalization with no cases named. The step from 'no check inside the form' to 'no cure' ignores constitutional limits (e.g. rights, procedures) that a democracy could adopt."
+       },
+       {
+        "id": "A3",
+        "conclusion": "P12",
+        "premises": [
+         "P17",
+         "representatives limited in number regardless of constituency size",
+         "each representative chosen by more citizens in a large republic"
+        ],
+        "inference": "演绎",
+        "hidden_assumptions": [
+         "P17: the proportion of fit candidates is constant across sizes.",
+         "A larger electorate makes bribery and intrigue harder rather than shifting them to other forms (media, party machines).",
+         "Voters in large constituencies can know and judge candidates' 'diffusive and established characters'.",
+         "Representatives are in fact wiser and less partial than the people."
+        ],
+        "evidence_used": "Arithmetic-style argument about number of representatives not scaling proportionally; conditional 'if the proportion of fit characters be not less'.",
+        "validity": 0.75,
+        "soundness": 0.5,
+        "assessment": "The first sub-argument is a valid conditional whose condition is stated but not defended. The second claim (larger electorate means harder corruption) is asserted. The text admits the 'mean' problem (too large and representatives lose local knowledge), which weakens a monotonic conclusion. The wisdom of representatives is also admitted to be able to 'be inverted'."
+       },
+       {
+        "id": "A4",
+        "conclusion": "P13",
+        "premises": [
+         "The smaller the society, the fewer the parties and interests",
+         "fewer interests means a majority is more often of one party",
+         "a smaller majority in a smaller compass concerts more easily",
+         "where purposes are unjust, communication is checked by distrust in proportion to the number whose concurrence is necessary"
+        ],
+        "inference": "演绎",
+        "hidden_assumptions": [
+         "P18: interests grow in number with size and are not cross-cutting in a way that yields a stable majority.",
+         "A larger society does not merely produce larger, more powerful dominant interests (e.g. one dominant economic class).",
+         "Communication costs rise with territory in a way that blocks a majority from acting; this is assumed for an era of slow communication.",
+         "Minority protection comes from fragmentation, not from norms; the oppressed minority may also be a permanent one in a diverse society."
+        ],
+        "evidence_used": "Chain of 'the smaller… the fewer…' propositions; examples of local conflagrations; implicit contrast of small democracies.",
+        "validity": 0.65,
+        "soundness": 0.5,
+        "assessment": "This is the central argument. Each link is plausible but unquantified. It moves from 'more interests' to 'less probable majority' without showing that the number of interests is independent of their intensity or overlap (a few large interests could still form a durable majority). It also does not address the converse: a diverse majority coalition could unite on oppressing a particular minority (e.g. a racial or religious one)."
+       },
+       {
+        "id": "A5",
+        "conclusion": "P14",
+        "premises": [
+         "A2",
+         "A3",
+         "A4",
+         "The Union is a larger republic than any State"
+        ],
+        "inference": "类比",
+        "hidden_assumptions": [
+         "The relation Union:States is the same as large republic:small republic.",
+         "The national legislature will not itself be captured by a national faction (e.g. commercial interests).",
+         "State governments remain separate checks on dangerous local majorities, and the national government will not be factious.",
+         "Examples (paper money, debt abolition) are indeed 'improper or wicked' and do not reflect legitimate majority aims."
+        ],
+        "evidence_used": "Three rhetorical questions applying each advantage to the Union; examples of sects, factious leaders, paper money, equal division of property.",
+        "validity": 0.7,
+        "soundness": 0.55,
+        "assessment": "The application is direct, and the structure of three parallel 'does the advantage consist in…' questions is orderly. But the argument assumes the benefits transfer at the same strength and the examples are loaded: labeling policies as wicked presupposes the conclusion that majority redistribution is oppression."
+       },
+       {
+        "id": "A6",
+        "conclusion": "P15",
+        "premises": [
+         "P1",
+         "P8",
+         "P14",
+         "Republicans should value remedies to republican diseases"
+        ],
+        "inference": "演绎",
+        "hidden_assumptions": [
+         "Controlling faction is the main criterion for adopting the Constitution.",
+         "The proposed Union has no larger costs (e.g. distance of representatives, consolidation of power) that outweigh the benefits.",
+         "Being a republican entails supporting Federalism."
+        ],
+        "evidence_used": "Summation of earlier arguments; appeal to 'pleasure and pride' in being republicans.",
+        "validity": 0.6,
+        "soundness": 0.55,
+        "assessment": "The inference from 'this remedy works for faction' to 'adopt the Union' needs other premises about costs and alternatives, which this essay does not provide. The final sentence is an appeal to identity, not a proof."
+       },
+       {
+        "id": "A7",
+        "conclusion": "P7",
+        "premises": [
+         "No man may be a judge in his own cause",
+         "Many legislative acts are judicial determinations over large bodies of citizens",
+         "Legislators are advocates and parties to causes they decide"
+        ],
+        "inference": "类比",
+        "hidden_assumptions": [
+         "Legislative decisions on economic questions are properly judged by a justice standard independent of the interests of those affected.",
+         "Voting by interested parties is the same kind of bias as a judge ruling on his own case."
+        ],
+        "evidence_used": "Examples: debts (creditors/debtors), tariffs (landed/manufacturing classes), taxes ('Every shilling… saved to their own pockets').",
+        "validity": 0.65,
+        "soundness": 0.6,
+        "assessment": "The analogy between legislator and judge is illuminating but strained: representation is meant to express interests, and the text treats interested legislation as pathology. It also sits in tension with the later claim that representatives will be wise and disinterested (A3)."
+       }
+      ],
+      "adler_critiques": {
+       "uninformed": [
+        "The text does not consider historical or contemporary cases of large republics or empires that suffered severe factional breakdown (e.g. Rome's late republic) or of small, stable direct-democratic communities, which bear directly on the size claim.",
+        "It does not draw on evidence about how electoral corruption scales with constituency size; the claim about 'vicious arts' rests on assertion.",
+        "It does not address the possibility of permanent, cross-cutting-resistant minorities (e.g. slaveholding interests, religious or ethnic groups) whose oppression can be sustained by a majority that unites on a single issue."
+       ],
+       "misinformed": [
+        "The claim that pure democracies 'have ever been' short-lived and violent is a sweeping generalization, and examples such as Athens' long democratic period or small Swiss cantons are not considered.",
+        "The claim that the 'most common and durable source' of faction is property inequality is stated as settled fact without comparative evidence against religion, ethnicity or leadership, which the same paragraph also lists.",
+        "The assertion that the Union's representatives will be 'most likely' to have enlightened views is stated as unquestionable ('It will not be denied')."
+       ],
+       "illogical": [
+        "Exhaustiveness of the disjunction is assumed: reducing causes (rather than removing them completely) is excluded by definition, so the elimination is partly circular.",
+        "The definition of faction includes being 'adverse to the rights of other citizens', which makes 'majority faction oppresses rights' partly analytic. The conclusion that a majority faction is dangerous is built into the definition.",
+        "A tension exists between P7 (legislators are self-interested parties whom statesmen cannot be relied on to restrain) and P12 (representatives will be wiser and more patriotic). The text relies on a high-virtue assumption for representatives while denying it for legislators in general.",
+        "The slide from 'republic' (representation) to 'large republic' conflates two independent variables; the benefit attributed to representation partly derives from size, and the text admits representatives can be corrupt.",
+        "The argument for diversity of interests proving protective ignores that diverse interests can still form a majority coalition against a minority, so 'less probable' is not shown and is not the same as 'impossible'.",
+        "The final inference to support the Federalist cause (A6) depends on premises about costs and alternatives not provided in this essay."
+       ],
+       "incomplete": [
+        "The text never specifies who decides what counts as 'justice', 'public good' or a 'permanent and aggregate interest', though its definition of faction depends on them.",
+        "It never quantifies or specifies how large the sphere must be, or what mix of interests suffices; it admits a 'mean' for electors but gives no rule for locating it.",
+        "It leaves the risk of a national-level faction (in a single large legislature) unaddressed beyond a rhetorical claim.",
+        "It does not deal with minority factions that exert influence through means other than votes (money, intrigue, the 'clog the administration' option), though it acknowledges they can 'convulse the society'.",
+        "It does not explain why moral and religious motives are inadequate beyond a brief generalization about numbers.",
+        "The role of the federal division of powers is mentioned in one sentence but not argued in detail."
+       ]
+      },
+      "tests": [
+       {
+        "target": "P13",
+        "method": "Compare across polities (states, countries, cities, historical republics) a measure of interest diversity (e.g. effective number of parties, cross-cutting cleavages) against the frequency and severity of majority-imposed minority rights violations. Control for institutions, wealth and the presence of independent courts.",
+        "falsifier": "Finding that larger or more diverse polities show equal or higher rates of majority oppression, or that diversity does not reduce the probability of a durable majority coalition, would weaken P13."
+       },
+       {
+        "target": "P12",
+        "method": "Compare quality or integrity indicators of elected representatives (corruption convictions, vote-buying prevalence, candidate quality) across constituencies or legislatures of different size, holding the number of representatives constant.",
+        "falsifier": "No improvement, or a worsening, of representative quality or electoral integrity as constituency size grows would falsify the claim that large republics yield fitter representatives."
+       },
+       {
+        "target": "P11",
+        "method": "Survey historical direct-democratic polities (Athenian assembly, Swiss Landsgemeinde, New England town meetings), coding the frequency of rights violations by majorities and regime durability against comparable representative regimes.",
+        "falsifier": "Direct democracies with comparable stability and low rates of majority oppression, with no better results under representative systems, would undermine P11's 'no cure' claim."
+       },
+       {
+        "target": "P8",
+        "method": "Examine cases where policy reduced the causes of faction (e.g. reducing economic inequality, religious pluralism policies, civic education) and check whether faction-driven conflict diminished.",
+        "falsifier": "If measures that reduce the roots of faction (without destroying liberty) reliably lowered factional conflict, the disjunction in A1 would be incomplete and P8 would fail."
+       },
+       {
+        "target": "P14",
+        "method": "Examine episodes in the early federal and state records for cases where national majorities passed legislation violating minority rights, compared with state-level episodes of the same type.",
+        "falsifier": "Evidence that national majorities were at least as likely as state majorities to oppress minorities, or that local factions easily spread nationally, would falsify P14."
+       }
+      ],
+      "verdict": "The essay's logical architecture is strong and mostly valid. It uses definitions, an elimination of cures, and a scale argument that connects the number of interests to the probability of majority coordination. Most conclusions follow from the premises, though several steps are conditional (the 'if the proportion of fit characters be not less' clause) and so only as strong as unstated premises. Soundness is more doubtful. Four items stand out. (1) The disjunction on cures is not demonstrably exhaustive and defines 'removal' as total uniformity. (2) The definition of faction embeds the standard of 'rights' and 'permanent interests', which makes part of the conclusion analytic and leaves open who judges. (3) A tension exists between distrust of interested legislators and trust in wise representatives. (4) The central claim, that a larger sphere with more interests makes oppressive majorities less likely, is plausible but untested and silent about cross-cutting coalitions and persistent minorities. The conclusion about the Union's advantage is supported as a probabilistic claim, not as a proof. The final call to Federalism goes beyond what the essay establishes. Hold the P13 claim and the A3 representative-quality claim as hypotheses; accept the diagnosis of majority faction as the main danger as well-argued within its definition.",
+      "summary": "First order is explicit and dominant. The text defines faction, splits the cures into removing causes or controlling effects, rejects the first branch as either destructive (abolishing liberty) or impracticable (uniform opinions), and concludes that only effects can be controlled. It then argues that a majority faction is the real danger, that pure democracy lacks a cure, and that a large representative republic does better because it gives a wider choice of representatives and multiplies interests so that majorities form and coordinate less easily. The inference is mostly valid, with conditional steps. Soundness is weaker: the disjunction's exhaustiveness is assumed, the definition of faction builds in contested standards, the representative-wisdom premise conflicts with the distrust of legislators, and the interest-multiplication premise ignores cross-cutting coalitions and persistent minorities. Several key claims can be tested empirically.",
+      "text_engagement": {
+       "score": 0.85,
+       "note": "The text operates mainly as a first-order proof: definitions, exhaustive division, elimination, and explicit inferences. It remains persuasive advocacy that relies on historical generalization rather than formal demonstration."
+      },
+      "evidence": [
+       {
+        "quote": "By a faction, I understand a number of citizens",
+        "location": "¶2",
+        "supports": "P2 definition of faction (defined-term basis for the whole argument)"
+       },
+       {
+        "quote": "There are two methods of curing the mischiefs of faction",
+        "location": "¶3",
+        "supports": "P3 and A1 disjunction"
+       },
+       {
+        "quote": "Liberty is to faction what air is to fire",
+        "location": "¶5",
+        "supports": "P4 rejection of removing causes by abolishing liberty (analogical)"
+       },
+       {
+        "quote": "As long as the reason of man continues fallible",
+        "location": "¶6",
+        "supports": "P5 impracticability of uniformity"
+       },
+       {
+        "quote": "the most common and durable source of factions has been the various and unequal distribution of property",
+        "location": "¶7",
+        "supports": "P6"
+       },
+       {
+        "quote": "No man is allowed to be a judge in his own cause",
+        "location": "¶8",
+        "supports": "P7 and A7"
+       },
+       {
+        "quote": "Enlightened statesmen will not always be at the helm.",
+        "location": "¶9",
+        "supports": "P7 rejecting reliance on statesmen"
+       },
+       {
+        "quote": "The inference to which we are brought is, that the CAUSES of faction cannot be removed",
+        "location": "¶10",
+        "supports": "P8 and A1 conclusion"
+       },
+       {
+        "quote": "it will be unable to execute and mask its violence under the forms of the Constitution",
+        "location": "¶11",
+        "supports": "P9 minority faction defeated by vote"
+       },
+       {
+        "quote": "a pure democracy, by which I mean a society consisting of a small number of citizens",
+        "location": "¶13",
+        "supports": "P11 and A2"
+       },
+       {
+        "quote": "if the proportion of fit characters be not less in the large than in the small republic",
+        "location": "¶16",
+        "supports": "P17 hidden condition in A3"
+       },
+       {
+        "quote": "it will be more difficult for unworthy candidates to practice with success the vicious arts",
+        "location": "¶17",
+        "supports": "P12 second sub-argument"
+       },
+       {
+        "quote": "Extend the sphere, and you take in a greater variety of parties and interests",
+        "location": "¶19",
+        "supports": "P13 and A4"
+       },
+       {
+        "quote": "The influence of factious leaders may kindle a flame within their particular States",
+        "location": "¶21",
+        "supports": "P14 and A5"
+       },
+       {
+        "quote": "we behold a republican remedy for the diseases most incident to republican government",
+        "location": "¶23",
+        "supports": "P15 and A6"
+       }
+      ],
+      "gaps": [
+       "No definition of 'public good', 'justice' or 'permanent and aggregate interests', though the definition of faction depends on them.",
+       "No empirical cases are named for the claims about pure democracies' short lives or about corruption scaling with electorate size.",
+       "No treatment of cross-cutting majority coalitions or persistent minorities, which bear on the interest-multiplication argument.",
+       "The text gives no argument for the exhaustiveness of its two-branch disjunction of cures.",
+       "The costs of a larger Union (distance, consolidation) and alternatives to it are not weighed in this essay."
+      ],
+      "analyst_extensions": [
+       {
+        "point": "The scale argument can be reconstructed as a rough probability model: P(majority forms and acts) = P(shared interest across a majority) × P(coordination succeeds). The text asserts that both factors fall as the number of interests and the territory grow, but gives no functional form.",
+        "basis": "Reconstruction from ¶12 and ¶19 ('less probable', 'more difficult'); not stated in the text."
+       },
+       {
+        "point": "The argument is weakest where interests are not independent. If a single cleavage (e.g. class or ethnicity) dominates a large society, enlarging the sphere may not multiply effective interests, and a durable majority could form. Testing requires measuring the cross-cutting structure of cleavages.",
+        "basis": "Analyst's critique extending A4; external political-science knowledge (cleavage theory), not in the text."
+       },
+       {
+        "point": "The tension between P7 and P12 could be resolved if the author assumed that the electoral filter (a larger pool, more voters) selects for disinterested people, whereas ordinary legislators are not so selected. This would make P12's selection mechanism an essential hidden premise.",
+        "basis": "Analyst's reconstruction from ¶15–¶17 and ¶8–¶9."
+       }
+      ]
+     },
+     "directives": [],
+     "upstream_changed": []
+    }
+   ],
+   "current": {
+    "presence": {
+     "level": "显性",
+     "basis": "The essay is built as a proof-like argument: it defines faction, enumerates an exhaustive disjunction of cures, eliminates branches, and states explicit inferences. Located in ¶2–¶13 (definition, 'two methods', 'The inference to which we are brought') and ¶14–¶23 (republic vs. democracy, scale arguments).",
+     "quotes": [
+      "By a faction, I understand a number of citizens",
+      "There are two methods of curing the mischiefs of faction",
+      "The inference to which we are brought is, that the CAUSES of faction cannot be removed",
+      "Hence, it clearly appears, that the same advantage which a republic has over a democracy"
+     ]
+    },
+    "terms": [
+     {
+      "term": "faction",
+      "definition": "\"a number of citizens, whether amounting to a majority or a minority of the whole, who are united and actuated by some common impulse of passion, or of interest, adversed to the rights of other citizens, or to the permanent and aggregate interests of the community.\"",
+      "ambiguity": "The definition is built on the criterion of being adverse to \"rights\" and the \"permanent and aggregate interests\". The text never says who decides what these are. Without that, any group the author disapproves of (e.g. debtors seeking debt abolition) can count as a faction. Later uses (\"factious spirit\", \"interested and overbearing majority\") slide toward a pejorative sense."
+     },
+     {
+      "term": "pure democracy",
+      "definition": "\"a society consisting of a small number of citizens, who assemble and administer the government in person.\"",
+      "ambiguity": "Two features are bundled: direct participation and small size. The later argument that democracy fails because it is small cannot be separated from the claim that it fails because it is direct."
+     },
+     {
+      "term": "republic",
+      "definition": "\"a government in which the scheme of representation takes place.\"",
+      "ambiguity": "It is defined by representation alone, yet the second difference (greater size and territory) is added as a contingent feature. The text then credits \"republic\" with the benefits of both."
+     },
+     {
+      "term": "causes vs. effects of faction",
+      "definition": "Causes are liberty, fallible reason, self-love and unequal faculties/property. Effects are the oppression and instability produced when a faction acts.",
+      "ambiguity": "Property inequality is called a cause that cannot be removed, but it also arises from the \"protection of faculties\", which government is meant to do. Whether it is a cause or the very object of government protection is left unclear."
+     },
+     {
+      "term": "public good / justice / rights of the minor party",
+      "definition": "Used as the standard against which faction is judged: \"rules of justice and the rights of the minor party\".",
+      "ambiguity": "Never defined. It is treated as discernible by \"enlightened statesmen\" and by representatives of \"wisdom\", yet also as not reliably recognizable by legislators who are parties in their own cause."
+     },
+     {
+      "term": "majority",
+      "definition": "A group large enough to prevail by regular vote.",
+      "ambiguity": "Treated as a single bloc that must \"discover its strength\" and \"concert\", but the text also treats coalitions as arising from interest overlap. Whether a majority is a stable group or a shifting coalition is not settled."
+     },
+     {
+      "term": "extent of the sphere / Union",
+      "definition": "Greater number of citizens and greater territory.",
+      "ambiguity": "Population size and territorial size are used interchangeably. The text also uses \"the Union over the States\" as an instance of \"large over small republic\" without separating them."
+     }
+    ],
+    "propositions": [
+     {
+      "id": "P1",
+      "statement": "Popular governments have perished and are discredited because of instability, injustice and confusion caused by faction, and current American complaints are \"in some degree true\".",
+      "kind": "描述性",
+      "role": "前提"
+     },
+     {
+      "id": "P2",
+      "statement": "A faction is a group (majority or minority) united by a common passion or interest adverse to others' rights or the community's permanent and aggregate interests.",
+      "kind": "定义性",
+      "role": "前提"
+     },
+     {
+      "id": "P3",
+      "statement": "There are only two ways to cure faction: remove its causes, or control its effects. Removing the causes can be done only by destroying liberty or by making all citizens uniform in opinion, passion and interest.",
+      "kind": "描述性",
+      "role": "前提"
+     },
+     {
+      "id": "P4",
+      "statement": "Destroying liberty is worse than the disease, because liberty is essential to political life.",
+      "kind": "规范性",
+      "role": "分论点"
+     },
+     {
+      "id": "P5",
+      "statement": "Uniformity of opinions and interests is impracticable, because reason is fallible, reason and self-love influence each other, and unequal faculties produce unequal property and different interests.",
+      "kind": "因果性",
+      "role": "分论点"
+     },
+     {
+      "id": "P6",
+      "statement": "The most common and durable source of faction is the various and unequal distribution of property, and regulating these interests is the main task of modern legislation.",
+      "kind": "描述性",
+      "role": "前提"
+     },
+     {
+      "id": "P7",
+      "statement": "Legislators are in effect judges and parties in their own cause, and enlightened statesmen cannot be relied on to adjust interests.",
+      "kind": "描述性",
+      "role": "分论点"
+     },
+     {
+      "id": "P8",
+      "statement": "The causes of faction cannot be removed, so relief lies only in controlling its effects.",
+      "kind": "因果性",
+      "role": "分论点"
+     },
+     {
+      "id": "P9",
+      "statement": "A minority faction is defeated by regular vote under the republican principle, so the real danger is a majority faction.",
+      "kind": "因果性",
+      "role": "分论点"
+     },
+     {
+      "id": "P10",
+      "statement": "A majority faction can be handled only by preventing a common passion or interest in a majority, or by making the majority unable to concert and carry out oppression. Moral and religious motives are not adequate controls.",
+      "kind": "因果性",
+      "role": "分论点"
+     },
+     {
+      "id": "P11",
+      "statement": "A pure democracy can admit of no cure for the mischiefs of faction.",
+      "kind": "因果性",
+      "role": "分论点"
+     },
+     {
+      "id": "P12",
+      "statement": "Representation by a chosen few can refine public views, though it may also be inverted by intrigue and corruption. A larger republic gives a wider choice of fit representatives and makes electoral corruption harder.",
+      "kind": "因果性",
+      "role": "分论点"
+     },
+     {
+      "id": "P13",
+      "statement": "A larger sphere includes more parties and interests, making a common majority motive less probable and coordination more difficult.",
+      "kind": "因果性",
+      "role": "分论点"
+     },
+     {
+      "id": "P14",
+      "statement": "The Union therefore controls faction better than the individual States, and local conflagrations (factious leaders, sects, paper money, debt abolition) are less likely to spread nationally.",
+      "kind": "因果性",
+      "role": "分论点"
+     },
+     {
+      "id": "P15",
+      "statement": "The Union is a republican remedy for the diseases most incident to republican government, and Americans should therefore support Federalism.",
+      "kind": "规范性",
+      "role": "主论点"
+     },
+     {
+      "id": "P16",
+      "statement": "Representatives must be numerous enough to resist cabals and few enough to avoid the confusion of a multitude. The federal division of powers gives a \"happy combination\" of national and local interests.",
+      "kind": "规范性",
+      "role": "分论点"
+     },
+     {
+      "id": "P17",
+      "statement": "The proportion of fit characters is not less in a large republic than in a small one.",
+      "kind": "描述性",
+      "role": "隐含前提"
+     },
+     {
+      "id": "P18",
+      "statement": "The interests of a majority in a large republic will be diverse enough that they are not easily aligned against the rights of a minority.",
+      "kind": "预测性",
+      "role": "隐含前提"
+     }
+    ],
+    "arguments": [
+     {
+      "id": "A1",
+      "conclusion": "P8",
+      "premises": [
+       "P3",
+       "P4",
+       "P5",
+       "P6",
+       "P7"
+      ],
+      "inference": "演绎",
+      "hidden_assumptions": [
+       "The two-branch disjunction is exhaustive: no cure exists that partly reduces causes (e.g. reducing inequality, civic education, shared institutions).",
+       "The causes are fixed in human nature and not significantly shaped by institutions.",
+       "Faction's causes must be eliminated completely, not reduced, to count as 'removed'."
+      ],
+      "evidence_used": "Analogy: liberty is to faction as air is to fire. Claims about fallible reason, self-love, unequal faculties; historical observation of parties over religion, leaders, property.",
+      "validity": 0.7,
+      "soundness": 0.6,
+      "assessment": "The form is a clean elimination, but exhaustiveness is assumed rather than shown. 'Remove' is defined as total uniformity, which is a straw alternative. Partial mitigation of causes is never considered. The air/fire analogy supports P4 rhetorically and does not prove it."
+     },
+     {
+      "id": "A2",
+      "conclusion": "P11",
+      "premises": [
+       "P9",
+       "P10",
+       "P2"
+      ],
+      "inference": "演绎",
+      "hidden_assumptions": [
+       "In a small society a common passion will in almost every case be felt by a majority.",
+       "Direct assembly guarantees communication and concert.",
+       "Historical short lives of democracies are caused by faction, not other factors."
+      ],
+      "evidence_used": "General claim about 'spectacles of turbulence and contention'; unnamed historical democracies.",
+      "validity": 0.7,
+      "soundness": 0.5,
+      "assessment": "Follows from the premise that a small direct body makes majority concert easy. Support is a historical generalization with no cases named. The step from 'no check inside the form' to 'no cure' ignores constitutional limits (e.g. rights, procedures) that a democracy could adopt."
+     },
+     {
+      "id": "A3",
+      "conclusion": "P12",
+      "premises": [
+       "P17",
+       "representatives limited in number regardless of constituency size",
+       "each representative chosen by more citizens in a large republic"
+      ],
+      "inference": "演绎",
+      "hidden_assumptions": [
+       "P17: the proportion of fit candidates is constant across sizes.",
+       "A larger electorate makes bribery and intrigue harder rather than shifting them to other forms (media, party machines).",
+       "Voters in large constituencies can know and judge candidates' 'diffusive and established characters'.",
+       "Representatives are in fact wiser and less partial than the people."
+      ],
+      "evidence_used": "Arithmetic-style argument about number of representatives not scaling proportionally; conditional 'if the proportion of fit characters be not less'.",
+      "validity": 0.75,
+      "soundness": 0.5,
+      "assessment": "The first sub-argument is a valid conditional whose condition is stated but not defended. The second claim (larger electorate means harder corruption) is asserted. The text admits the 'mean' problem (too large and representatives lose local knowledge), which weakens a monotonic conclusion. The wisdom of representatives is also admitted to be able to 'be inverted'."
+     },
+     {
+      "id": "A4",
+      "conclusion": "P13",
+      "premises": [
+       "The smaller the society, the fewer the parties and interests",
+       "fewer interests means a majority is more often of one party",
+       "a smaller majority in a smaller compass concerts more easily",
+       "where purposes are unjust, communication is checked by distrust in proportion to the number whose concurrence is necessary"
+      ],
+      "inference": "演绎",
+      "hidden_assumptions": [
+       "P18: interests grow in number with size and are not cross-cutting in a way that yields a stable majority.",
+       "A larger society does not merely produce larger, more powerful dominant interests (e.g. one dominant economic class).",
+       "Communication costs rise with territory in a way that blocks a majority from acting; this is assumed for an era of slow communication.",
+       "Minority protection comes from fragmentation, not from norms; the oppressed minority may also be a permanent one in a diverse society."
+      ],
+      "evidence_used": "Chain of 'the smaller… the fewer…' propositions; examples of local conflagrations; implicit contrast of small democracies.",
+      "validity": 0.65,
+      "soundness": 0.5,
+      "assessment": "This is the central argument. Each link is plausible but unquantified. It moves from 'more interests' to 'less probable majority' without showing that the number of interests is independent of their intensity or overlap (a few large interests could still form a durable majority). It also does not address the converse: a diverse majority coalition could unite on oppressing a particular minority (e.g. a racial or religious one)."
+     },
+     {
+      "id": "A5",
+      "conclusion": "P14",
+      "premises": [
+       "A2",
+       "A3",
+       "A4",
+       "The Union is a larger republic than any State"
+      ],
+      "inference": "类比",
+      "hidden_assumptions": [
+       "The relation Union:States is the same as large republic:small republic.",
+       "The national legislature will not itself be captured by a national faction (e.g. commercial interests).",
+       "State governments remain separate checks on dangerous local majorities, and the national government will not be factious.",
+       "Examples (paper money, debt abolition) are indeed 'improper or wicked' and do not reflect legitimate majority aims."
+      ],
+      "evidence_used": "Three rhetorical questions applying each advantage to the Union; examples of sects, factious leaders, paper money, equal division of property.",
+      "validity": 0.7,
+      "soundness": 0.55,
+      "assessment": "The application is direct, and the structure of three parallel 'does the advantage consist in…' questions is orderly. But the argument assumes the benefits transfer at the same strength and the examples are loaded: labeling policies as wicked presupposes the conclusion that majority redistribution is oppression."
+     },
+     {
+      "id": "A6",
+      "conclusion": "P15",
+      "premises": [
+       "P1",
+       "P8",
+       "P14",
+       "Republicans should value remedies to republican diseases"
+      ],
+      "inference": "演绎",
+      "hidden_assumptions": [
+       "Controlling faction is the main criterion for adopting the Constitution.",
+       "The proposed Union has no larger costs (e.g. distance of representatives, consolidation of power) that outweigh the benefits.",
+       "Being a republican entails supporting Federalism."
+      ],
+      "evidence_used": "Summation of earlier arguments; appeal to 'pleasure and pride' in being republicans.",
+      "validity": 0.6,
+      "soundness": 0.55,
+      "assessment": "The inference from 'this remedy works for faction' to 'adopt the Union' needs other premises about costs and alternatives, which this essay does not provide. The final sentence is an appeal to identity, not a proof."
+     },
+     {
+      "id": "A7",
+      "conclusion": "P7",
+      "premises": [
+       "No man may be a judge in his own cause",
+       "Many legislative acts are judicial determinations over large bodies of citizens",
+       "Legislators are advocates and parties to causes they decide"
+      ],
+      "inference": "类比",
+      "hidden_assumptions": [
+       "Legislative decisions on economic questions are properly judged by a justice standard independent of the interests of those affected.",
+       "Voting by interested parties is the same kind of bias as a judge ruling on his own case."
+      ],
+      "evidence_used": "Examples: debts (creditors/debtors), tariffs (landed/manufacturing classes), taxes ('Every shilling… saved to their own pockets').",
+      "validity": 0.65,
+      "soundness": 0.6,
+      "assessment": "The analogy between legislator and judge is illuminating but strained: representation is meant to express interests, and the text treats interested legislation as pathology. It also sits in tension with the later claim that representatives will be wise and disinterested (A3)."
+     }
+    ],
+    "adler_critiques": {
+     "uninformed": [
+      "The text does not consider historical or contemporary cases of large republics or empires that suffered severe factional breakdown (e.g. Rome's late republic) or of small, stable direct-democratic communities, which bear directly on the size claim.",
+      "It does not draw on evidence about how electoral corruption scales with constituency size; the claim about 'vicious arts' rests on assertion.",
+      "It does not address the possibility of permanent, cross-cutting-resistant minorities (e.g. slaveholding interests, religious or ethnic groups) whose oppression can be sustained by a majority that unites on a single issue."
+     ],
+     "misinformed": [
+      "The claim that pure democracies 'have ever been' short-lived and violent is a sweeping generalization, and examples such as Athens' long democratic period or small Swiss cantons are not considered.",
+      "The claim that the 'most common and durable source' of faction is property inequality is stated as settled fact without comparative evidence against religion, ethnicity or leadership, which the same paragraph also lists.",
+      "The assertion that the Union's representatives will be 'most likely' to have enlightened views is stated as unquestionable ('It will not be denied')."
+     ],
+     "illogical": [
+      "Exhaustiveness of the disjunction is assumed: reducing causes (rather than removing them completely) is excluded by definition, so the elimination is partly circular.",
+      "The definition of faction includes being 'adverse to the rights of other citizens', which makes 'majority faction oppresses rights' partly analytic. The conclusion that a majority faction is dangerous is built into the definition.",
+      "A tension exists between P7 (legislators are self-interested parties whom statesmen cannot be relied on to restrain) and P12 (representatives will be wiser and more patriotic). The text relies on a high-virtue assumption for representatives while denying it for legislators in general.",
+      "The slide from 'republic' (representation) to 'large republic' conflates two independent variables; the benefit attributed to representation partly derives from size, and the text admits representatives can be corrupt.",
+      "The argument for diversity of interests proving protective ignores that diverse interests can still form a majority coalition against a minority, so 'less probable' is not shown and is not the same as 'impossible'.",
+      "The final inference to support the Federalist cause (A6) depends on premises about costs and alternatives not provided in this essay."
+     ],
+     "incomplete": [
+      "The text never specifies who decides what counts as 'justice', 'public good' or a 'permanent and aggregate interest', though its definition of faction depends on them.",
+      "It never quantifies or specifies how large the sphere must be, or what mix of interests suffices; it admits a 'mean' for electors but gives no rule for locating it.",
+      "It leaves the risk of a national-level faction (in a single large legislature) unaddressed beyond a rhetorical claim.",
+      "It does not deal with minority factions that exert influence through means other than votes (money, intrigue, the 'clog the administration' option), though it acknowledges they can 'convulse the society'.",
+      "It does not explain why moral and religious motives are inadequate beyond a brief generalization about numbers.",
+      "The role of the federal division of powers is mentioned in one sentence but not argued in detail."
+     ]
+    },
+    "tests": [
+     {
+      "target": "P13",
+      "method": "Compare across polities (states, countries, cities, historical republics) a measure of interest diversity (e.g. effective number of parties, cross-cutting cleavages) against the frequency and severity of majority-imposed minority rights violations. Control for institutions, wealth and the presence of independent courts.",
+      "falsifier": "Finding that larger or more diverse polities show equal or higher rates of majority oppression, or that diversity does not reduce the probability of a durable majority coalition, would weaken P13."
+     },
+     {
+      "target": "P12",
+      "method": "Compare quality or integrity indicators of elected representatives (corruption convictions, vote-buying prevalence, candidate quality) across constituencies or legislatures of different size, holding the number of representatives constant.",
+      "falsifier": "No improvement, or a worsening, of representative quality or electoral integrity as constituency size grows would falsify the claim that large republics yield fitter representatives."
+     },
+     {
+      "target": "P11",
+      "method": "Survey historical direct-democratic polities (Athenian assembly, Swiss Landsgemeinde, New England town meetings), coding the frequency of rights violations by majorities and regime durability against comparable representative regimes.",
+      "falsifier": "Direct democracies with comparable stability and low rates of majority oppression, with no better results under representative systems, would undermine P11's 'no cure' claim."
+     },
+     {
+      "target": "P8",
+      "method": "Examine cases where policy reduced the causes of faction (e.g. reducing economic inequality, religious pluralism policies, civic education) and check whether faction-driven conflict diminished.",
+      "falsifier": "If measures that reduce the roots of faction (without destroying liberty) reliably lowered factional conflict, the disjunction in A1 would be incomplete and P8 would fail."
+     },
+     {
+      "target": "P14",
+      "method": "Examine episodes in the early federal and state records for cases where national majorities passed legislation violating minority rights, compared with state-level episodes of the same type.",
+      "falsifier": "Evidence that national majorities were at least as likely as state majorities to oppress minorities, or that local factions easily spread nationally, would falsify P14."
+     }
+    ],
+    "verdict": "The essay's logical architecture is strong and mostly valid. It uses definitions, an elimination of cures, and a scale argument that connects the number of interests to the probability of majority coordination. Most conclusions follow from the premises, though several steps are conditional (the 'if the proportion of fit characters be not less' clause) and so only as strong as unstated premises. Soundness is more doubtful. Four items stand out. (1) The disjunction on cures is not demonstrably exhaustive and defines 'removal' as total uniformity. (2) The definition of faction embeds the standard of 'rights' and 'permanent interests', which makes part of the conclusion analytic and leaves open who judges. (3) A tension exists between distrust of interested legislators and trust in wise representatives. (4) The central claim, that a larger sphere with more interests makes oppressive majorities less likely, is plausible but untested and silent about cross-cutting coalitions and persistent minorities. The conclusion about the Union's advantage is supported as a probabilistic claim, not as a proof. The final call to Federalism goes beyond what the essay establishes. Hold the P13 claim and the A3 representative-quality claim as hypotheses; accept the diagnosis of majority faction as the main danger as well-argued within its definition.",
+    "summary": "First order is explicit and dominant. The text defines faction, splits the cures into removing causes or controlling effects, rejects the first branch as either destructive (abolishing liberty) or impracticable (uniform opinions), and concludes that only effects can be controlled. It then argues that a majority faction is the real danger, that pure democracy lacks a cure, and that a large representative republic does better because it gives a wider choice of representatives and multiplies interests so that majorities form and coordinate less easily. The inference is mostly valid, with conditional steps. Soundness is weaker: the disjunction's exhaustiveness is assumed, the definition of faction builds in contested standards, the representative-wisdom premise conflicts with the distrust of legislators, and the interest-multiplication premise ignores cross-cutting coalitions and persistent minorities. Several key claims can be tested empirically.",
+    "text_engagement": {
+     "score": 0.85,
+     "note": "The text operates mainly as a first-order proof: definitions, exhaustive division, elimination, and explicit inferences. It remains persuasive advocacy that relies on historical generalization rather than formal demonstration."
+    },
+    "evidence": [
+     {
+      "quote": "By a faction, I understand a number of citizens",
+      "location": "¶2",
+      "supports": "P2 definition of faction (defined-term basis for the whole argument)"
+     },
+     {
+      "quote": "There are two methods of curing the mischiefs of faction",
+      "location": "¶3",
+      "supports": "P3 and A1 disjunction"
+     },
+     {
+      "quote": "Liberty is to faction what air is to fire",
+      "location": "¶5",
+      "supports": "P4 rejection of removing causes by abolishing liberty (analogical)"
+     },
+     {
+      "quote": "As long as the reason of man continues fallible",
+      "location": "¶6",
+      "supports": "P5 impracticability of uniformity"
+     },
+     {
+      "quote": "the most common and durable source of factions has been the various and unequal distribution of property",
+      "location": "¶7",
+      "supports": "P6"
+     },
+     {
+      "quote": "No man is allowed to be a judge in his own cause",
+      "location": "¶8",
+      "supports": "P7 and A7"
+     },
+     {
+      "quote": "Enlightened statesmen will not always be at the helm.",
+      "location": "¶9",
+      "supports": "P7 rejecting reliance on statesmen"
+     },
+     {
+      "quote": "The inference to which we are brought is, that the CAUSES of faction cannot be removed",
+      "location": "¶10",
+      "supports": "P8 and A1 conclusion"
+     },
+     {
+      "quote": "it will be unable to execute and mask its violence under the forms of the Constitution",
+      "location": "¶11",
+      "supports": "P9 minority faction defeated by vote"
+     },
+     {
+      "quote": "a pure democracy, by which I mean a society consisting of a small number of citizens",
+      "location": "¶13",
+      "supports": "P11 and A2"
+     },
+     {
+      "quote": "if the proportion of fit characters be not less in the large than in the small republic",
+      "location": "¶16",
+      "supports": "P17 hidden condition in A3"
+     },
+     {
+      "quote": "it will be more difficult for unworthy candidates to practice with success the vicious arts",
+      "location": "¶17",
+      "supports": "P12 second sub-argument"
+     },
+     {
+      "quote": "Extend the sphere, and you take in a greater variety of parties and interests",
+      "location": "¶19",
+      "supports": "P13 and A4"
+     },
+     {
+      "quote": "The influence of factious leaders may kindle a flame within their particular States",
+      "location": "¶21",
+      "supports": "P14 and A5"
+     },
+     {
+      "quote": "we behold a republican remedy for the diseases most incident to republican government",
+      "location": "¶23",
+      "supports": "P15 and A6"
+     }
+    ],
+    "gaps": [
+     "No definition of 'public good', 'justice' or 'permanent and aggregate interests', though the definition of faction depends on them.",
+     "No empirical cases are named for the claims about pure democracies' short lives or about corruption scaling with electorate size.",
+     "No treatment of cross-cutting majority coalitions or persistent minorities, which bear on the interest-multiplication argument.",
+     "The text gives no argument for the exhaustiveness of its two-branch disjunction of cures.",
+     "The costs of a larger Union (distance, consolidation) and alternatives to it are not weighed in this essay."
+    ],
+    "analyst_extensions": [
+     {
+      "point": "The scale argument can be reconstructed as a rough probability model: P(majority forms and acts) = P(shared interest across a majority) × P(coordination succeeds). The text asserts that both factors fall as the number of interests and the territory grow, but gives no functional form.",
+      "basis": "Reconstruction from ¶12 and ¶19 ('less probable', 'more difficult'); not stated in the text."
+     },
+     {
+      "point": "The argument is weakest where interests are not independent. If a single cleavage (e.g. class or ethnicity) dominates a large society, enlarging the sphere may not multiply effective interests, and a durable majority could form. Testing requires measuring the cross-cutting structure of cleavages.",
+      "basis": "Analyst's critique extending A4; external political-science knowledge (cleavage theory), not in the text."
+     },
+     {
+      "point": "The tension between P7 and P12 could be resolved if the author assumed that the electoral filter (a larger pool, more voters) selects for disinterested people, whereas ordinary legislators are not so selected. This would make P12's selection mechanism an essential hidden premise.",
+      "basis": "Analyst's reconstruction from ¶15–¶17 and ¶8–¶9."
+     }
+    ]
+   }
+  },
+  "2": {
+   "versions": [
+    {
+     "round": 0,
+     "output": {
+      "presence": {
+       "level": "隐性",
+       "basis": "The essay has no explicit dynamic model, simulation or feedback loop. It does give located one-way generative chains: liberty + fallible reason + self-love → differing opinions; unequal faculties → unequal property → interests and parties (¶6–7); and scale → number of parties → probability of a majority forming and concerting (¶19). Madison also describes thresholds and conditions: impulse and opportunity must coincide, and distrust grows with the number whose concurrence is needed. These support a state-rule reconstruction of limited strength. The only near-feedback is the claim that moral and religious restraints weaken as numbers grow (¶12). No time-evolving loop is stated, so the presence is implicit.",
+       "quotes": [
+        "Liberty is to faction what air is to fire",
+        "the most powerful faction must be expected to prevail",
+        "If the impulse and the opportunity be suffered to coincide",
+        "Extend the sphere, and you take in a greater variety of parties and interests",
+        "communication is always checked by distrust in proportion to the number whose concurrence is necessary"
+       ]
+      },
+      "state_variables": [
+       {
+        "name": "自由",
+        "description": "Liberty to exercise reason and acquire property; the 'air' that sustains faction and is also essential to political life.",
+        "kind": "参数"
+       },
+       {
+        "name": "理性可错",
+        "description": "Fallibility of reason together with the tie between reason and self-love; treated as a fixed trait of human nature.",
+        "kind": "参数"
+       },
+       {
+        "name": "意见分歧",
+        "description": "Stock of differing opinions (religion, government, leaders) in society; passions attach to them.",
+        "kind": "存量"
+       },
+       {
+        "name": "才能差异",
+        "description": "Diversity and inequality of faculties for acquiring property, whose protection is 'the first object of government'.",
+        "kind": "参数"
+       },
+       {
+        "name": "财产不均",
+        "description": "Differing degrees and kinds of property held by citizens.",
+        "kind": "存量"
+       },
+       {
+        "name": "利益集团数",
+        "description": "Number of distinct interests and parties (landed, manufacturing, mercantile, moneyed, creditors, debtors).",
+        "kind": "存量"
+       },
+       {
+        "name": "共同激情",
+        "description": "A common passion or interest shared across a majority at the same time (the 'impulse').",
+        "kind": "存量"
+       },
+       {
+        "name": "社会规模",
+        "description": "Number of citizens and extent of territory (small republic, large republic, Union).",
+        "kind": "参数"
+       },
+       {
+        "name": "多数协同力",
+        "description": "Ability of a majority to discover its strength, communicate and act in unison (the 'opportunity').",
+        "kind": "感知/预期"
+       },
+       {
+        "name": "多数派暴政",
+        "description": "Flow of oppression of minority rights and sacrifice of the public good by a majority faction.",
+        "kind": "流量"
+       },
+       {
+        "name": "代表遴选",
+        "description": "Size of the pool of candidates and of the electorate, which shapes the chance of electing fit representatives.",
+        "kind": "存量"
+       },
+       {
+        "name": "代表质量",
+        "description": "Wisdom and patriotism of representatives, which refine public views.",
+        "kind": "存量"
+       },
+       {
+        "name": "制度不稳",
+        "description": "Instability, injustice and confusion in public councils, and distrust of public engagements.",
+        "kind": "存量"
+       }
+      ],
+      "rules": [
+       {
+        "id": "R1",
+        "rule": "Where liberty exists and reason is fallible and tied to self-love, differing opinions are formed and passions attach to them.",
+        "kind": "行为",
+        "source": "原文明示"
+       },
+       {
+        "id": "R2",
+        "rule": "Where government protects unequal faculties, unequal property follows, and this divides society into different interests and parties.",
+        "kind": "经济",
+        "source": "原文明示"
+       },
+       {
+        "id": "R3",
+        "rule": "Legislation on debts, trade and taxes pits interests against each other, and the legislators are themselves parties, so the most numerous or powerful faction prevails.",
+        "kind": "制度",
+        "source": "原文明示"
+       },
+       {
+        "id": "R4",
+        "rule": "Where a common impulse and the opportunity to act coincide in a majority, moral and religious motives cannot restrain it, and their efficacy falls as the number combined rises.",
+        "kind": "行为",
+        "source": "原文明示"
+       },
+       {
+        "id": "R5",
+        "rule": "In a small society there are fewer interests, so a majority is more often of one party; a smaller majority in a smaller compass concerts and executes oppression more easily.",
+        "kind": "制度",
+        "source": "原文明示"
+       },
+       {
+        "id": "R6",
+        "rule": "Extending the sphere adds parties and interests, making a common majority motive less probable and making it harder for those who share it to discover their strength and act in unison.",
+        "kind": "制度",
+        "source": "原文明示"
+       },
+       {
+        "id": "R7",
+        "rule": "Where unjust purposes are held, communication is checked by distrust in proportion to the number whose concurrence is necessary.",
+        "kind": "行为",
+        "source": "原文明示"
+       },
+       {
+        "id": "R8",
+        "rule": "Representatives are capped in number in large republics but not in proportion to the electorate, so a larger republic offers a wider choice; larger electorates make electoral intrigue harder.",
+        "kind": "制度",
+        "source": "原文明示"
+       },
+       {
+        "id": "R9",
+        "rule": "Local factions (sects, leaders, paper-money rage) are contained within their district or state because wider variety blocks the spread to the whole.",
+        "kind": "制度",
+        "source": "原文明示"
+       },
+       {
+        "id": "R10",
+        "rule": "Representation can invert if factious persons win office by intrigue; and too large a constituency makes representatives ignorant of local interests, while too small a one makes them parochial, so the effect is non-monotonic with a mean.",
+        "kind": "制度",
+        "source": "原文明示"
+       }
+      ],
+      "causal_links": [
+       {
+        "from": "自由",
+        "to": "意见分歧",
+        "polarity": "+",
+        "delay": "none",
+        "note": "Where liberty exists, fallible reason forms different opinions."
+       },
+       {
+        "from": "理性可错",
+        "to": "意见分歧",
+        "polarity": "+",
+        "delay": "none",
+        "note": "Fallibility and self-love make opinions and passions mutually attach."
+       },
+       {
+        "from": "自由",
+        "to": "才能差异",
+        "polarity": "+",
+        "delay": "none",
+        "note": "Liberty to exercise faculties lets differences appear and be protected."
+       },
+       {
+        "from": "才能差异",
+        "to": "财产不均",
+        "polarity": "+",
+        "delay": "long",
+        "note": "Protection of unequal faculties 'immediately results' in unequal property."
+       },
+       {
+        "from": "财产不均",
+        "to": "利益集团数",
+        "polarity": "+",
+        "delay": "short",
+        "note": "Property differences divide society into landed, mercantile, moneyed and other interests."
+       },
+       {
+        "from": "意见分歧",
+        "to": "利益集团数",
+        "polarity": "+",
+        "delay": "short",
+        "note": "Opinions and passions also form parties around religion, government and leaders."
+       },
+       {
+        "from": "社会规模",
+        "to": "利益集团数",
+        "polarity": "+",
+        "delay": "none",
+        "note": "Extending the sphere takes in a greater variety of parties and interests."
+       },
+       {
+        "from": "利益集团数",
+        "to": "共同激情",
+        "polarity": "-",
+        "delay": "none",
+        "note": "More distinct interests make it less probable that a majority shares one motive."
+       },
+       {
+        "from": "共同激情",
+        "to": "多数派暴政",
+        "polarity": "+",
+        "delay": "none",
+        "note": "Impulse plus opportunity produces oppression."
+       },
+       {
+        "from": "社会规模",
+        "to": "多数协同力",
+        "polarity": "-",
+        "delay": "none",
+        "note": "Larger numbers and territory raise the cost of discovering strength and acting together."
+       },
+       {
+        "from": "多数协同力",
+        "to": "多数派暴政",
+        "polarity": "+",
+        "delay": "none",
+        "note": "Opportunity to concert is needed to carry schemes into effect."
+       },
+       {
+        "from": "社会规模",
+        "to": "代表遴选",
+        "polarity": "+",
+        "delay": "none",
+        "note": "Larger republic gives a greater option of fit representatives and harder electoral practice."
+       },
+       {
+        "from": "代表遴选",
+        "to": "代表质量",
+        "polarity": "+",
+        "delay": "short",
+        "note": "Conditional on the proportion of fit characters not being lower."
+       },
+       {
+        "from": "代表质量",
+        "to": "多数派暴政",
+        "polarity": "-",
+        "delay": "none",
+        "note": "Wise representatives refine public views and resist partial considerations."
+       },
+       {
+        "from": "多数派暴政",
+        "to": "制度不稳",
+        "polarity": "+",
+        "delay": "short",
+        "note": "Majority oppression produces instability, injustice and loss of trust."
+       }
+      ],
+      "feedback_loops": [],
+      "dynamics": [
+       {
+        "scenario": "Small pure democracy with a common economic cleavage (e.g. debtors outnumber creditors)",
+        "trajectory": "A few interests exist, so a debtor majority forms quickly. Assembly in person gives immediate communication, so concert is easy. The majority passes debt-abolition or tax measures and the minority loses rights or property. Instability and distrust follow, and Madison says such democracies are 'short in their lives' and 'violent in their deaths'. No internal check slows this sequence.",
+        "emergent_effect": "The institution that equalizes political rights does not equalize passions or property; it concentrates the power of the majority and so invites oppression (Madison's critique of theoretical politicians)."
+       },
+       {
+        "scenario": "Extending the sphere from a State to the Union",
+        "trajectory": "Spatial extent and population grow, so more sects, sectional interests and leaders enter. A local flame of paper-money rage or sect zeal burns in one county or state but is contained by variety elsewhere. The chance of a common motive across a national majority falls, and even where one exists distrust and distance slow coordination. The national representative pool is wider and electoral intrigue is harder, so the quality of national councils improves. Madison states the effect as a probability, not a certainty.",
+        "emergent_effect": "Factions are not reduced in number; they are multiplied, and this multiplicity is itself the safeguard. Disorder is made protective."
+       },
+       {
+        "scenario": "Constituency enlarged too far (Madison's 'mean')",
+        "trajectory": "As electors multiply beyond the optimum, representatives become less acquainted with local circumstances and lesser interests. Quality gains from the wider choice are offset by loss of local knowledge. The federal division, with national interests at the Union level and local interests at the state level, is offered as the stable arrangement.",
+        "emergent_effect": "A benefit of scale reverses past a threshold, so the size effect is non-monotonic."
+       }
+      ],
+      "unintended_consequences": [
+       "Madison notes that representation can be inverted: men of factious tempers may win office by intrigue and then betray the people's interests, so a remedy against faction can become its instrument.",
+       "Madison notes that a minority faction under the republican principle may still 'clog the administration' and 'convulse the society', even though it cannot execute its violence through the forms of the Constitution.",
+       "Madison states that enlarging the electorate too much leaves representatives too little acquainted with local circumstances, a cost of the scale remedy."
+      ],
+      "leverage_points": [
+       {
+        "point": "Size of the sphere (number of citizens and territory)",
+        "why": "Madison treats it as the main controllable parameter. It shifts both the number of interests and the difficulty of coordination without touching the fixed causes of faction."
+       },
+       {
+        "point": "Representation scheme (number of representatives and size of constituency)",
+        "why": "It filters public views and sets the pool of candidates. Madison locates a mean between too few and too many, and the federal division of powers helps reach it."
+       },
+       {
+        "point": "Division of national versus local interests between Union and State legislatures",
+        "why": "It assigns great aggregate interests to the national level and local ones to the States, which keeps representatives acquainted with their constituents and limits the spread of local factions."
+       }
+      ],
+      "text_model_vs_reconstruction": "Madison's own model is a static comparative argument over institutional forms: it fixes human nature, then compares democracy, small republic and large republic in terms of how likely a majority is to share a motive and to act. It gives conditions and probabilities ('less probable', 'more difficult'), not time paths, stocks, flows or feedback. This reconstruction recasts the same claims as variables and one-way links, with a few thresholds (the 'mean') and a coincidence condition (impulse and opportunity), but it adds no loop, because the text states none. Any feedback, such as institutions reshaping interests over time, belongs to the analyst's extensions below.",
+      "summary": "The text operates at second order only implicitly. It offers one-way generative chains: liberty and fallible reason produce differing opinions; protected unequal faculties produce unequal property; property and opinion produce interests and parties; and scale determines how many interests there are and how hard it is for a majority to share a motive and concert. Oppression arises when impulse and opportunity coincide. The essay states no feedback loop and no time path, so no loops are recorded. The dynamics are comparative: the same fixed causes are run through three institutional forms (pure democracy, small republic, large republic or Union). Madison does note one threshold effect, the 'mean' in constituency size, and one reversal, the inversion of representation by intrigue.",
+      "text_engagement": {
+       "score": 0.35,
+       "note": "Implicit: causal mechanisms and thresholds are present and located, but there is no explicit dynamic model, no feedback and no time evolution; the logic is comparative-static."
+      },
+      "evidence": [
+       {
+        "quote": "ensues a division of the society into different interests and parties",
+        "location": "¶7 (diversity of faculties and property)",
+        "supports": "Chain from unequal faculties through property to interests and parties."
+       },
+       {
+        "quote": "The smaller the society, the fewer probably will be the distinct parties and interests composing it",
+        "location": "¶19 (the other point of difference: extent of territory)",
+        "supports": "Scale determines the number of interests and how easily a majority concerts."
+       },
+       {
+        "quote": "it will be more difficult for all who feel it to discover their own strength, and to act in unison",
+        "location": "¶19",
+        "supports": "Coordination difficulty rises with sphere size."
+       },
+       {
+        "quote": "communication is always checked by distrust in proportion to the number whose concurrence is necessary",
+        "location": "¶19",
+        "supports": "Rule linking number of participants to blocked communication."
+       },
+       {
+        "quote": "If the impulse and the opportunity be suffered to coincide",
+        "location": "¶12 (two means of controlling a majority)",
+        "supports": "Oppression requires both a shared motive and the opportunity to act."
+       },
+       {
+        "quote": "lose their efficacy in proportion to the number combined together",
+        "location": "¶12",
+        "supports": "Moral and religious restraints weaken with group size."
+       },
+       {
+        "quote": "The influence of factious leaders may kindle a flame within their particular States",
+        "location": "¶22 (local conflagrations)",
+        "supports": "Containment of local factions by wider variety."
+       },
+       {
+        "quote": "there is a mean, on both sides of which inconveniences will be found to lie",
+        "location": "¶18 (the mean in electors)",
+        "supports": "Non-monotonic effect of constituency size."
+       }
+      ],
+      "gaps": [
+       "The text has no feedback loops: it never says how institutions, once adopted, reshape interests, parties or opinions over time.",
+       "It gives no time scale, rates or delays; 'immediately results' and 'in turn' are the only temporal markers.",
+       "It does not model how a majority coalition forms from overlapping interests, or how interests can shift or merge.",
+       "It does not say how reliable the filtering of representatives is over repeated elections, or whether representatives learn or become captured.",
+       "It does not model the national government as a possible site of faction, nor interaction between Union and State levels beyond one sentence.",
+       "It specifies no functional form or threshold for the size of the sphere."
+      ],
+      "analyst_extensions": [
+       {
+        "point": "Possible reinforcing loop: a majority that successfully oppresses a minority sets precedent and consolidates its coalition, which raises cohesion and makes further oppression easier (and may provoke counter-factional mobilization of the minority).",
+        "basis": "Analyst's reconstruction extending R4 and R5; not stated in the text."
+       },
+       {
+        "point": "Possible balancing loop: oppression of a minority raises distrust and instability, which may prompt institutional reform or defection from the majority coalition, lowering oppression.",
+        "basis": "Analyst's extension from the 'instability, injustice, and confusion' passage in ¶1; the text does not close this loop."
+       },
+       {
+        "point": "Possible feedback from institutions to interests: the extended republic may itself shape which interests form (for example, national commerce creating a dominant national interest), so interest number may not stay independent of the sphere or of policy.",
+        "basis": "Analyst's critique extending A4 in the first-order analysis and external political-economy knowledge; not in the text."
+       },
+       {
+        "point": "Delay and oscillation: with slow communication in the 1780s, coordination cost is high; falling communication costs over time would erode the sphere-size safeguard and could produce national majorities that form suddenly and then dissolve.",
+        "basis": "Analyst's extension from the 'communication checked by distrust' claim and external historical knowledge; not in the text."
+       },
+       {
+        "point": "Rough model: P(oppression) ≈ P(common motive across majority | N interests) × P(coordination | size, distrust), with both factors decreasing in sphere size up to a threshold at which the representative-knowledge cost (the 'mean') starts to bite.",
+        "basis": "Consistent with the first-order extension about a probability model; analyst's formalization, not in the text."
+       }
+      ],
+      "revision_notes": ""
+     },
+     "directives": [],
+     "upstream_changed": []
+    }
+   ],
+   "current": {
+    "presence": {
+     "level": "隐性",
+     "basis": "The essay has no explicit dynamic model, simulation or feedback loop. It does give located one-way generative chains: liberty + fallible reason + self-love → differing opinions; unequal faculties → unequal property → interests and parties (¶6–7); and scale → number of parties → probability of a majority forming and concerting (¶19). Madison also describes thresholds and conditions: impulse and opportunity must coincide, and distrust grows with the number whose concurrence is needed. These support a state-rule reconstruction of limited strength. The only near-feedback is the claim that moral and religious restraints weaken as numbers grow (¶12). No time-evolving loop is stated, so the presence is implicit.",
+     "quotes": [
+      "Liberty is to faction what air is to fire",
+      "the most powerful faction must be expected to prevail",
+      "If the impulse and the opportunity be suffered to coincide",
+      "Extend the sphere, and you take in a greater variety of parties and interests",
+      "communication is always checked by distrust in proportion to the number whose concurrence is necessary"
+     ]
+    },
+    "state_variables": [
+     {
+      "name": "自由",
+      "description": "Liberty to exercise reason and acquire property; the 'air' that sustains faction and is also essential to political life.",
+      "kind": "参数"
+     },
+     {
+      "name": "理性可错",
+      "description": "Fallibility of reason together with the tie between reason and self-love; treated as a fixed trait of human nature.",
+      "kind": "参数"
+     },
+     {
+      "name": "意见分歧",
+      "description": "Stock of differing opinions (religion, government, leaders) in society; passions attach to them.",
+      "kind": "存量"
+     },
+     {
+      "name": "才能差异",
+      "description": "Diversity and inequality of faculties for acquiring property, whose protection is 'the first object of government'.",
+      "kind": "参数"
+     },
+     {
+      "name": "财产不均",
+      "description": "Differing degrees and kinds of property held by citizens.",
+      "kind": "存量"
+     },
+     {
+      "name": "利益集团数",
+      "description": "Number of distinct interests and parties (landed, manufacturing, mercantile, moneyed, creditors, debtors).",
+      "kind": "存量"
+     },
+     {
+      "name": "共同激情",
+      "description": "A common passion or interest shared across a majority at the same time (the 'impulse').",
+      "kind": "存量"
+     },
+     {
+      "name": "社会规模",
+      "description": "Number of citizens and extent of territory (small republic, large republic, Union).",
+      "kind": "参数"
+     },
+     {
+      "name": "多数协同力",
+      "description": "Ability of a majority to discover its strength, communicate and act in unison (the 'opportunity').",
+      "kind": "感知/预期"
+     },
+     {
+      "name": "多数派暴政",
+      "description": "Flow of oppression of minority rights and sacrifice of the public good by a majority faction.",
+      "kind": "流量"
+     },
+     {
+      "name": "代表遴选",
+      "description": "Size of the pool of candidates and of the electorate, which shapes the chance of electing fit representatives.",
+      "kind": "存量"
+     },
+     {
+      "name": "代表质量",
+      "description": "Wisdom and patriotism of representatives, which refine public views.",
+      "kind": "存量"
+     },
+     {
+      "name": "制度不稳",
+      "description": "Instability, injustice and confusion in public councils, and distrust of public engagements.",
+      "kind": "存量"
+     }
+    ],
+    "rules": [
+     {
+      "id": "R1",
+      "rule": "Where liberty exists and reason is fallible and tied to self-love, differing opinions are formed and passions attach to them.",
+      "kind": "行为",
+      "source": "原文明示"
+     },
+     {
+      "id": "R2",
+      "rule": "Where government protects unequal faculties, unequal property follows, and this divides society into different interests and parties.",
+      "kind": "经济",
+      "source": "原文明示"
+     },
+     {
+      "id": "R3",
+      "rule": "Legislation on debts, trade and taxes pits interests against each other, and the legislators are themselves parties, so the most numerous or powerful faction prevails.",
+      "kind": "制度",
+      "source": "原文明示"
+     },
+     {
+      "id": "R4",
+      "rule": "Where a common impulse and the opportunity to act coincide in a majority, moral and religious motives cannot restrain it, and their efficacy falls as the number combined rises.",
+      "kind": "行为",
+      "source": "原文明示"
+     },
+     {
+      "id": "R5",
+      "rule": "In a small society there are fewer interests, so a majority is more often of one party; a smaller majority in a smaller compass concerts and executes oppression more easily.",
+      "kind": "制度",
+      "source": "原文明示"
+     },
+     {
+      "id": "R6",
+      "rule": "Extending the sphere adds parties and interests, making a common majority motive less probable and making it harder for those who share it to discover their strength and act in unison.",
+      "kind": "制度",
+      "source": "原文明示"
+     },
+     {
+      "id": "R7",
+      "rule": "Where unjust purposes are held, communication is checked by distrust in proportion to the number whose concurrence is necessary.",
+      "kind": "行为",
+      "source": "原文明示"
+     },
+     {
+      "id": "R8",
+      "rule": "Representatives are capped in number in large republics but not in proportion to the electorate, so a larger republic offers a wider choice; larger electorates make electoral intrigue harder.",
+      "kind": "制度",
+      "source": "原文明示"
+     },
+     {
+      "id": "R9",
+      "rule": "Local factions (sects, leaders, paper-money rage) are contained within their district or state because wider variety blocks the spread to the whole.",
+      "kind": "制度",
+      "source": "原文明示"
+     },
+     {
+      "id": "R10",
+      "rule": "Representation can invert if factious persons win office by intrigue; and too large a constituency makes representatives ignorant of local interests, while too small a one makes them parochial, so the effect is non-monotonic with a mean.",
+      "kind": "制度",
+      "source": "原文明示"
+     }
+    ],
+    "causal_links": [
+     {
+      "from": "自由",
+      "to": "意见分歧",
+      "polarity": "+",
+      "delay": "none",
+      "note": "Where liberty exists, fallible reason forms different opinions."
+     },
+     {
+      "from": "理性可错",
+      "to": "意见分歧",
+      "polarity": "+",
+      "delay": "none",
+      "note": "Fallibility and self-love make opinions and passions mutually attach."
+     },
+     {
+      "from": "自由",
+      "to": "才能差异",
+      "polarity": "+",
+      "delay": "none",
+      "note": "Liberty to exercise faculties lets differences appear and be protected."
+     },
+     {
+      "from": "才能差异",
+      "to": "财产不均",
+      "polarity": "+",
+      "delay": "long",
+      "note": "Protection of unequal faculties 'immediately results' in unequal property."
+     },
+     {
+      "from": "财产不均",
+      "to": "利益集团数",
+      "polarity": "+",
+      "delay": "short",
+      "note": "Property differences divide society into landed, mercantile, moneyed and other interests."
+     },
+     {
+      "from": "意见分歧",
+      "to": "利益集团数",
+      "polarity": "+",
+      "delay": "short",
+      "note": "Opinions and passions also form parties around religion, government and leaders."
+     },
+     {
+      "from": "社会规模",
+      "to": "利益集团数",
+      "polarity": "+",
+      "delay": "none",
+      "note": "Extending the sphere takes in a greater variety of parties and interests."
+     },
+     {
+      "from": "利益集团数",
+      "to": "共同激情",
+      "polarity": "-",
+      "delay": "none",
+      "note": "More distinct interests make it less probable that a majority shares one motive."
+     },
+     {
+      "from": "共同激情",
+      "to": "多数派暴政",
+      "polarity": "+",
+      "delay": "none",
+      "note": "Impulse plus opportunity produces oppression."
+     },
+     {
+      "from": "社会规模",
+      "to": "多数协同力",
+      "polarity": "-",
+      "delay": "none",
+      "note": "Larger numbers and territory raise the cost of discovering strength and acting together."
+     },
+     {
+      "from": "多数协同力",
+      "to": "多数派暴政",
+      "polarity": "+",
+      "delay": "none",
+      "note": "Opportunity to concert is needed to carry schemes into effect."
+     },
+     {
+      "from": "社会规模",
+      "to": "代表遴选",
+      "polarity": "+",
+      "delay": "none",
+      "note": "Larger republic gives a greater option of fit representatives and harder electoral practice."
+     },
+     {
+      "from": "代表遴选",
+      "to": "代表质量",
+      "polarity": "+",
+      "delay": "short",
+      "note": "Conditional on the proportion of fit characters not being lower."
+     },
+     {
+      "from": "代表质量",
+      "to": "多数派暴政",
+      "polarity": "-",
+      "delay": "none",
+      "note": "Wise representatives refine public views and resist partial considerations."
+     },
+     {
+      "from": "多数派暴政",
+      "to": "制度不稳",
+      "polarity": "+",
+      "delay": "short",
+      "note": "Majority oppression produces instability, injustice and loss of trust."
+     }
+    ],
+    "feedback_loops": [],
+    "dynamics": [
+     {
+      "scenario": "Small pure democracy with a common economic cleavage (e.g. debtors outnumber creditors)",
+      "trajectory": "A few interests exist, so a debtor majority forms quickly. Assembly in person gives immediate communication, so concert is easy. The majority passes debt-abolition or tax measures and the minority loses rights or property. Instability and distrust follow, and Madison says such democracies are 'short in their lives' and 'violent in their deaths'. No internal check slows this sequence.",
+      "emergent_effect": "The institution that equalizes political rights does not equalize passions or property; it concentrates the power of the majority and so invites oppression (Madison's critique of theoretical politicians)."
+     },
+     {
+      "scenario": "Extending the sphere from a State to the Union",
+      "trajectory": "Spatial extent and population grow, so more sects, sectional interests and leaders enter. A local flame of paper-money rage or sect zeal burns in one county or state but is contained by variety elsewhere. The chance of a common motive across a national majority falls, and even where one exists distrust and distance slow coordination. The national representative pool is wider and electoral intrigue is harder, so the quality of national councils improves. Madison states the effect as a probability, not a certainty.",
+      "emergent_effect": "Factions are not reduced in number; they are multiplied, and this multiplicity is itself the safeguard. Disorder is made protective."
+     },
+     {
+      "scenario": "Constituency enlarged too far (Madison's 'mean')",
+      "trajectory": "As electors multiply beyond the optimum, representatives become less acquainted with local circumstances and lesser interests. Quality gains from the wider choice are offset by loss of local knowledge. The federal division, with national interests at the Union level and local interests at the state level, is offered as the stable arrangement.",
+      "emergent_effect": "A benefit of scale reverses past a threshold, so the size effect is non-monotonic."
+     }
+    ],
+    "unintended_consequences": [
+     "Madison notes that representation can be inverted: men of factious tempers may win office by intrigue and then betray the people's interests, so a remedy against faction can become its instrument.",
+     "Madison notes that a minority faction under the republican principle may still 'clog the administration' and 'convulse the society', even though it cannot execute its violence through the forms of the Constitution.",
+     "Madison states that enlarging the electorate too much leaves representatives too little acquainted with local circumstances, a cost of the scale remedy."
+    ],
+    "leverage_points": [
+     {
+      "point": "Size of the sphere (number of citizens and territory)",
+      "why": "Madison treats it as the main controllable parameter. It shifts both the number of interests and the difficulty of coordination without touching the fixed causes of faction."
+     },
+     {
+      "point": "Representation scheme (number of representatives and size of constituency)",
+      "why": "It filters public views and sets the pool of candidates. Madison locates a mean between too few and too many, and the federal division of powers helps reach it."
+     },
+     {
+      "point": "Division of national versus local interests between Union and State legislatures",
+      "why": "It assigns great aggregate interests to the national level and local ones to the States, which keeps representatives acquainted with their constituents and limits the spread of local factions."
+     }
+    ],
+    "text_model_vs_reconstruction": "Madison's own model is a static comparative argument over institutional forms: it fixes human nature, then compares democracy, small republic and large republic in terms of how likely a majority is to share a motive and to act. It gives conditions and probabilities ('less probable', 'more difficult'), not time paths, stocks, flows or feedback. This reconstruction recasts the same claims as variables and one-way links, with a few thresholds (the 'mean') and a coincidence condition (impulse and opportunity), but it adds no loop, because the text states none. Any feedback, such as institutions reshaping interests over time, belongs to the analyst's extensions below.",
+    "summary": "The text operates at second order only implicitly. It offers one-way generative chains: liberty and fallible reason produce differing opinions; protected unequal faculties produce unequal property; property and opinion produce interests and parties; and scale determines how many interests there are and how hard it is for a majority to share a motive and concert. Oppression arises when impulse and opportunity coincide. The essay states no feedback loop and no time path, so no loops are recorded. The dynamics are comparative: the same fixed causes are run through three institutional forms (pure democracy, small republic, large republic or Union). Madison does note one threshold effect, the 'mean' in constituency size, and one reversal, the inversion of representation by intrigue.",
+    "text_engagement": {
+     "score": 0.35,
+     "note": "Implicit: causal mechanisms and thresholds are present and located, but there is no explicit dynamic model, no feedback and no time evolution; the logic is comparative-static."
+    },
+    "evidence": [
+     {
+      "quote": "ensues a division of the society into different interests and parties",
+      "location": "¶7 (diversity of faculties and property)",
+      "supports": "Chain from unequal faculties through property to interests and parties."
+     },
+     {
+      "quote": "The smaller the society, the fewer probably will be the distinct parties and interests composing it",
+      "location": "¶19 (the other point of difference: extent of territory)",
+      "supports": "Scale determines the number of interests and how easily a majority concerts."
+     },
+     {
+      "quote": "it will be more difficult for all who feel it to discover their own strength, and to act in unison",
+      "location": "¶19",
+      "supports": "Coordination difficulty rises with sphere size."
+     },
+     {
+      "quote": "communication is always checked by distrust in proportion to the number whose concurrence is necessary",
+      "location": "¶19",
+      "supports": "Rule linking number of participants to blocked communication."
+     },
+     {
+      "quote": "If the impulse and the opportunity be suffered to coincide",
+      "location": "¶12 (two means of controlling a majority)",
+      "supports": "Oppression requires both a shared motive and the opportunity to act."
+     },
+     {
+      "quote": "lose their efficacy in proportion to the number combined together",
+      "location": "¶12",
+      "supports": "Moral and religious restraints weaken with group size."
+     },
+     {
+      "quote": "The influence of factious leaders may kindle a flame within their particular States",
+      "location": "¶22 (local conflagrations)",
+      "supports": "Containment of local factions by wider variety."
+     },
+     {
+      "quote": "there is a mean, on both sides of which inconveniences will be found to lie",
+      "location": "¶18 (the mean in electors)",
+      "supports": "Non-monotonic effect of constituency size."
+     }
+    ],
+    "gaps": [
+     "The text has no feedback loops: it never says how institutions, once adopted, reshape interests, parties or opinions over time.",
+     "It gives no time scale, rates or delays; 'immediately results' and 'in turn' are the only temporal markers.",
+     "It does not model how a majority coalition forms from overlapping interests, or how interests can shift or merge.",
+     "It does not say how reliable the filtering of representatives is over repeated elections, or whether representatives learn or become captured.",
+     "It does not model the national government as a possible site of faction, nor interaction between Union and State levels beyond one sentence.",
+     "It specifies no functional form or threshold for the size of the sphere."
+    ],
+    "analyst_extensions": [
+     {
+      "point": "Possible reinforcing loop: a majority that successfully oppresses a minority sets precedent and consolidates its coalition, which raises cohesion and makes further oppression easier (and may provoke counter-factional mobilization of the minority).",
+      "basis": "Analyst's reconstruction extending R4 and R5; not stated in the text."
+     },
+     {
+      "point": "Possible balancing loop: oppression of a minority raises distrust and instability, which may prompt institutional reform or defection from the majority coalition, lowering oppression.",
+      "basis": "Analyst's extension from the 'instability, injustice, and confusion' passage in ¶1; the text does not close this loop."
+     },
+     {
+      "point": "Possible feedback from institutions to interests: the extended republic may itself shape which interests form (for example, national commerce creating a dominant national interest), so interest number may not stay independent of the sphere or of policy.",
+      "basis": "Analyst's critique extending A4 in the first-order analysis and external political-economy knowledge; not in the text."
+     },
+     {
+      "point": "Delay and oscillation: with slow communication in the 1780s, coordination cost is high; falling communication costs over time would erode the sphere-size safeguard and could produce national majorities that form suddenly and then dissolve.",
+      "basis": "Analyst's extension from the 'communication checked by distrust' claim and external historical knowledge; not in the text."
+     },
+     {
+      "point": "Rough model: P(oppression) ≈ P(common motive across majority | N interests) × P(coordination | size, distrust), with both factors decreasing in sphere size up to a threshold at which the representative-knowledge cost (the 'mean') starts to bite.",
+      "basis": "Consistent with the first-order extension about a probability model; analyst's formalization, not in the text."
+     }
+    ],
+    "revision_notes": ""
+   }
+  },
+  "3": {
+   "versions": [],
+   "skipped": {
+    "round": 0,
+    "presence": "缺席",
+    "reason": "The text does not discuss revising models or rules from data and error. The structure is fixed, and the recommended institutional design is not described as being updated by feedback. The opening cites 'known facts' as evidence, but it does not set up a learning mechanism.",
+    "quotes": []
+   },
+   "current": null
+  },
+  "4": {
+   "versions": [
+    {
+     "round": 1,
+     "output": {
+      "presence": {
+       "level": "缺席",
+       "basis": "Checked the whole essay for any place where Madison questions his own goal (securing the public good and private rights while keeping popular government), his definition of faction, who has the right to define 'public good', or his own position as an advocate (the closing urges zeal for Federalism). Nothing of this kind was found. Three passages come near but do not qualify. In ¶1 he concedes that the American constitutions have not obviated faction 'as effectually ... as was wished and expected'. That is a shortfall in institutional results, not a challenge to the goal. In ¶8 he says 'No man is allowed to be a judge in his own cause', but he applies it to legislators and never to himself or the Federalist project. In ¶19 he admits a 'mean' in the size of constituencies, which is a design trade-off inside the same objective. No located passage revises the goal, the framework or the observer, so fourth-order work in the text is absent.",
+       "quotes": []
+      },
+      "summary": "原文在本阶缺席. The essay never audits its own objective, its definition of faction, its right to define the public good, or its role as a ratification advocate; the closing is partisan. The method layer below is therefore the analyst's own reflexive work and not a reading of the text. Its main finding is that the implicit objective is to prevent majority oppression of rights (above all property rights) while keeping a popular form, and the three earlier analyses adopted that objective as their yardstick. Alternative objectives (responsiveness, durable protection of persistent minorities, institutional adaptability, civic quality) would rewrite the earlier orders from below. The audit of orders 0 to 3 finds no substantive distortion and no case of analyst content passed off as original text. It does find a few inconsistencies and one value-laden variable label, all minor, so the analysis is judged converged.",
+      "text_engagement": {
+       "score": 0,
+       "note": "Absent. The text is advocacy with a fixed goal; it contains limited self-criticism of institutional performance (¶1) and of design trade-offs (¶19), but no revision of goals, frameworks or the observer's position."
+      },
+      "evidence": [
+       {
+        "quote": "To secure the public good and private rights against the danger of such a faction, and at the same time to preserve the spirit and the form of popular government",
+        "location": "¶11",
+        "supports": "Locates the implicit objective function: block majority oppression of rights and the public good while keeping popular government. It is stated as given, never questioned."
+       },
+       {
+        "quote": "The protection of these faculties is the first object of government.",
+        "location": "¶6",
+        "supports": "Shows that protection of unequal faculties (and so of property) is treated as a first principle, which anchors the objective and makes property differences a fixed background."
+       },
+       {
+        "quote": "A rage for paper money, for an abolition of debts, for an equal division of property, or for any other improper or wicked project",
+        "location": "¶22",
+        "supports": "Shows the framing is loaded: policies a majority might legitimately seek are pre-labelled 'improper or wicked'. The author defines the problem and decides what counts as faction."
+       },
+       {
+        "quote": "No man is allowed to be a judge in his own cause",
+        "location": "¶8",
+        "supports": "The principle is applied to legislators and not to the author. This marks the point where reflexivity would begin but does not."
+       },
+       {
+        "quote": "whose wisdom may best discern the true interest of their country",
+        "location": "¶16",
+        "supports": "Definitional power over the 'true interest' is assigned to chosen representatives, with no account of who authorizes that definition."
+       },
+       {
+        "quote": "ought to be our zeal in cherishing the spirit and supporting the character of Federalists",
+        "location": "¶23",
+        "supports": "The author speaks as a partisan in a ratification campaign, a position the text itself does not examine."
+       },
+       {
+        "quote": "it would be an unwarrantable partiality, to contend that they have as effectually obviated the danger on this side, as was wished and expected",
+        "location": "¶1",
+        "supports": "Boundary case: a concession about institutional performance, not a revision of goals or framework."
+       }
+      ],
+      "gaps": [
+       "The text never asks whether preventing majority oppression is the right primary objective, or what it costs in responsiveness and reform capacity.",
+       "It does not say who decides what counts as 'justice', 'public good' or 'permanent and aggregate interests', although its definition of faction depends on them.",
+       "It does not turn its own 'judge in his own cause' principle on the author, the framers, or the propertied readers it addresses.",
+       "It does not discuss how the proposed Union would itself reshape interests and parties (performativity).",
+       "It never says who counts as a 'citizen', and the people subject to these arrangements but outside that term are not discussed.",
+       "It treats human nature, and so the causes of faction, as fixed and does not consider that institutions and the framing of the question could alter them."
+      ],
+      "analyst_extensions": [
+       {
+        "point": "Cost side of the scale remedy: the same fragmentation and coordination difficulty that obstructs an oppressive majority also obstructs a majority seeking legitimate reform (for example debt relief or redistribution). The design therefore has a status-quo bias. Whether that is a feature or a flaw depends on the chosen objective.",
+        "basis": "Analyst's reconstruction from ¶12 and ¶20 (coordination is made harder) combined with ¶22 (reform projects pre-labelled wicked); the text does not state this cost."
+       },
+       {
+        "point": "Performativity and irony: the essay is itself an act in a ratification campaign, and the Union it defends would shape which interests form and organize. Madison himself helped organize a party opposition within a few years of ratification, which is an instance of the 'faction' he sought to contain.",
+        "basis": "External historical knowledge (the Democratic-Republican party of the 1790s); not in the text."
+       },
+       {
+        "point": "A third-order reading of the Union is possible from outside the text: judge the Constitution by how well it detects and corrects its own failures (amendment, judicial review, electoral turnover) and not only by its ex ante ability to block majorities. The text offers no such mechanism.",
+        "basis": "Analyst's design suggestion, tied to the absence of order 3 in the text; it must not be read back into the original."
+       },
+       {
+        "point": "Test for a reflexive reading: ask whether the definition of faction would classify a group Madison favours (for example a creditor or landed minority acting to protect its interests) as a faction. If the answer is only 'sometimes', the definition is applied asymmetrically.",
+        "basis": "Analyst's audit device, derived from the definition in ¶2 and the examples in ¶8 and ¶22."
+       }
+      ],
+      "revision_notes": "",
+      "text_reflexivity": "原文缺席. Madison reflects on institutional performance (¶1) and design trade-offs (¶19), but not on the goal, the definition of faction, his own advocacy, or the effect of his proposal on the society it describes.",
+      "implicit_objective": "Prevent a majority from sacrificing the public good and the rights of others (above all property rights), while preserving the form of popular government and securing ratification of the Union. Located in ¶11 ('To secure the public good and private rights against the danger of such a faction ...') and ¶6 ('The protection of these faculties is the first object of government'). The first three analyses adopted this objective as their yardstick: their tests and falsifiers all measure how much majority oppression the design prevents.",
+      "objective_critique": "The objective is partial and was chosen by the author and the framers, who also write the definition that decides what counts as faction. Four problems follow. (1) It builds a harm into the definition ('adverse to the rights of other citizens'), so the problem is partly settled before the argument starts. (2) It values blocking bad majorities and does not weigh the cost of blocking good ones, so a reform-capacity or responsiveness objective would score the same design differently. (3) It treats the existing distribution of property as the baseline of 'rights', which favours holders of property over debtors and the propertyless. (4) It assigns the identification of the 'true interest' to representatives without asking who authorizes them. The objective may still be defensible, since protection against majority tyranny is a serious concern, but it is one choice among others and should be argued, not presumed.",
+      "alternative_objectives": [
+       {
+        "objective": "Equal political voice and responsiveness: let a majority that is stable and reasoned get policy enacted, with minority rights protected by procedure and not by fragmenting the majority.",
+        "beneficiaries": "Benefits non-propertied majorities, debtors and reform movements; may cost creditors and holders of concentrated property, and may expose minorities to majority measures.",
+        "ripple": "Order 1: the definition of faction changes, since a majority seeking redistribution is no longer automatically 'adverse to rights', and the disjunction of cures needs a third branch (reducing the causes by lowering inequality or widening participation). Order 2: add a variable for reform capacity, so the coordination obstacles of a large sphere count as a cost. Order 3 (not in the text) becomes relevant: the design would be judged by how well it incorporates feedback from citizens."
+       },
+       {
+        "objective": "Durable protection of persistent minorities, including those that no shifting coalition would defend.",
+        "beneficiaries": "Racial, religious and other minorities who are the target of stable cross-cutting majorities; may cost groups whose position relies on weak rights enforcement.",
+        "ripple": "Order 1: the weak link A4 (more interests means less oppression) becomes central, since diversity does not protect a minority that every coalition agrees to oppress. Order 2: the key variable becomes the overlap of cleavages and not the number of interests, and rights entrenchment (courts, constitutional limits) becomes a leverage point more important than sphere size."
+       },
+       {
+        "objective": "Institutional adaptability: a constitutional order that detects its own failures and revises its rules over time.",
+        "beneficiaries": "Future generations and groups who lose under the initial design; may cost those who benefit from a fixed settlement.",
+        "ripple": "Order 3, now absent from the text, becomes the main lens. Order 2 gains explicit feedback loops (institutions reshape interests). Order 1 evaluates the Union by its error-correction capacity and not by its ex ante filtering."
+       },
+       {
+        "objective": "Civic quality: cultivate shared civic identity, deliberation and education so that the causes of faction are partly reduced.",
+        "beneficiaries": "Citizens broadly, and civic institutions; may cost those who gain from polarized or apathetic publics.",
+        "ripple": "Order 1: the exhaustiveness of the two-branch disjunction is challenged, since reducing causes (without destroying liberty) is no longer excluded, and the claim that moral and religious motives cannot restrain majorities (¶12) becomes testable. Order 2: opinions and passions become endogenous to institutions."
+       }
+      ],
+      "stakeholders": [
+       {
+        "group": "Framers, ratification advocates and the author's own class",
+        "voice": "主导",
+        "interest": "Secure ratification of the Union and a design that protects the public good and property rights; the author is both analyst and advocate."
+       },
+       {
+        "group": "Chosen representatives / 'enlightened statesmen'",
+        "voice": "主导",
+        "interest": "Presented as the wise filter of public views (¶16), yet also as unreliable ('Enlightened statesmen will not always be at the helm', ¶9); they are described by others and do not speak."
+       },
+       {
+        "group": "Propertied interests (landed, manufacturing, mercantile, moneyed; creditors)",
+        "voice": "存在",
+        "interest": "Named as interests and examples (¶7, ¶8); the protection of their faculties and property is treated as the first object of government."
+       },
+       {
+        "group": "Debtors and the propertyless",
+        "voice": "微弱",
+        "interest": "Appear as parties in examples and as the source of projects called 'improper or wicked' (debt abolition, equal division of property, ¶22); their grievances are not argued in their own terms."
+       },
+       {
+        "group": "The people as a majority",
+        "voice": "存在",
+        "interest": "Cast as the principal threat (majority faction) and as the source of authority; the text values popular government but fears its majority."
+       },
+       {
+        "group": "Minorities (faction-targets and the 'weaker party')",
+        "voice": "微弱",
+        "interest": "Invoked as victims of majority oppression ('the rights of the minor party'), with protection achieved through fragmentation of majorities and not through their own voice; persistent minorities are not discussed."
+       },
+       {
+        "group": "State governments and their local interests",
+        "voice": "存在",
+        "interest": "Assigned local and particular interests under the federal division (¶19), and treated as more vulnerable to local factions than the Union."
+       },
+       {
+        "group": "Opponents of ratification",
+        "voice": "缺席",
+        "interest": "The essay names only 'adversaries to liberty' who exploit failures of popular governments (¶1); it does not present or answer opponents of the Constitution on their own terms."
+       },
+       {
+        "group": "People outside the term 'citizens' (those without political rights)",
+        "voice": "缺席",
+        "interest": "The text never says who counts as a citizen or who is excluded, so their stake in the problem it defines is absent."
+       },
+       {
+        "group": "Future generations",
+        "voice": "缺席",
+        "interest": "Bound by a design presented as settled; the text offers no way for them to contest the framing."
+       }
+      ],
+      "definitional_power": "Madison and the framers define the problem (faction, the public good, rights) and the remedy. Their legitimacy rests on three things: the appeal to 'considerate and virtuous citizens' who complain about instability (¶1), the claim that 'enlightened' representatives can 'best discern the true interest of their country' (¶16), and the advocacy purpose of persuading voters to ratify. The text never says who authorizes the standard of 'justice' or 'public good' that decides which groups count as factions. The people are asked to ratify a framing they did not draft, while elsewhere being treated as the source of danger.",
+      "observer_effects": [
+       "Text-located: by calling certain projects 'improper or wicked' (¶22), the author helps define what counts as faction, so the category partly reflects his judgment and is not a neutral description.",
+       "Text-located: the essay is a campaign document ('zeal ... supporting the character of Federalists', ¶23); its description of the problem and its proposed Union are produced in the same act of persuasion.",
+       "Text-located: the author applies 'no judge in his own cause' to legislators (¶8) and not to himself, although the framers and their readers are parties to the design they recommend.",
+       "Analysis-side: the earlier orders adopted Madison's yardstick (the prevention of majority oppression), so the test designs and falsifiers measure his outcome and not alternative outcomes; the analysis thereby helps reproduce his framing.",
+       "Analysis-side: the variable label 'majority tyranny' in the second-order model carries the author's valence; a neutral label (for example 'burden imposed by a majority on a minority') would reduce that effect.",
+       "Analysis-side: the earlier critiques use modern concepts (cross-cutting cleavages, persistent minorities) and external history; these are legitimate but are the analyst's lens, not the text's."
+      ],
+      "framing_blindspots": [
+       "Scope: who counts as a 'citizen', and who is subject to the arrangements without being counted.",
+       "Value: reform capacity and responsiveness are never weighed against protection from oppression.",
+       "Value: the existing distribution of property is taken as the baseline of 'rights'; its justice is not asked.",
+       "Definition: 'public good', 'justice' and 'permanent and aggregate interests' are used as standards without definition.",
+       "Mechanism: human nature and the causes of faction are fixed, and institutions are assumed not to reshape opinions or interests.",
+       "Scale: the national level is assumed to be less factious than the States, and national-level capture is not examined.",
+       "Time: the argument assumes 1780s conditions of communication, with no account of how falling coordination costs change the sphere-size safeguard.",
+       "Method: no empirical cases are named, so the claims about pure democracies and about corruption and electorate size are not checkable.",
+       "Alternatives: reducing the causes of faction by means short of destroying liberty (for example civic education, reduced inequality) is excluded by definition."
+      ],
+      "analysis_audit": [
+       {
+        "order": 0,
+        "issue": "The classification is sound: theoretical political science plus advocacy, with a fair confidence and a candid caveat. Two small inconsistencies remain. The order-2 score in the profile (0.45) is higher than the 0.35 later assigned in the second-order analysis, and a single figure should be used. The rationale for the absence of order 3 does not mention the ¶1 boundary passage (the gap between 'wished and expected' and actual results). That passage is not enough to count as a learning mechanism, but a reader should see why it was considered and set aside. The absence of order 4 is correctly judged; the statement that the author does not turn 'judge in his own cause' on himself is an analyst observation and is correctly bounded as such."
+       },
+       {
+        "order": 1,
+        "issue": "The proof reconstruction is thorough and keeps analyst content mostly separate. Three points need tightening. (a) The Adler critiques draw on external examples (Athens, Swiss cantons, Rome, slaveholding interests) without marking them as analyst-supplied. (b) The tests and falsifiers all measure majority oppression, which is the author's yardstick, and do not state that this is objective-dependent. (c) The verdict accepts the diagnosis of majority faction as 'well-argued within its definition' while the audit itself notes that the definition makes part of the conclusion analytic; the verdict should say that this acceptance is conditional. The hidden premises P17 and P18 are numbered like text propositions but correctly flagged as implicit premises."
+       },
+       {
+        "order": 2,
+        "issue": "The model keeps to what the text says (no feedback loops, honest empty array). Four small flaws. (a) The link from 才能差异 to 财产不均 is marked with a 'long' delay, whereas the text says property differences 'immediately result'. (b) The variable 多数派暴政 carries the author's value judgment. (c) The link from 自由 to 才能差异 is not stated in the text and should be marked as the analyst's reconstruction. (d) 多数协同力 is typed as 感知/预期, which fits poorly; a threshold-like capacity parameter fits better. The cost of the scale remedy (reduced responsiveness) is missing from the analyst extensions."
+       },
+       {
+        "order": 3,
+        "issue": "The absence judgment is justified: the text sets up no update mechanism and the Union is proposed once, ex ante. No analyst content was invented to fill the gap. The only caution is the ¶1 boundary passage noted above, which does not amount to a learning loop."
+       }
+      ],
+      "revision_directives": [
+       {
+        "target_order": 0,
+        "directive": "Use one consistent figure for second-order engagement (about 0.35 to 0.4) in the profile and the second-order analysis. In the rationale for the absence of order 3, add the ¶1 boundary passage ('as was wished and expected') and state in one sentence that a one-time recognition of a gap is not an update mechanism, so the judgment stays 缺席.",
+        "reason": "Remove a numerical inconsistency and document why the closest textual trace of learning was considered and set aside.",
+        "severity": "minor"
+       },
+       {
+        "target_order": 1,
+        "directive": "Mark external examples in the Adler critiques (Athens, Swiss cantons, Rome, slaveholding interests) as analyst-supplied knowledge. In the tests and the verdict, state that the falsifiers use the author's yardstick (majority oppression) and that the acceptance of the majority-faction diagnosis is conditional on the definition of faction.",
+        "reason": "Keep the boundary between text and analyst explicit and avoid silently adopting the author's objective as the test criterion.",
+        "severity": "minor"
+       },
+       {
+        "target_order": 2,
+        "directive": "Change the delay on the link 才能差异 → 财产不均 to 'short' or 'immediate' to match the text. Rename 多数派暴政 to a neutral label such as 'burden imposed by a majority on a minority'. Mark the link 自由 → 才能差异 as the analyst's reconstruction. Add an analyst extension on the reform-capacity cost of the scale remedy (the same coordination barriers also obstruct beneficial majorities).",
+        "reason": "Fix a mismatch with the quoted text, reduce value-laden labelling, and record a cost of the remedy that the model otherwise hides.",
+        "severity": "minor"
+       }
+      ],
+      "converged": true,
+      "open_questions": [
+       "Who should define 'public good', 'justice' and 'permanent and aggregate interests', and by what procedure, if the definition of faction depends on them?",
+       "Is protection against majority oppression a better primary objective than responsiveness to stable majorities, and how should the two be traded off?",
+       "Does fragmentation of interests protect persistent minorities, or does it only protect against shifting majorities, so that rights entrenchment is needed?",
+       "How much does a design based on slow communication and a large territory survive when coordination costs fall?",
+       "Who counts as a 'citizen' in the problem the text defines, and how would including those outside that term change the analysis of faction?",
+       "Can an advocate's framing of a problem be audited from inside the same argument, or does it require outside readers and opponents?",
+       "Should a constitutional design be judged by how well it filters majorities in advance, or by how well it detects and corrects its own failures?"
+      ]
+     },
+     "directives": [],
+     "upstream_changed": []
+    }
+   ],
+   "current": {
+    "presence": {
+     "level": "缺席",
+     "basis": "Checked the whole essay for any place where Madison questions his own goal (securing the public good and private rights while keeping popular government), his definition of faction, who has the right to define 'public good', or his own position as an advocate (the closing urges zeal for Federalism). Nothing of this kind was found. Three passages come near but do not qualify. In ¶1 he concedes that the American constitutions have not obviated faction 'as effectually ... as was wished and expected'. That is a shortfall in institutional results, not a challenge to the goal. In ¶8 he says 'No man is allowed to be a judge in his own cause', but he applies it to legislators and never to himself or the Federalist project. In ¶19 he admits a 'mean' in the size of constituencies, which is a design trade-off inside the same objective. No located passage revises the goal, the framework or the observer, so fourth-order work in the text is absent.",
+     "quotes": []
+    },
+    "summary": "原文在本阶缺席. The essay never audits its own objective, its definition of faction, its right to define the public good, or its role as a ratification advocate; the closing is partisan. The method layer below is therefore the analyst's own reflexive work and not a reading of the text. Its main finding is that the implicit objective is to prevent majority oppression of rights (above all property rights) while keeping a popular form, and the three earlier analyses adopted that objective as their yardstick. Alternative objectives (responsiveness, durable protection of persistent minorities, institutional adaptability, civic quality) would rewrite the earlier orders from below. The audit of orders 0 to 3 finds no substantive distortion and no case of analyst content passed off as original text. It does find a few inconsistencies and one value-laden variable label, all minor, so the analysis is judged converged.",
+    "text_engagement": {
+     "score": 0,
+     "note": "Absent. The text is advocacy with a fixed goal; it contains limited self-criticism of institutional performance (¶1) and of design trade-offs (¶19), but no revision of goals, frameworks or the observer's position."
+    },
+    "evidence": [
+     {
+      "quote": "To secure the public good and private rights against the danger of such a faction, and at the same time to preserve the spirit and the form of popular government",
+      "location": "¶11",
+      "supports": "Locates the implicit objective function: block majority oppression of rights and the public good while keeping popular government. It is stated as given, never questioned."
+     },
+     {
+      "quote": "The protection of these faculties is the first object of government.",
+      "location": "¶6",
+      "supports": "Shows that protection of unequal faculties (and so of property) is treated as a first principle, which anchors the objective and makes property differences a fixed background."
+     },
+     {
+      "quote": "A rage for paper money, for an abolition of debts, for an equal division of property, or for any other improper or wicked project",
+      "location": "¶22",
+      "supports": "Shows the framing is loaded: policies a majority might legitimately seek are pre-labelled 'improper or wicked'. The author defines the problem and decides what counts as faction."
+     },
+     {
+      "quote": "No man is allowed to be a judge in his own cause",
+      "location": "¶8",
+      "supports": "The principle is applied to legislators and not to the author. This marks the point where reflexivity would begin but does not."
+     },
+     {
+      "quote": "whose wisdom may best discern the true interest of their country",
+      "location": "¶16",
+      "supports": "Definitional power over the 'true interest' is assigned to chosen representatives, with no account of who authorizes that definition."
+     },
+     {
+      "quote": "ought to be our zeal in cherishing the spirit and supporting the character of Federalists",
+      "location": "¶23",
+      "supports": "The author speaks as a partisan in a ratification campaign, a position the text itself does not examine."
+     },
+     {
+      "quote": "it would be an unwarrantable partiality, to contend that they have as effectually obviated the danger on this side, as was wished and expected",
+      "location": "¶1",
+      "supports": "Boundary case: a concession about institutional performance, not a revision of goals or framework."
+     }
+    ],
+    "gaps": [
+     "The text never asks whether preventing majority oppression is the right primary objective, or what it costs in responsiveness and reform capacity.",
+     "It does not say who decides what counts as 'justice', 'public good' or 'permanent and aggregate interests', although its definition of faction depends on them.",
+     "It does not turn its own 'judge in his own cause' principle on the author, the framers, or the propertied readers it addresses.",
+     "It does not discuss how the proposed Union would itself reshape interests and parties (performativity).",
+     "It never says who counts as a 'citizen', and the people subject to these arrangements but outside that term are not discussed.",
+     "It treats human nature, and so the causes of faction, as fixed and does not consider that institutions and the framing of the question could alter them."
+    ],
+    "analyst_extensions": [
+     {
+      "point": "Cost side of the scale remedy: the same fragmentation and coordination difficulty that obstructs an oppressive majority also obstructs a majority seeking legitimate reform (for example debt relief or redistribution). The design therefore has a status-quo bias. Whether that is a feature or a flaw depends on the chosen objective.",
+      "basis": "Analyst's reconstruction from ¶12 and ¶20 (coordination is made harder) combined with ¶22 (reform projects pre-labelled wicked); the text does not state this cost."
+     },
+     {
+      "point": "Performativity and irony: the essay is itself an act in a ratification campaign, and the Union it defends would shape which interests form and organize. Madison himself helped organize a party opposition within a few years of ratification, which is an instance of the 'faction' he sought to contain.",
+      "basis": "External historical knowledge (the Democratic-Republican party of the 1790s); not in the text."
+     },
+     {
+      "point": "A third-order reading of the Union is possible from outside the text: judge the Constitution by how well it detects and corrects its own failures (amendment, judicial review, electoral turnover) and not only by its ex ante ability to block majorities. The text offers no such mechanism.",
+      "basis": "Analyst's design suggestion, tied to the absence of order 3 in the text; it must not be read back into the original."
+     },
+     {
+      "point": "Test for a reflexive reading: ask whether the definition of faction would classify a group Madison favours (for example a creditor or landed minority acting to protect its interests) as a faction. If the answer is only 'sometimes', the definition is applied asymmetrically.",
+      "basis": "Analyst's audit device, derived from the definition in ¶2 and the examples in ¶8 and ¶22."
+     }
+    ],
+    "revision_notes": "",
+    "text_reflexivity": "原文缺席. Madison reflects on institutional performance (¶1) and design trade-offs (¶19), but not on the goal, the definition of faction, his own advocacy, or the effect of his proposal on the society it describes.",
+    "implicit_objective": "Prevent a majority from sacrificing the public good and the rights of others (above all property rights), while preserving the form of popular government and securing ratification of the Union. Located in ¶11 ('To secure the public good and private rights against the danger of such a faction ...') and ¶6 ('The protection of these faculties is the first object of government'). The first three analyses adopted this objective as their yardstick: their tests and falsifiers all measure how much majority oppression the design prevents.",
+    "objective_critique": "The objective is partial and was chosen by the author and the framers, who also write the definition that decides what counts as faction. Four problems follow. (1) It builds a harm into the definition ('adverse to the rights of other citizens'), so the problem is partly settled before the argument starts. (2) It values blocking bad majorities and does not weigh the cost of blocking good ones, so a reform-capacity or responsiveness objective would score the same design differently. (3) It treats the existing distribution of property as the baseline of 'rights', which favours holders of property over debtors and the propertyless. (4) It assigns the identification of the 'true interest' to representatives without asking who authorizes them. The objective may still be defensible, since protection against majority tyranny is a serious concern, but it is one choice among others and should be argued, not presumed.",
+    "alternative_objectives": [
+     {
+      "objective": "Equal political voice and responsiveness: let a majority that is stable and reasoned get policy enacted, with minority rights protected by procedure and not by fragmenting the majority.",
+      "beneficiaries": "Benefits non-propertied majorities, debtors and reform movements; may cost creditors and holders of concentrated property, and may expose minorities to majority measures.",
+      "ripple": "Order 1: the definition of faction changes, since a majority seeking redistribution is no longer automatically 'adverse to rights', and the disjunction of cures needs a third branch (reducing the causes by lowering inequality or widening participation). Order 2: add a variable for reform capacity, so the coordination obstacles of a large sphere count as a cost. Order 3 (not in the text) becomes relevant: the design would be judged by how well it incorporates feedback from citizens."
+     },
+     {
+      "objective": "Durable protection of persistent minorities, including those that no shifting coalition would defend.",
+      "beneficiaries": "Racial, religious and other minorities who are the target of stable cross-cutting majorities; may cost groups whose position relies on weak rights enforcement.",
+      "ripple": "Order 1: the weak link A4 (more interests means less oppression) becomes central, since diversity does not protect a minority that every coalition agrees to oppress. Order 2: the key variable becomes the overlap of cleavages and not the number of interests, and rights entrenchment (courts, constitutional limits) becomes a leverage point more important than sphere size."
+     },
+     {
+      "objective": "Institutional adaptability: a constitutional order that detects its own failures and revises its rules over time.",
+      "beneficiaries": "Future generations and groups who lose under the initial design; may cost those who benefit from a fixed settlement.",
+      "ripple": "Order 3, now absent from the text, becomes the main lens. Order 2 gains explicit feedback loops (institutions reshape interests). Order 1 evaluates the Union by its error-correction capacity and not by its ex ante filtering."
+     },
+     {
+      "objective": "Civic quality: cultivate shared civic identity, deliberation and education so that the causes of faction are partly reduced.",
+      "beneficiaries": "Citizens broadly, and civic institutions; may cost those who gain from polarized or apathetic publics.",
+      "ripple": "Order 1: the exhaustiveness of the two-branch disjunction is challenged, since reducing causes (without destroying liberty) is no longer excluded, and the claim that moral and religious motives cannot restrain majorities (¶12) becomes testable. Order 2: opinions and passions become endogenous to institutions."
+     }
+    ],
+    "stakeholders": [
+     {
+      "group": "Framers, ratification advocates and the author's own class",
+      "voice": "主导",
+      "interest": "Secure ratification of the Union and a design that protects the public good and property rights; the author is both analyst and advocate."
+     },
+     {
+      "group": "Chosen representatives / 'enlightened statesmen'",
+      "voice": "主导",
+      "interest": "Presented as the wise filter of public views (¶16), yet also as unreliable ('Enlightened statesmen will not always be at the helm', ¶9); they are described by others and do not speak."
+     },
+     {
+      "group": "Propertied interests (landed, manufacturing, mercantile, moneyed; creditors)",
+      "voice": "存在",
+      "interest": "Named as interests and examples (¶7, ¶8); the protection of their faculties and property is treated as the first object of government."
+     },
+     {
+      "group": "Debtors and the propertyless",
+      "voice": "微弱",
+      "interest": "Appear as parties in examples and as the source of projects called 'improper or wicked' (debt abolition, equal division of property, ¶22); their grievances are not argued in their own terms."
+     },
+     {
+      "group": "The people as a majority",
+      "voice": "存在",
+      "interest": "Cast as the principal threat (majority faction) and as the source of authority; the text values popular government but fears its majority."
+     },
+     {
+      "group": "Minorities (faction-targets and the 'weaker party')",
+      "voice": "微弱",
+      "interest": "Invoked as victims of majority oppression ('the rights of the minor party'), with protection achieved through fragmentation of majorities and not through their own voice; persistent minorities are not discussed."
+     },
+     {
+      "group": "State governments and their local interests",
+      "voice": "存在",
+      "interest": "Assigned local and particular interests under the federal division (¶19), and treated as more vulnerable to local factions than the Union."
+     },
+     {
+      "group": "Opponents of ratification",
+      "voice": "缺席",
+      "interest": "The essay names only 'adversaries to liberty' who exploit failures of popular governments (¶1); it does not present or answer opponents of the Constitution on their own terms."
+     },
+     {
+      "group": "People outside the term 'citizens' (those without political rights)",
+      "voice": "缺席",
+      "interest": "The text never says who counts as a citizen or who is excluded, so their stake in the problem it defines is absent."
+     },
+     {
+      "group": "Future generations",
+      "voice": "缺席",
+      "interest": "Bound by a design presented as settled; the text offers no way for them to contest the framing."
+     }
+    ],
+    "definitional_power": "Madison and the framers define the problem (faction, the public good, rights) and the remedy. Their legitimacy rests on three things: the appeal to 'considerate and virtuous citizens' who complain about instability (¶1), the claim that 'enlightened' representatives can 'best discern the true interest of their country' (¶16), and the advocacy purpose of persuading voters to ratify. The text never says who authorizes the standard of 'justice' or 'public good' that decides which groups count as factions. The people are asked to ratify a framing they did not draft, while elsewhere being treated as the source of danger.",
+    "observer_effects": [
+     "Text-located: by calling certain projects 'improper or wicked' (¶22), the author helps define what counts as faction, so the category partly reflects his judgment and is not a neutral description.",
+     "Text-located: the essay is a campaign document ('zeal ... supporting the character of Federalists', ¶23); its description of the problem and its proposed Union are produced in the same act of persuasion.",
+     "Text-located: the author applies 'no judge in his own cause' to legislators (¶8) and not to himself, although the framers and their readers are parties to the design they recommend.",
+     "Analysis-side: the earlier orders adopted Madison's yardstick (the prevention of majority oppression), so the test designs and falsifiers measure his outcome and not alternative outcomes; the analysis thereby helps reproduce his framing.",
+     "Analysis-side: the variable label 'majority tyranny' in the second-order model carries the author's valence; a neutral label (for example 'burden imposed by a majority on a minority') would reduce that effect.",
+     "Analysis-side: the earlier critiques use modern concepts (cross-cutting cleavages, persistent minorities) and external history; these are legitimate but are the analyst's lens, not the text's."
+    ],
+    "framing_blindspots": [
+     "Scope: who counts as a 'citizen', and who is subject to the arrangements without being counted.",
+     "Value: reform capacity and responsiveness are never weighed against protection from oppression.",
+     "Value: the existing distribution of property is taken as the baseline of 'rights'; its justice is not asked.",
+     "Definition: 'public good', 'justice' and 'permanent and aggregate interests' are used as standards without definition.",
+     "Mechanism: human nature and the causes of faction are fixed, and institutions are assumed not to reshape opinions or interests.",
+     "Scale: the national level is assumed to be less factious than the States, and national-level capture is not examined.",
+     "Time: the argument assumes 1780s conditions of communication, with no account of how falling coordination costs change the sphere-size safeguard.",
+     "Method: no empirical cases are named, so the claims about pure democracies and about corruption and electorate size are not checkable.",
+     "Alternatives: reducing the causes of faction by means short of destroying liberty (for example civic education, reduced inequality) is excluded by definition."
+    ],
+    "analysis_audit": [
+     {
+      "order": 0,
+      "issue": "The classification is sound: theoretical political science plus advocacy, with a fair confidence and a candid caveat. Two small inconsistencies remain. The order-2 score in the profile (0.45) is higher than the 0.35 later assigned in the second-order analysis, and a single figure should be used. The rationale for the absence of order 3 does not mention the ¶1 boundary passage (the gap between 'wished and expected' and actual results). That passage is not enough to count as a learning mechanism, but a reader should see why it was considered and set aside. The absence of order 4 is correctly judged; the statement that the author does not turn 'judge in his own cause' on himself is an analyst observation and is correctly bounded as such."
+     },
+     {
+      "order": 1,
+      "issue": "The proof reconstruction is thorough and keeps analyst content mostly separate. Three points need tightening. (a) The Adler critiques draw on external examples (Athens, Swiss cantons, Rome, slaveholding interests) without marking them as analyst-supplied. (b) The tests and falsifiers all measure majority oppression, which is the author's yardstick, and do not state that this is objective-dependent. (c) The verdict accepts the diagnosis of majority faction as 'well-argued within its definition' while the audit itself notes that the definition makes part of the conclusion analytic; the verdict should say that this acceptance is conditional. The hidden premises P17 and P18 are numbered like text propositions but correctly flagged as implicit premises."
+     },
+     {
+      "order": 2,
+      "issue": "The model keeps to what the text says (no feedback loops, honest empty array). Four small flaws. (a) The link from 才能差异 to 财产不均 is marked with a 'long' delay, whereas the text says property differences 'immediately result'. (b) The variable 多数派暴政 carries the author's value judgment. (c) The link from 自由 to 才能差异 is not stated in the text and should be marked as the analyst's reconstruction. (d) 多数协同力 is typed as 感知/预期, which fits poorly; a threshold-like capacity parameter fits better. The cost of the scale remedy (reduced responsiveness) is missing from the analyst extensions."
+     },
+     {
+      "order": 3,
+      "issue": "The absence judgment is justified: the text sets up no update mechanism and the Union is proposed once, ex ante. No analyst content was invented to fill the gap. The only caution is the ¶1 boundary passage noted above, which does not amount to a learning loop."
+     }
+    ],
+    "revision_directives": [
+     {
+      "target_order": 0,
+      "directive": "Use one consistent figure for second-order engagement (about 0.35 to 0.4) in the profile and the second-order analysis. In the rationale for the absence of order 3, add the ¶1 boundary passage ('as was wished and expected') and state in one sentence that a one-time recognition of a gap is not an update mechanism, so the judgment stays 缺席.",
+      "reason": "Remove a numerical inconsistency and document why the closest textual trace of learning was considered and set aside.",
+      "severity": "minor"
+     },
+     {
+      "target_order": 1,
+      "directive": "Mark external examples in the Adler critiques (Athens, Swiss cantons, Rome, slaveholding interests) as analyst-supplied knowledge. In the tests and the verdict, state that the falsifiers use the author's yardstick (majority oppression) and that the acceptance of the majority-faction diagnosis is conditional on the definition of faction.",
+      "reason": "Keep the boundary between text and analyst explicit and avoid silently adopting the author's objective as the test criterion.",
+      "severity": "minor"
+     },
+     {
+      "target_order": 2,
+      "directive": "Change the delay on the link 才能差异 → 财产不均 to 'short' or 'immediate' to match the text. Rename 多数派暴政 to a neutral label such as 'burden imposed by a majority on a minority'. Mark the link 自由 → 才能差异 as the analyst's reconstruction. Add an analyst extension on the reform-capacity cost of the scale remedy (the same coordination barriers also obstruct beneficial majorities).",
+      "reason": "Fix a mismatch with the quoted text, reduce value-laden labelling, and record a cost of the remedy that the model otherwise hides.",
+      "severity": "minor"
+     }
+    ],
+    "converged": true,
+    "open_questions": [
+     "Who should define 'public good', 'justice' and 'permanent and aggregate interests', and by what procedure, if the definition of faction depends on them?",
+     "Is protection against majority oppression a better primary objective than responsiveness to stable majorities, and how should the two be traded off?",
+     "Does fragmentation of interests protect persistent minorities, or does it only protect against shifting majorities, so that rights entrenchment is needed?",
+     "How much does a design based on slow communication and a large territory survive when coordination costs fall?",
+     "Who counts as a 'citizen' in the problem the text defines, and how would including those outside that term change the analysis of faction?",
+     "Can an advocate's framing of a problem be audited from inside the same argument, or does it require outside readers and opponents?",
+     "Should a constitutional design be judged by how well it filters majorities in advance, or by how well it detects and corrects its own failures?"
+    ]
+   }
+  }
+ },
+ "rounds": [
+  {
+   "round": 1,
+   "converged": true,
+   "directives": [
+    {
+     "target_order": 0,
+     "directive": "Use one consistent figure for second-order engagement (about 0.35 to 0.4) in the profile and the second-order analysis. In the rationale for the absence of order 3, add the ¶1 boundary passage ('as was wished and expected') and state in one sentence that a one-time recognition of a gap is not an update mechanism, so the judgment stays 缺席.",
+     "reason": "Remove a numerical inconsistency and document why the closest textual trace of learning was considered and set aside.",
+     "severity": "minor"
+    },
+    {
+     "target_order": 1,
+     "directive": "Mark external examples in the Adler critiques (Athens, Swiss cantons, Rome, slaveholding interests) as analyst-supplied knowledge. In the tests and the verdict, state that the falsifiers use the author's yardstick (majority oppression) and that the acceptance of the majority-faction diagnosis is conditional on the definition of faction.",
+     "reason": "Keep the boundary between text and analyst explicit and avoid silently adopting the author's objective as the test criterion.",
+     "severity": "minor"
+    },
+    {
+     "target_order": 2,
+     "directive": "Change the delay on the link 才能差异 → 财产不均 to 'short' or 'immediate' to match the text. Rename 多数派暴政 to a neutral label such as 'burden imposed by a majority on a minority'. Mark the link 自由 → 才能差异 as the analyst's reconstruction. Add an analyst extension on the reform-capacity cost of the scale remedy (the same coordination barriers also obstruct beneficial majorities).",
+     "reason": "Fix a mismatch with the quoted text, reduce value-laden labelling, and record a cost of the remedy that the model otherwise hides.",
+     "severity": "minor"
+    }
+   ],
+   "revised_orders": [],
+   "stop_reason": "四阶判定已收敛"
+  }
+ ],
+ "synthesis": {
+  "executive_summary": "The Federalist No. 10 is a theoretical-political-science essay that doubles as ratification advocacy. It asks how popular government can control the violence of faction, above all majority faction, without destroying liberty or the popular form. Its strength is at the first order: it defines faction, splits the cures into removing causes or controlling effects, eliminates the first branch, and argues that a large representative republic (the Union) does better than a pure democracy or a small republic. At the second order it is implicit: it gives one-way generative chains (liberty and fallible reason, then opinions and unequal property, then interests, then the chance that a majority forms and coordinates) and a threshold (the 'mean' in constituency size), but no feedback loop and no time path. The third order (learning from error) and the fourth order (auditing its own goal, definition and advocacy) are absent from the text. Soundness is weaker than validity: the disjunction of cures is assumed exhaustive, the definition of faction builds in contested standards of 'rights' and 'permanent interests', the wise-representative premise sits uneasily with the distrust of legislators, and the interest-multiplication argument is silent on cross-cutting coalitions and persistent minorities. The reflexive layer, which is the analyst's own work and not a reading of the text, finds that the essay's yardstick (preventing majority oppression, above all of property rights) is one objective among several. The analysis converged after one round with only minor corrections.",
+  "order_structure_verdict": "First order explicit and dominant; second order implicit (comparative-static causal chains, no feedback); third and fourth orders absent from the text, with the fourth-order audit supplied by the analyst.",
+  "order_matrix": [
+   {
+    "order": 0,
+    "presence": "显性",
+    "text_strength": 0.85,
+    "key_finding": "Theoretical political science fused with ratification advocacy (confidence 0.85). The central question is how to control majority faction while keeping popular government, and the thesis is that the causes cannot be removed, so only effects can be controlled, best by a large representative republic."
+   },
+   {
+    "order": 1,
+    "presence": "显性",
+    "text_strength": 0.85,
+    "key_finding": "A proof-like architecture of definition, exhaustive disjunction, elimination and scale argument, mostly valid but only moderately sound. The weak points are the assumed exhaustiveness of the cures, the definition that makes part of the conclusion analytic, the tension between distrust of legislators and trust in representatives, and the untested claim that more interests mean less oppression."
+   },
+   {
+    "order": 2,
+    "presence": "隐性",
+    "text_strength": 0.35,
+    "key_finding": "Located one-way generative chains and a threshold (the 'mean' in constituency size) but no feedback loops, so the model is comparative-static: the same fixed human nature is run through democracy, small republic and Union. The main lever is the size of the sphere."
+   },
+   {
+    "order": 3,
+    "presence": "缺席",
+    "text_strength": 0,
+    "key_finding": "原文缺席"
+   },
+   {
+    "order": 4,
+    "presence": "缺席",
+    "text_strength": 0,
+    "key_finding": "原文缺席. The text never questions its goal, its definition of faction, who defines the public good, or its own advocacy. The analyst-side audit identifies the implicit objective and four alternatives, but these are not findings about the text."
+   }
+  ],
+  "cross_order_insights": [
+   {
+    "insight": "The first-order weak spots and the second-order model share one root: both treat human nature and the causes of faction as fixed parameters. This is why the disjunction of cures excludes partial reduction of causes (order 1) and why the model has no loop from institutions back to opinions and interests (order 2). A single premise about fixity produces both the missing third branch and the missing feedback.",
+    "orders": [
+     1,
+     2
+    ]
+   },
+   {
+    "insight": "The strongest link in the argument (A4, more interests means less probable majority) is exactly where the second-order model is thinnest. It treats the number of interests as independent of their overlap and of the institution itself. A proof-level doubt about cross-cutting coalitions and persistent minorities and a model-level gap about the endogeneity of interests are the same problem seen at two orders.",
+    "orders": [
+     1,
+     2
+    ]
+   },
+   {
+    "insight": "The absence of the fourth order explains why the first-order definition goes unexamined. Because the objective (preventing majority oppression of rights) is never audited, it enters the definition of faction as 'adverse to the rights of other citizens', and part of the conclusion is settled before the argument starts. A text that only proves treats its goal as an unquestionable premise.",
+    "orders": [
+     1,
+     4
+    ]
+   },
+   {
+    "insight": "The absence of the third order and the design's status-quo bias are connected. The remedy works ex ante by filtering and fragmenting majorities, with no mechanism for detecting and correcting its own failures; and the same coordination barriers that block an oppressive majority also block a majority seeking legitimate reform. Which of these is a feature depends on the order-4 objective chosen.",
+    "orders": [
+     2,
+     3,
+     4
+    ]
+   },
+   {
+    "insight": "The essay's own 'no man a judge in his own cause' principle, which drives the first-order argument against interested legislators, applies to its author and framers as parties to the design, but the text never turns it on them. Only a cross-order reading (order 1 argument, order 4 absence) shows the principle's reach stopping at the author.",
+    "orders": [
+     1,
+     4
+    ]
+   }
+  ],
+  "tensions": [
+   "Order 1 internal: legislators are self-interested parties whom statesmen cannot be relied on to restrain (¶8–9), yet representatives are said to be wiser and more patriotic (¶15–16). The text needs an unstated electoral-filter premise to reconcile them.",
+   "Order 1 versus order 2: the first-order claim that the Union beats the States holds only if interests stay independent of the sphere; the second-order view that institutions may shape which interests form (e.g. a dominant national interest) would weaken it.",
+   "Order 2 versus order 4: the size-of-sphere lever lowers the probability of oppressive majorities, but under an objective of responsiveness it also lowers the probability of legitimate reform, so the same mechanism is a virtue or a cost depending on the chosen goal.",
+   "Order 1 versus order 4: the diagnosis that majority faction is the main danger is well argued within the definition, but the definition embeds the author's standards, so the diagnosis is conditional and not independent support for the objective.",
+   "Order 0 versus order 1: the text presents itself as proof-like and neutral, yet it is a ratification campaign piece, and loaded examples ('improper or wicked' projects) presuppose the conclusion."
+  ],
+  "evolution_story": "The analysis converged in a single reflexive round (stop reason: fourth-order judgment converged). No order was overturned: the classification, the first-order reconstruction and the absence of orders 3 and 4 were confirmed, and no analyst content was found passed off as original text. The audit produced three minor directives. At order 0, unify the second-order engagement figure (0.45 in the profile versus 0.35 in the analysis, about 0.35 to 0.4) and document why the ¶1 passage ('as was wished and expected') was considered and set aside as a learning mechanism. At order 1, mark external examples (Athens, Swiss cantons, Rome, slaveholding interests) as analyst-supplied, and state that the falsifiers use the author's yardstick and that accepting the majority-faction diagnosis is conditional on the definition. At order 2, fix the delay on the faculties-to-property link to match 'immediately results', neutralize the label 'majority tyranny', mark the liberty-to-faculties link as reconstruction, and add the reform-capacity cost of the scale remedy. The iteration history records no revised orders, so these are residual corrections for the reader to apply and are not reflected in the earlier sections. The main strengthening was the discovery, at the fourth order, that the earlier tests had silently adopted Madison's objective as their yardstick.",
+  "reading_questions": [
+   {
+    "order": 0,
+    "question": "Which sentences read as demonstration, and which as appeals to the ratification campaign (e.g. the closing about pleasure and pride in being republicans)? Does the persuasive purpose change how you weigh the proofs?"
+   },
+   {
+    "order": 1,
+    "question": "Look at the definition of faction in ¶2: who decides what is 'adverse to the rights of other citizens' or to 'permanent and aggregate interests'? Would a creditor minority protecting its interests count as a faction?"
+   },
+   {
+    "order": 1,
+    "question": "In ¶8–9 legislators are interested judges whom statesmen cannot restrain; in ¶15–16 representatives are wiser than the people. What premise, if any, reconciles them?"
+   },
+   {
+    "order": 1,
+    "question": "In ¶19, does 'extend the sphere' protect against a majority united on one cleavage, or only against majorities that must be assembled from many interests?"
+   },
+   {
+    "order": 2,
+    "question": "Find where the text states causal chains and where it only asserts probabilities ('less probable', 'more difficult'). Which links would a feedback from institutions to interests change?"
+   },
+   {
+    "order": 2,
+    "question": "The 'mean' in ¶18 shows a benefit that reverses past a threshold. Does the same non-monotonicity apply to the size of the sphere itself?"
+   },
+   {
+    "order": 3,
+    "question": "Does the essay say how the Union should be revised if the expected safeguards fail? What would a reader need to add to treat the Constitution as correctable?"
+   },
+   {
+    "order": 4,
+    "question": "Who is absent from the problem as framed (those who are not 'citizens', debtors in their own voice, future generations, opponents of ratification), and how would the argument change if they were included?"
+   },
+   {
+    "order": 4,
+    "question": "If the goal were responsiveness to stable majorities and not protection from them, which of Madison's remedies would become costs?"
+   }
+  ],
+  "next_actions": [
+   "Read the Anti-Federalist counterarguments (e.g. Brutus No. 1 and the 'Centinel' and 'Federal Farmer' letters) as a control text on the claim that a large republic is safer, and note where they supply the opponent voices the essay omits.",
+   "Read Federalist No. 51 (checks and balances, 'ambition must be made to counteract ambition') and No. 63–64 to see how Madison and others treat the filter of representatives and the problem of national-level faction.",
+   "Test the size-and-diversity claim empirically: compare polities by a measure of cross-cutting cleavages (effective number of parties, overlap of religious, class and ethnic divisions) against majority-imposed rights violations, controlling for courts and wealth.",
+   "Survey direct-democratic cases (Swiss Landsgemeinde, New England town meetings, Athens) to check the 'short and violent' generalization, and code them against comparable representative regimes.",
+   "Read Dahl (A Preface to Democratic Theory) and Lijphart on consensus versus majoritarian designs for the reform-capacity trade-off and for the status-quo bias of fragmentation.",
+   "Check Madison's later change in position (the 1790s party opposition) and his Notes on Vices of the Political System for evidence of how his view of faction developed.",
+   "Apply the audit device from the fourth order: list examples Madison treats as factions and examples he treats as legitimate interests, and check whether the definition is applied symmetrically.",
+   "Apply the pending corrections from the iteration history (the order 0 figure, order 1 labelling of analyst-supplied examples, order 2 label and delay fixes) before the report is circulated, since they were not incorporated into the earlier sections."
+  ]
+ },
+ "usage": {
+  "input_tokens": 12,
+  "output_tokens": 41992,
+  "cache_read_input_tokens": 40212,
+  "cache_creation_input_tokens": 106629,
+  "calls": 5,
+  "equiv_cost_usd": 0.850482
+ }
+}

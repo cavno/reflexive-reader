@@ -1,0 +1,30 @@
+[Unit]
+Description=Reflexive Reader (五阶反身阅读器)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=reflexive
+Group=reflexive
+WorkingDirectory=/opt/reflexive-reader
+# .env 由程序自行读取；这里只指定监听地址（仅本机，由 Nginx 对外）
+Environment=PYTHONUNBUFFERED=1
+# 剖析记录存放位置（与程序目录分离：升级/重装程序不会影响记录）。
+# StateDirectory 让 systemd 自动创建 /var/lib/reflexive-reader 并交给 User 所有
+Environment=DATA_DIR=/var/lib/reflexive-reader
+StateDirectory=reflexive-reader
+# 服务端 PDF 导出用的 Chromium 位置（安装脚本 WITH_PDF=1 时装在这里；没装则网页改用浏览器打印）
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/reflexive-reader/.playwright
+# 只能单进程运行（任务状态在进程内存中），不要添加 --workers
+ExecStart=/opt/reflexive-reader/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5
+# 基本加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/var/lib/reflexive-reader
+
+[Install]
+WantedBy=multi-user.target

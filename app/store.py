@@ -1,0 +1,486 @@
+"""任务存储：磁盘 JSON（<DATA_DIR>/jobs/<id>.json）+ 原文库（<DATA_DIR>/sources/<原文指纹>.txt）+ 内存摘要索引。
+
+- 数据目录默认在程序目录之外（见 config._default_data_dir），升级、换目录都不会丢失记录；
+  首次启动时会自动把旧版本放在“程序目录/data/jobs”下的记录复制过来（只做一次，不删除旧文件）。
+- 启动时只为每条记录建立摘要索引（index.json 缓存，按文件 mtime/大小校验），完整报告按需读取并做
+  LRU 缓存：记录成百上千条时也不会占满内存。
+- 列表接口会检测 jobs 目录的变化：用命令行导入、或手工拷入的记录，刷新网页即可看到。
+- 原文按“原文指纹”（doc_hash）存一份：同一原文被多个模型剖析、或被重复导入时只占一份空间；
+  任何一条记录（如从 Markdown 导入、本身不带原文的记录）只要指纹相同，就能用这份原文重新剖析。
+  旧版本的 jobs/<id>.txt 仍然照常读取（不做强制迁移，降级回旧版本也不受影响）。
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+import shutil
+import threading
+import time
+import uuid
+from collections import OrderedDict
+from pathlib import Path
+
+from .config import ROOT, settings
+from .library import ID_RE, VISIBILITIES, LibraryError, apply_library_patch, doc_hash, export_zip, summarize, validate_job
+
+JOBS_DIR = settings.data_dir / "jobs"
+JOBS_DIR.mkdir(parents=True, exist_ok=True)
+SOURCES_DIRNAME = "sources"
+HASH_RE = re.compile(r"^[0-9a-f]{16}$")
+EXAMPLES_DIR = ROOT / "examples"
+LEGACY_DIRS = [ROOT / "data" / "jobs"]
+INDEX_VERSION = 4  # 3：摘要新增 doc_hash / structure / presence / error_kind；4：新增 visibility
+LIVE = ("queued", "running")
+
+
+def now() -> float:
+    return round(time.time(), 3)
+
+
+def new_id() -> str:
+    return time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+
+
+class JobStore:
+    CACHE_SIZE = 24
+
+    def __init__(self, jobs_dir: Path = JOBS_DIR) -> None:
+        self.dir = Path(jobs_dir)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.index_file = self.dir.parent / "index.json"
+        self.sources = self.dir.parent / SOURCES_DIRNAME   # 原文库：<指纹>.txt
+        self.sources.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._index: dict[str, dict] = {}        # id -> 摘要
+        self._stats: dict[str, tuple] = {}       # id -> (mtime_ns, size)，用于识别外部改动
+        self._examples: dict[str, dict] = {}     # 内置示例（只读）
+        self._live: dict[str, dict] = {}         # 运行中的任务常驻内存
+        self._cache: OrderedDict[str, dict] = OrderedDict()
+        self._cancel: set[str] = set()
+        self._dir_mtime = 0
+        self.migrated = self._migrate_legacy()
+        self._load()
+
+    # ---------------------------------------------------------------- 迁移 / 加载
+    def _migrate_legacy(self) -> int:
+        """把旧版本“程序目录/data/jobs”中的记录复制到新的数据目录（每个旧目录只迁移一次）。"""
+        count = 0
+        for legacy in LEGACY_DIRS:
+            try:
+                if not legacy.is_dir() or legacy.resolve() == self.dir.resolve():
+                    continue
+            except OSError:
+                continue
+            marker = self.dir.parent / f".migrated-{hashlib.md5(str(legacy.resolve()).encode()).hexdigest()[:10]}"
+            if marker.exists():
+                continue
+            for src in legacy.iterdir():
+                if src.suffix in (".json", ".txt") and not (self.dir / src.name).exists():
+                    try:
+                        shutil.copy2(src, self.dir / src.name)
+                        count += src.suffix == ".json"
+                    except OSError:
+                        pass
+            try:
+                marker.write_text(f"{legacy}\n", encoding="utf-8")
+            except OSError:
+                pass
+        return count
+
+    @staticmethod
+    def _read(path: Path) -> dict | None:
+        try:
+            job = json.loads(path.read_text(encoding="utf-8"))
+            return job if isinstance(job, dict) and job.get("id") else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _stat(self, path: Path) -> tuple:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+
+    def _load(self) -> None:
+        for path in sorted(EXAMPLES_DIR.glob("*.report.json")):
+            job = self._read(path)
+            if job:
+                job["example"] = True
+                self._backfill_hash(job, path.with_name(f"{job['id']}.txt"))
+                self._examples[job["id"]] = job
+                self._index[job["id"]] = summarize(job)
+        cached: dict = {}
+        try:
+            raw = json.loads(self.index_file.read_text(encoding="utf-8"))
+            if raw.get("version") == INDEX_VERSION:
+                cached = raw.get("items") or {}
+        except Exception:  # noqa: BLE001
+            pass
+        self._scan(cached)
+        self._write_index()
+
+    def _scan(self, cached: dict | None = None) -> bool:
+        """同步磁盘与索引：新增/变动的文件重新读取，被删除的文件移出索引。返回是否有变化。"""
+        cached = cached or {}
+        changed = False
+        seen: set[str] = set()
+        for path in self.dir.glob("*.json"):
+            jid = path.stem
+            if path.name.endswith(".tmp") or jid in self._examples:
+                continue
+            try:
+                stat = self._stat(path)
+            except OSError:
+                continue
+            seen.add(jid)
+            if self._stats.get(jid) == stat and jid in self._index:
+                continue
+            ent = cached.get(jid)
+            if ent and tuple(ent.get("stat") or ()) == stat and (ent.get("sum") or {}).get("status") not in LIVE:
+                self._index[jid], self._stats[jid] = ent["sum"], stat
+                continue
+            if jid in self._live:  # 本进程正在写入的任务，以内存为准
+                self._stats[jid] = stat
+                continue
+            job = self._read(path)
+            if not job:
+                continue
+            if job.get("id") != jid:
+                job["id"] = jid
+            dirty = self._backfill_hash(job, self.dir / f"{jid}.txt")
+            if job.get("status") in LIVE:
+                job["status"], job["error"] = "error", "服务重启时任务中断。"
+                dirty = True
+            if dirty:
+                self._write(job)
+                stat = self._stat(path)
+            self._cache.pop(jid, None)
+            self._index[jid], self._stats[jid] = summarize(job), stat
+            changed = True
+        for jid in [j for j in self._index if j not in seen and j not in self._examples and j not in self._live]:
+            self._index.pop(jid, None)
+            self._stats.pop(jid, None)
+            self._cache.pop(jid, None)
+            changed = True
+        try:
+            self._dir_mtime = self.dir.stat().st_mtime_ns
+        except OSError:
+            pass
+        return changed
+
+    @staticmethod
+    def _backfill_hash(job: dict, text_path: Path) -> bool:
+        """旧记录补上原文指纹（多模型对比按它分组）。返回是否有改动。"""
+        d = job.get("document")
+        if not isinstance(d, dict):
+            return False
+        h = str(d.get("doc_hash") or "")
+        if h and not (h.startswith("e:") and text_path.exists()):
+            return False
+        try:
+            text = text_path.read_text(encoding="utf-8", errors="replace") if text_path.exists() else None
+        except OSError:
+            text = None
+        new = doc_hash(text) if text else (h or doc_hash(d.get("excerpt"), excerpt=True))
+        if new == h:
+            return False
+        d["doc_hash"] = new
+        return bool(new)
+
+    def _write_index(self) -> None:
+        items = {jid: {"stat": list(self._stats[jid]), "sum": s}
+                 for jid, s in self._index.items() if jid in self._stats and s.get("status") not in LIVE}
+        try:
+            tmp = self.index_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"version": INDEX_VERSION, "items": items}, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self.index_file)
+        except OSError:
+            pass
+
+    def _write(self, job: dict) -> None:
+        path = self.dir / f"{job['id']}.json"
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+
+    def _save(self, job: dict) -> None:
+        if job.get("example"):
+            return
+        self._write(job)
+        jid = job["id"]
+        self._stats[jid] = self._stat(self.dir / f"{jid}.json")
+        self._index[jid] = summarize(job)
+        if job.get("status") in LIVE:
+            self._live[jid] = job
+        else:
+            self._live.pop(jid, None)
+            self._remember(job)
+            self._write_index()
+
+    def _remember(self, job: dict) -> None:
+        self._cache[job["id"]] = job
+        self._cache.move_to_end(job["id"])
+        while len(self._cache) > self.CACHE_SIZE:
+            self._cache.popitem(last=False)
+
+    def _full(self, job_id: str) -> dict | None:
+        """完整记录（内部引用，不复制）。"""
+        if job_id in self._examples:
+            return self._examples[job_id]
+        if job_id in self._live:
+            return self._live[job_id]
+        if job_id in self._cache:
+            self._cache.move_to_end(job_id)
+            return self._cache[job_id]
+        if not ID_RE.match(job_id or ""):
+            return None
+        job = self._read(self.dir / f"{job_id}.json")
+        if job:
+            job["id"] = job_id
+            self._remember(job)
+        return job
+
+    # ---------------------------------------------------------------- api
+    def create(self, document: dict, options: dict, framework: list[dict]) -> dict:
+        job_id = new_id()
+        job = {
+            "id": job_id, "created_at": now(), "updated_at": now(),
+            "status": "queued", "stage": "排队中", "progress": 0.0, "error": None,
+            "options": options, "document": document, "framework": framework,
+            "events": [], "orders": {}, "rounds": [], "synthesis": None, "usage": {},
+        }
+        with self._lock:
+            self._live[job_id] = job
+            self._save(job)
+        return copy.deepcopy(job)
+
+    def get(self, job_id: str) -> dict | None:
+        with self._lock:
+            job = self._full(job_id)
+            return copy.deepcopy(job) if job else None
+
+    def exists(self, job_id: str) -> bool:
+        with self._lock:
+            return job_id in self._index
+
+    def list(self) -> list[dict]:
+        with self._lock:
+            try:
+                if self.dir.stat().st_mtime_ns != self._dir_mtime and self._scan():
+                    self._write_index()
+            except OSError:
+                pass
+            items = [dict(s) for s in self._index.values()]
+        return sorted(items, key=lambda x: (not x["example"], -(x["created_at"] or 0)))
+
+    def update(self, job_id: str, **fields) -> None:
+        with self._lock:
+            job = self._full(job_id)
+            job.update(fields)
+            job["updated_at"] = now()
+            self._save(job)
+
+    def event(self, job_id: str, msg: str, level: str = "info") -> None:
+        with self._lock:
+            job = self._full(job_id)
+            job["events"].append({"t": now(), "msg": msg, "level": level})
+            job["updated_at"] = now()
+            self._save(job)
+
+    def mutate(self, job_id: str, fn) -> None:
+        with self._lock:
+            job = self._full(job_id)
+            fn(job)
+            job["updated_at"] = now()
+            self._save(job)
+
+    def delete(self, job_id: str) -> bool:
+        with self._lock:
+            job = self._full(job_id)
+            if not job or job.get("example") or job.get("status") in LIVE:
+                return False
+            h = self._hash_of(job)
+            for p in (self.dir / f"{job_id}.json", self.dir / f"{job_id}.txt"):
+                p.unlink(missing_ok=True)
+            for d in (self._index, self._stats, self._cache, self._live):
+                d.pop(job_id, None)
+            if h and not any(s.get("doc_hash") == h for s in self._index.values()):
+                (self.sources / f"{h}.txt").unlink(missing_ok=True)  # 没有别的记录再用这份原文
+            self._write_index()
+            return True
+
+    # ---------------------------------------------------------------- 原文库
+    @staticmethod
+    def _hash_of(job: dict | None) -> str:
+        h = str(((job or {}).get("document") or {}).get("doc_hash") or "")
+        return h if HASH_RE.match(h) else ""
+
+    def _source_path(self, h: str) -> Path | None:
+        return self.sources / f"{h}.txt" if HASH_RE.match(h or "") else None
+
+    def save_text(self, job_id: str, text: str) -> Path:
+        """把原文存进原文库（按指纹去重），并让记录的指纹与之一致（旧记录 / 只有摘录指纹的记录会被补全）。"""
+        h = doc_hash(text)
+        path = self.sources / f"{h}.txt"
+        if not path.exists():
+            tmp = path.with_suffix(f".{uuid.uuid4().hex[:6]}.tmp")
+            tmp.write_text(text, encoding="utf-8")
+            tmp.replace(path)
+        with self._lock:
+            job = self._full(job_id)
+            if job and not job.get("example") and self._hash_of(job) != h and isinstance(job.get("document"), dict):
+                job["document"]["doc_hash"] = h
+                self._save(job)
+        return path
+
+    def _text_file(self, job_id: str) -> Path | None:
+        """这条记录可用的原文文件：自己的旧式 .txt → 原文库中同指纹的原文 → 同指纹其它记录的旧式 .txt → 内置示例。"""
+        if not ID_RE.match(job_id or ""):
+            return None
+        own = self.dir / f"{job_id}.txt"
+        if own.exists():
+            return own
+        with self._lock:
+            h = self._hash_of(self._full(job_id))
+            siblings = [j for j, s in self._index.items() if h and j != job_id and s.get("doc_hash") == h]
+        pool = self._source_path(h)
+        if pool and pool.exists():
+            return pool
+        for jid in siblings:
+            p = self.dir / f"{jid}.txt"
+            if p.exists():
+                return p
+        ex = EXAMPLES_DIR / f"{job_id}.txt"
+        return ex if ex.exists() else None
+
+    def has_text(self, job_id: str) -> bool:
+        return self._text_file(job_id) is not None
+
+    def read_text(self, job_id: str) -> str | None:
+        path = self._text_file(job_id)
+        try:
+            return path.read_text(encoding="utf-8", errors="replace") if path else None
+        except OSError:
+            return None
+
+    def sources_info(self) -> dict:
+        files = list(self.sources.glob("*.txt"))
+        legacy = list(self.dir.glob("*.txt"))
+        return {"dir": str(self.sources), "count": len(files),
+                "bytes": sum(f.stat().st_size for f in files) + sum(f.stat().st_size for f in legacy),
+                "legacy_count": len(legacy)}
+
+    def cancel(self, job_id: str) -> None:
+        self._cancel.add(job_id)
+
+    def is_cancelled(self, job_id: str) -> bool:
+        return job_id in self._cancel
+
+    # ---------------------------------------------------------------- 资料库整理
+    def update_library(self, job_id: str, patch: dict) -> dict:
+        with self._lock:
+            job = self._full(job_id)
+            if not job:
+                raise LibraryError("记录不存在")
+            if job.get("example"):
+                raise LibraryError("内置示例不能整理；可先导出再导入一份副本")
+            lib = apply_library_patch(job, patch)
+            self._save(job)
+            return lib
+
+    def set_visibility(self, job_id: str, value: str) -> str:
+        """public = 访客可见；private = 仅管理员可见；default = 清除单独设置、跟随 DEFAULT_VISIBILITY。"""
+        if value not in (*VISIBILITIES, "default"):
+            raise LibraryError("可见性只能是 public / private / default")
+        with self._lock:
+            job = self._full(job_id)
+            if not job:
+                raise LibraryError("记录不存在")
+            if job.get("example"):
+                raise LibraryError("内置示例总是对访客可见")
+            if value == "default":
+                job.pop("visibility", None)
+            else:
+                job["visibility"] = value
+            self._save(job)
+            return job.get("visibility", "")
+
+    def bulk(self, ids: list[str], action: str, value=None) -> dict:
+        done, failed = [], []
+        patches = {"star": {"starred": True}, "unstar": {"starred": False}, "shelf": {"shelf": value or ""},
+                   "add_tags": {"add_tags": value or []}, "remove_tags": {"remove_tags": value or []}}
+        for jid in ids:
+            try:
+                if action == "delete":
+                    ok = self.delete(jid)
+                    (done if ok else failed).append(jid)
+                elif action == "visibility":
+                    self.set_visibility(jid, str(value or ""))
+                    done.append(jid)
+                elif action in patches:
+                    self.update_library(jid, patches[action])
+                    done.append(jid)
+                else:
+                    raise LibraryError(f"未知操作 {action}")
+            except LibraryError:
+                failed.append(jid)
+        return {"done": done, "failed": failed}
+
+    # ---------------------------------------------------------------- 导入 / 导出
+    def export_items(self, ids: list[str]) -> list[tuple[dict, str | None]]:
+        out = []
+        for jid in ids:
+            job = self.get(jid)
+            if job:
+                out.append((job, self.read_text(jid)))
+        return out
+
+    def export_zip(self, ids: list[str]) -> bytes:
+        return export_zip(self.export_items(ids))
+
+    def import_items(self, items: list[tuple[dict, str | None]], mode: str = "skip") -> dict:
+        """mode：skip = 已存在则跳过；overwrite = 覆盖同 ID 记录；copy = 已存在时另存为新 ID 的副本。"""
+        imported, skipped, errors, attached = [], [], [], []
+        for job, text in items:
+            try:
+                job, t = validate_job(job, text)
+                text = t if t is not None else text
+            except LibraryError as exc:
+                errors.append(str(exc))
+                continue
+            with self._lock:
+                jid = job["id"]
+                if not ID_RE.match(jid):
+                    jid = job["id"] = new_id()
+                exists = jid in self._index
+                if exists and (jid in self._examples or (jid in self._live)):
+                    if mode != "copy":
+                        skipped.append({"id": jid, "title": job["document"].get("title"),
+                                        "reason": "内置示例或正在运行的任务" if jid in self._examples else "任务正在运行"})
+                        continue
+                if exists and mode == "skip":
+                    if text and not self.has_text(jid):
+                        # 记录已在库中但缺原文（例如先导入了 Markdown）：只补全原文，不改动记录本身
+                        self.save_text(jid, text)
+                        attached.append({"id": jid, "title": summarize(self._full(jid) or job)["title"]})
+                        continue
+                    skipped.append({"id": jid, "title": job["document"].get("title"), "reason": "已存在（同一条记录）"})
+                    continue
+                if exists and mode == "copy":
+                    jid = job["id"] = new_id()
+                    lib = job.setdefault("library", {})
+                    base = lib.get("title") or summarize(job)["title"]
+                    lib["title"] = base if base.endswith("（副本）") else f"{base}（副本）"
+                job["imported_at"] = now()
+                self._cache.pop(jid, None)
+                self._save(job)
+                if text:
+                    self.save_text(jid, text)
+                imported.append({"id": jid, "title": summarize(job)["title"], "has_source": self.has_text(jid)})
+        with self._lock:
+            self._write_index()
+        no_source = [x for x in imported if not x["has_source"]]
+        return {"imported": imported, "skipped": skipped, "errors": errors, "attached": attached, "no_source": no_source}
+
+
+store = JobStore()

@@ -1423,3 +1423,365 @@ def test_agy_b2_session_full_multi_round_reflexive_revision_and_synthesis(tmp_pa
     assert all(all(b <= 38_000 for b in c["line_bytes"]) for c in calls)
     assert not any("会话已过期" in e["msg"] for e in done["events"])
     assert not any("高密度语义卡片" in e["msg"] for e in done["events"])
+
+
+# ================================================================ Codex CLI 全量无损持久线程引擎测试
+_STATEFUL_CODEX_SCRIPT = r"""#!{python}
+import json, os, sys, uuid
+from pathlib import Path
+
+sys.path.insert(0, os.environ["FAKE_CODEX_REPO_ROOT"])
+state_dir = Path(os.environ["FAKE_CODEX_STATE_DIR"])
+state_dir.mkdir(parents=True, exist_ok=True)
+log_path = Path(os.environ["FAKE_CODEX_LOG"])
+mode = os.environ.get("FAKE_CODEX_MODE", "normal")
+args = sys.argv[1:]
+stdin_text = sys.stdin.read()
+
+is_resume = len(args) >= 2 and args[0] == "exec" and args[1] == "resume"
+resume_id = args[2] if is_resume and len(args) >= 3 and not args[2].startswith("-") else ""
+
+# 真实 codex-cli 0.172.0：`exec resume` 不接受 --sandbox 或 --color
+if is_resume and ("--sandbox" in args or "--color" in args):
+    print("error: unexpected argument '--sandbox' or '--color' found in exec resume", file=sys.stderr)
+    sys.exit(2)
+
+def opt(flag):
+    return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else ""
+
+out_file = opt("-o")
+schema_file = opt("--output-schema")
+model = opt("-m")
+has_effort = any("model_reasoning_effort" in a for a in args)
+
+if mode == "no_effort_no_resume_o":
+    if has_effort:
+        print("error: invalid config model_reasoning_effort: effort not supported", file=sys.stderr)
+        sys.exit(2)
+    if is_resume and out_file:
+        print("error: unexpected argument '-o' found", file=sys.stderr)
+        sys.exit(2)
+
+if mode == "resume_no_schema" and is_resume and schema_file:
+    print("error: unexpected argument '--output-schema' found on exec resume", file=sys.stderr)
+    sys.exit(2)
+
+def log_call(rec):
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+def _fake_from_schema(sc):
+    t = sc.get("type")
+    if isinstance(t, list):
+        t = next((x for x in t if x != "null"), t[0])
+    if "enum" in sc:
+        return sc["enum"][0]
+    if t == "object":
+        return {k: _fake_from_schema(v) for k, v in (sc.get("properties") or {}).items()}
+    if t == "array":
+        return [_fake_from_schema(sc.get("items") or {"type": "string"})]
+    if t == "boolean":
+        return True
+    if t == "integer":
+        return 1
+    if t == "number":
+        return 0.85
+    return "完整内容"
+
+if is_resume:
+    sf = state_dir / f"{resume_id}.json"
+    if not sf.exists():
+        print(f"Error: Thread {resume_id} not found or expired", file=sys.stderr)
+        sys.exit(1)
+    st = json.loads(sf.read_text(encoding="utf-8"))
+    tid = resume_id
+else:
+    tid = f"codex-{uuid.uuid4().hex[:12]}"
+    st = {"messages": [], "cum_in": 0, "cum_out": 0, "cum_cached": 0}
+
+st["messages"].append(stdin_text)
+full_ctx = "\n".join(st["messages"])
+has_all_markers = all(m in full_ctx for m in ("[ALPHA_CH1]", "[BETA_MID]", "[GAMMA_END]"))
+
+schema = json.loads(Path(schema_file).read_text(encoding="utf-8")) if schema_file else None
+is_ingest = ("仅回复 OK" in stdin_text) and ("【输出格式要求】" not in stdin_text) and schema is None
+
+if not is_ingest:
+    if mode == "fail_order2_once" and schema is not None and "state_variables" in (schema.get("properties") or {}):
+        flag = state_dir / "failed_order2.flag"
+        if not flag.exists():
+            flag.write_text("1", encoding="utf-8")
+            log_call({"is_resume": is_resume, "tid": tid, "model": model, "has_effort": has_effort,
+                      "has_schema": schema is not None, "failed": "order2"})
+            print("Error: Usage limit reached for Codex CLI", file=sys.stderr)
+            sys.exit(1)
+
+    eff_schema = schema
+    if eff_schema is None:
+        from app.orders import ORDER_BY_LEVEL
+        eff_schema = ORDER_BY_LEVEL[4].schema
+    payload = _fake_from_schema(eff_schema)
+    props = eff_schema.get("properties") or {}
+    if "order_profile" in props:
+        for k in ("o1", "o2", "o3", "o4"):
+            payload["order_profile"][k].update(presence="显性", score=0.9, rationale="全量原文直读依据")
+    elif "revision_directives" in props:
+        payload["revision_directives"] = []
+        payload["converged"] = True
+        payload["summary"] = f"CODEX_ALL_MARKERS={has_all_markers}"
+    elif "executive_summary" in props:
+        payload["executive_summary"] = f"Codex 全量无损持久线程综合结论 (markers={has_all_markers})"
+    reply_text = json.dumps(payload, ensure_ascii=False)
+else:
+    reply_text = "OK"
+
+# 模拟真实 codex exec resume 的累计用量模型（每轮累加，cached_input_tokens 覆盖全书）
+turn_in = max(500, len(stdin_text) // 2) if not is_resume else max(500, len(full_ctx) // 2)
+turn_cached = (turn_in - 200) if is_resume else 1000
+turn_out = 5 if is_ingest else 120
+st["cum_in"] += turn_in
+st["cum_out"] += turn_out
+st["cum_cached"] += turn_cached
+(state_dir / f"{tid}.json").write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+
+log_call({
+    "is_resume": is_resume,
+    "tid": tid,
+    "model": model,
+    "has_effort": has_effort,
+    "has_schema": schema is not None,
+    "has_out_file": bool(out_file),
+    "is_ingest": is_ingest,
+    "stdin_bytes": len(stdin_text.encode("utf-8")),
+    "has_all_markers": has_all_markers,
+    "turn_in": turn_in,
+    "turn_out": turn_out,
+})
+
+if out_file:
+    Path(out_file).write_text(reply_text, encoding="utf-8")
+
+print(json.dumps({"type": "thread.started", "thread_id": tid}))
+print(json.dumps({"type": "turn.started"}))
+print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": reply_text}}))
+print(json.dumps({"type": "turn.completed", "usage": {
+    "input_tokens": st["cum_in"],
+    "cached_input_tokens": st["cum_cached"],
+    "output_tokens": st["cum_out"],
+    "reasoning_output_tokens": 0,
+}}))
+"""
+
+
+def _make_200k_marker_book(target_chars: int = 200_000) -> str:
+    para = "制度变迁并非单一意志的顶层设计，而是在财政约束与地方博弈的长期拉扯中逐步定型。历史实证材料记录了完整的因果机制推演过程。\n"
+    half = max(1, (target_chars // 2) // len(para))
+    return (
+        "第一章 [ALPHA_CH1] 开篇论述\n" + (para * half)
+        + "\n中卷 [BETA_MID] 关键转折\n" + (para * half)
+        + "\n终章 [GAMMA_END] 结语总结\n"
+    )
+
+
+def _install_stateful_codex(tmp_path, monkeypatch, mode="normal", *, session_mode=True, max_chars=450_000):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    state_dir = tmp_path / "codex_threads"
+    log_path = tmp_path / "codex_calls.jsonl"
+    exe = tmp_path / "fake-codex"
+    exe.write_text(_STATEFUL_CODEX_SCRIPT.replace("{python}", sys.executable), encoding="utf-8")
+    exe.chmod(0o755)
+    monkeypatch.setenv("FAKE_CODEX_REPO_ROOT", str(Path(__file__).resolve().parent.parent))
+    monkeypatch.setenv("FAKE_CODEX_STATE_DIR", str(state_dir))
+    monkeypatch.setenv("FAKE_CODEX_LOG", str(log_path))
+    monkeypatch.setenv("FAKE_CODEX_MODE", mode)
+    monkeypatch.setattr(settings, "provider", "codex_cli")
+    monkeypatch.setattr(settings, "codex_cli_path", str(exe))
+    monkeypatch.setattr(settings, "codex_cli_model", "")
+    monkeypatch.setattr(settings, "codex_cli_args", "")
+    monkeypatch.setattr(settings, "codex_session_mode", session_mode)
+    monkeypatch.setattr(settings, "codex_session_max_chars", max_chars)
+    monkeypatch.setattr(settings, "cli_call_cooldown", 0)
+    return state_dir, log_path, exe
+
+
+def test_codex_lossless_session_200k_book_interrupt_and_resume(tmp_path, monkeypatch):
+    """端到端模拟 20 万字（~600 KB UTF-8）中文书通过 codex_cli：
+    1) 一次性无损直灌持久线程（-c model_reasoning_effort="low"），零分块摘要、零语义卡片；
+    2) 各阶通过 `codex exec resume <tid> --json -o ... --output-schema ... -` 复用全书与完整前序；
+    3) 第二阶遇额度中断后断点续跑：直接复用已保存的 codex_thread（不重复灌书）；
+    4) 验证线程累计 usage 按增量统计（不重复翻倍），Markdown 导出如实标注全量无损直读。
+    """
+    from app.report_md import job_to_markdown
+
+    monkeypatch.setattr(store_mod, "LEGACY_DIRS", [])
+    st = store_mod.JobStore(tmp_path / "data" / "jobs")
+    monkeypatch.setattr("app.pipeline.store", st)
+    _, log_path, _ = _install_stateful_codex(tmp_path, monkeypatch, mode="fail_order2_once")
+
+    # 构造 ~200,000 汉字（~600 KB UTF-8），精确匹配用户 200,109 字真实书籍规模
+    raw_book = _make_200k_marker_book(200_000)
+    assert len(raw_book) >= 195_000 and len(raw_book.encode("utf-8")) >= 540_000
+    doc = parse_pasted(raw_book, "Codex 20万字全量测试书")
+    job = st.create({"title": doc.title, "source": doc.source, "media_type": doc.media_type,
+                     "char_count": doc.char_count, "meta": {}, "excerpt": doc.text[:100]},
+                    {"max_rounds": 1, "provider": "codex_cli"}, [o.public() for o in ORDERS])
+    jid = job["id"]
+
+    # 首次运行：1 次直灌 + 0/1 阶成功 → 第 2 阶遇额度上限中断
+    run_job(jid, doc, {"max_rounds": 1, "provider": "codex_cli"})
+    j1 = st.get(jid)
+    assert j1["status"] == "error"
+    assert j1["checkpoint"]["session"]["mode"] == "codex_thread"
+    assert j1["checkpoint"]["session"]["done"] is True
+    tid_saved = j1["checkpoint"]["session"]["conversation_id"]
+    assert tid_saved.startswith("codex-")
+    assert "0" in j1["orders"] and "1" in j1["orders"] and "2" not in j1["orders"]
+    assert "全量原文已无损加载" in summarize_checkpoint(j1)["completed"][0]
+
+    # 断点续跑：直接沿用已建立的 codex_thread，不重新灌书、不重跑 0/1 阶
+    run_job(jid, doc, {"max_rounds": 1, "provider": "codex_cli"}, resume=True)
+    j2 = st.get(jid)
+    assert j2["status"] == "done", j2.get("error")
+    assert j2["synthesis"] and all(str(lv) in j2["orders"] for lv in range(5))
+    assert j2["fidelity"]["lossless"] is True
+    assert j2["fidelity"]["document_mode"] == "full_thread"
+    assert j2["fidelity"]["prior_mode"] == "lossless"
+
+    calls = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    ingest_calls = [c for c in calls if c.get("is_ingest")]
+    order_calls = [c for c in calls if not c.get("is_ingest") and not c.get("failed")]
+    # 全程只灌书 1 次（续跑零重复灌书），使用 low 思考强度，且所有分析轮都持有全部 3 个锚点 + 原生 --output-schema
+    assert len(ingest_calls) == 1 and ingest_calls[0]["has_effort"] is True and ingest_calls[0]["is_resume"] is False
+    assert len(order_calls) == 6  # 0/1/2/3/4 阶 + 综合
+    assert all(c["is_resume"] is True and c["tid"] == tid_saved for c in order_calls)
+    assert all(c["has_all_markers"] is True and c["has_schema"] is True for c in order_calls)
+    # 验证累计 usage 按增量统计（等于所有轮 turn_in / turn_out 之和，而非二次方累计）
+    expected_in = sum(c["turn_in"] for c in ingest_calls + order_calls)
+    expected_out = sum(c["turn_out"] for c in ingest_calls + order_calls)
+    assert j2["usage"]["input_tokens"] == expected_in
+    assert j2["usage"]["output_tokens"] == expected_out
+    assert j2["usage"]["cache_read_input_tokens"] > 0
+
+    assert not any("高密度语义卡片" in e["msg"] or "分块摘要" in e["msg"] for e in j2["events"])
+    md = job_to_markdown(j2)
+    assert "上下文保真：全量原文无损直读（持久会话） ｜ 100% 完整无损前序（无损全量）" in md
+
+
+def test_codex_session_expired_auto_rebuilds_and_syncs_orders(tmp_path, monkeypatch):
+    """Codex 线程过期（Thread not found）时，自动重建持久线程并同步已完成阶次，零损失完成。"""
+    monkeypatch.setattr(store_mod, "LEGACY_DIRS", [])
+    st = store_mod.JobStore(tmp_path / "data" / "jobs")
+    monkeypatch.setattr("app.pipeline.store", st)
+    _, log_path, _ = _install_stateful_codex(tmp_path, monkeypatch, mode="normal")
+
+    doc = parse_pasted(_make_200k_marker_book(60_000), "Codex 过期重建测试书")
+    job = st.create({"title": doc.title, "source": doc.source, "media_type": doc.media_type,
+                     "char_count": doc.char_count, "meta": {}, "excerpt": doc.text[:100]},
+                    {"max_rounds": 1, "provider": "codex_cli"}, [o.public() for o in ORDERS])
+    jid = job["id"]
+
+    # 预置一个已完成 0 阶但 thread_id 已失效的断点
+    st.update(
+        jid,
+        status="error",
+        orders={"0": {**ORDERS[0].public(),
+                      "current": {"thesis": "已完成的零阶核心论点", "summary": "零阶摘要",
+                                  "core_claims": ["论点1"], "key_concepts": [{"term": "概念", "definition": "定义"}],
+                                  "structure": ["结构1"], "evidence_and_methods": ["证据1"],
+                                  "rhetorical_moves": ["修辞1"], "quotes": ["[ALPHA_CH1]"],
+                                  "order_profile": {"o1": {"presence": "显性", "score": 0.9, "rationale": "r1"},
+                                                    "o2": {"presence": "显性", "score": 0.9, "rationale": "r2"},
+                                                    "o3": {"presence": "显性", "score": 0.9, "rationale": "r3"},
+                                                    "o4": {"presence": "显性", "score": 0.9, "rationale": "r4"}}},
+                      "versions": [{"round": 0, "data": {"thesis": "已完成的零阶核心论点"}}]}},
+        checkpoint={
+            "version": 1,
+            "digest": {"mode": "session", "total_segments": 1, "done": True},
+            "session": {
+                "mode": "codex_thread", "provider": "codex_cli", "model": "",
+                "total_segments": 1, "ingested_segments": 1,
+                "conversation_id": "codex-expired-ghost", "synced_orders": {"0": "v1"}, "done": True,
+            },
+        },
+    )
+
+    run_job(jid, doc, {"max_rounds": 1, "provider": "codex_cli"}, resume=True)
+    done = st.get(jid)
+    assert done["status"] == "done", done.get("error")
+    assert done["fidelity"]["lossless"] is True
+    assert done["checkpoint"]["session"]["conversation_id"] != "codex-expired-ghost"
+    assert any("会话已过期，正在自动重建" in e["msg"] for e in done["events"])
+    calls = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert any(c["is_ingest"] for c in calls)
+
+
+def test_codex_resume_unsupported_schema_and_flags_fallback(tmp_path, monkeypatch):
+    """兼容旧版 Codex CLI：
+    1) `codex exec resume` 不支持 `--output-schema`（如 codex#14343）时，不误判会话过期，自动在同一线程降级提示词 JSON；
+    2) 不支持 `-c model_reasoning_effort` 或 `resume -o` 时，自动去掉对应参数并经由 JSONL 正文完成。
+    """
+    # 场景 1：exec resume 拒绝 --output-schema
+    _, log1, _ = _install_stateful_codex(tmp_path / "s1", monkeypatch, mode="resume_no_schema")
+    c1 = llm.make_client()
+    tid1 = c1.ingest_session_segments(
+        system="SYS", doc_title="T", doc_header="<document>\n",
+        segments=["[ALPHA_CH1] [BETA_MID] [GAMMA_END]"],
+    )
+    out1 = c1.call_tool_in_session(
+        conversation_id=tid1, prompt="请执行第四阶反身审计。",
+        tool_name="order_4_reflexive", tool_description="反身审计", schema=ORDERS[4].schema,
+    )
+    assert out1["converged"] is True and c1.native_schema is False
+    calls1 = [json.loads(ln) for ln in log1.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(calls1) == 2 and calls1[1]["tid"] == tid1 and calls1[1]["has_schema"] is False
+
+    # 场景 2：拒绝 -c model_reasoning_effort 且 exec resume 拒绝 -o
+    _, log2, _ = _install_stateful_codex(tmp_path / "s2", monkeypatch, mode="no_effort_no_resume_o")
+    c2 = llm.make_client()
+    tid2 = c2.ingest_session_segments(
+        system="SYS", doc_title="T", doc_header="<document>\n",
+        segments=["[ALPHA_CH1] [BETA_MID] [GAMMA_END]"],
+    )
+    assert c2.effort_supported is False
+    out2 = c2.call_tool_in_session(
+        conversation_id=tid2, prompt="请执行第四阶反身审计。",
+        tool_name="order_4_reflexive", tool_description="反身审计", schema=ORDERS[4].schema,
+    )
+    assert out2["converged"] is True and c2.output_file_on_resume is False
+    calls2 = [json.loads(ln) for ln in log2.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(calls2) == 2 and calls2[0]["has_effort"] is False and calls2[1]["has_out_file"] is False
+
+
+def test_codex_session_model_handoff_opens_fresh_thread(tmp_path, monkeypatch):
+    """中途在 codex_cli 下换模型继续（gpt-6.1-sol → gpt-6-astra）：不复用旧模型线程，自动用新模型建立新线程并完成。"""
+    monkeypatch.setattr(store_mod, "LEGACY_DIRS", [])
+    st = store_mod.JobStore(tmp_path / "data" / "jobs")
+    monkeypatch.setattr("app.pipeline.store", st)
+    _, log_path, _ = _install_stateful_codex(tmp_path, monkeypatch, mode="normal")
+
+    doc = parse_pasted(_make_200k_marker_book(60_000), "Codex 换模型接力书")
+    job = st.create({"title": doc.title, "source": doc.source, "media_type": doc.media_type,
+                     "char_count": doc.char_count, "meta": {}, "excerpt": doc.text[:100]},
+                    {"max_rounds": 1, "provider": "codex_cli", "model": "gpt-6-astra"}, [o.public() for o in ORDERS])
+    jid = job["id"]
+    st.update(
+        jid,
+        status="error",
+        checkpoint={
+            "version": 1,
+            "digest": {"mode": "session", "total_segments": 1, "done": True},
+            "session": {
+                "mode": "codex_thread", "provider": "codex_cli", "model": "gpt-6.1-sol",
+                "total_segments": 1, "ingested_segments": 1,
+                "conversation_id": "codex-old-sol-thread", "synced_orders": {}, "done": True,
+            },
+        },
+    )
+
+    run_job(jid, doc, {"max_rounds": 1, "provider": "codex_cli", "model": "gpt-6-astra"}, resume=True)
+    done = st.get(jid)
+    assert done["status"] == "done", done.get("error")
+    assert done["checkpoint"]["session"]["model"] == "gpt-6-astra"
+    assert done["checkpoint"]["session"]["conversation_id"] != "codex-old-sol-thread"
+    calls = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert all(c["model"] == "gpt-6-astra" for c in calls)

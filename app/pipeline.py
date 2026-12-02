@@ -33,6 +33,7 @@ from .store import now as store_now, store
 
 FIDELITY_DOC_LABELS = {
     "full_session": "全量原文无损直读（流式会话）",
+    "full_thread": "全量原文无损直读（持久会话）",
     "full_direct": "全量原文直读",
     "full_multiturn": "全量原文无损直读（多轮流式）",
     "chunked_digest": "超窗口分块摘要",
@@ -561,13 +562,13 @@ def summarize_checkpoint(job: dict | None) -> dict:
     completed: list[str] = []
     next_step = ""
 
-    # 1. 全量无损流式会话灌入 / 长文摘要与多级金字塔进度
-    if session.get("mode") == "agy_stream":
+    # 1. 全量无损持久会话灌入（agy_cli / codex_cli） / 长文摘要与多级金字塔进度
+    if session.get("mode") in ("agy_stream", "codex_thread"):
         s_total = int(session.get("total_segments") or 0)
         s_done = int(session.get("ingested_segments") or 0)
         if s_total > 0:
             if session.get("done"):
-                completed.append(f"全量原文已无损加载（{s_total} 段）")
+                completed.append(f"全量原文已无损加载（{s_total} 段）" if s_total > 1 else "全量原文已无损加载")
             elif s_done > 0:
                 completed.append(f"全文无损灌入 {s_done}/{s_total} 段")
                 next_step = f"全文无损灌入第 {min(s_done + 1, s_total)}/{s_total} 段"
@@ -674,9 +675,12 @@ class Pipeline:
         # 绑定即时取消感知与瞬态重试日志回调
         self.client.cancel_check = lambda: store.is_cancelled(self.job_id)
         self.client.on_event = lambda msg, level="warn": self.log(msg, level)
-        # agy 无损会话模式：绑定按任务持久化的隔离工作目录，确保跨进程/重启后 --resume 100% 命中会话
-        if (self.provider == "agy_cli" and settings.agy_session_mode
-                and callable(getattr(self.client, "bind_session_workdir", None))):
+        # agy / codex 无损会话模式：绑定按任务持久化的隔离工作目录，确保跨进程/重启后 resume 100% 命中会话
+        _use_sess_dir = (
+            (self.provider == "agy_cli" and settings.agy_session_mode)
+            or (self.provider == "codex_cli" and settings.codex_session_mode)
+        )
+        if _use_sess_dir and callable(getattr(self.client, "bind_session_workdir", None)):
             safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(self.job_id or "job"))[:64] or "job"
             if settings.cli_workdir:
                 sess_dir = Path(os.path.expanduser(settings.cli_workdir)) / f"job-{safe_id}"
@@ -866,7 +870,7 @@ class Pipeline:
             if rank.get(prior_mode, 0) >= rank.get(cur, 0):
                 self._fidelity["prior_mode"] = prior_mode
                 self._fidelity["prior_label"] = FIDELITY_PRIOR_LABELS[prior_mode]
-        doc_ok = self._fidelity.get("document_mode") in ("full_direct", "full_session", "full_multiturn")
+        doc_ok = self._fidelity.get("document_mode") in ("full_direct", "full_session", "full_thread", "full_multiturn")
         prior_ok = self._fidelity.get("prior_mode") == "lossless"
         self._fidelity["lossless"] = bool(doc_ok and prior_ok)
         store.update(self.job_id, fidelity=dict(self._fidelity))
@@ -884,7 +888,7 @@ class Pipeline:
         }
         self._save_checkpoint()
 
-    # ------------------------------------------------------------ lossless agy session (B2 / B1)
+    # ------------------------------------------------------------ lossless CLI session (agy_cli / codex_cli)
     def _order_version_sig(self, lvl: int) -> str:
         if lvl in self.skipped and lvl not in self.outputs:
             return "skipped"
@@ -892,19 +896,45 @@ class Pipeline:
             return f"v{max(1, int(self._order_ver_count.get(lvl) or 1))}"
         return ""
 
-    def _can_use_agy_session(self) -> bool:
+    def _session_mode_name(self) -> str:
+        return "codex_thread" if self.provider == "codex_cli" else "agy_stream"
+
+    def _session_label(self) -> str:
+        return "Codex" if self.provider == "codex_cli" else "Antigravity"
+
+    def _session_doc_fidelity_mode(self) -> str:
+        return "full_thread" if self.provider == "codex_cli" else "full_session"
+
+    def _session_fallback_fidelity_mode(self) -> str:
+        return "full_direct" if self.provider == "codex_cli" else "full_multiturn"
+
+    def _session_max_chars(self) -> int:
+        if self.provider == "codex_cli":
+            return int(settings.codex_session_max_chars)
+        return int(settings.agy_session_max_chars)
+
+    def _session_batch_size(self) -> int:
+        return 1 if self.provider == "codex_cli" else 3
+
+    def _can_use_lossless_session(self) -> bool:
+        enabled = (
+            (self.provider == "agy_cli" and bool(settings.agy_session_mode))
+            or (self.provider == "codex_cli" and bool(settings.codex_session_mode))
+        )
         return (
-            self.provider == "agy_cli"
-            and bool(settings.agy_session_mode)
+            enabled
             and callable(getattr(self.client, "ingest_session_segments", None))
             and callable(getattr(self.client, "call_tool_in_session", None))
             and bool(getattr(self.client, "resume_supported", True))
         )
 
+    def _can_use_agy_session(self) -> bool:
+        return self._can_use_lossless_session()
+
     def _session_active(self) -> bool:
         sess = self._checkpoint.get("session")
         return (
-            self._can_use_agy_session()
+            self._can_use_lossless_session()
             and isinstance(sess, dict)
             and bool(sess.get("done"))
             and bool(sess.get("conversation_id"))
@@ -912,14 +942,19 @@ class Pipeline:
             and (sess.get("model") or "") == (getattr(self.client, "model", "") or "")
         )
 
-    def _prepare_agy_session(self, header: str, *, rebuild: bool = False) -> bool:
-        """路线 B2：按批次将整书原文无损灌入同一 agy 持久会话（每批持久化断点）；
-        若 --resume 不被当前 CLI 版本支持，自动返回 False 以无缝切入单进程多行无损模式（B1）。
+    def _prepare_lossless_session(self, header: str, *, rebuild: bool = False) -> bool:
+        """按批次将整书原文无损灌入同一持久会话（agy_cli / codex_cli，每批持久化断点）；
+        若 resume 不被当前 CLI 版本支持，自动返回 False 以无缝切入无状态全量直读/多轮无损模式。
         """
         from .cli_llm import ResumeUnsupportedError, SessionExpiredError
 
         d = self.doc
         cur_model = getattr(self.client, "model", "") or ""
+        mode_name = self._session_mode_name()
+        brand = self._session_label()
+        doc_fidelity = self._session_doc_fidelity_mode()
+        fallback_fidelity = self._session_fallback_fidelity_mode()
+        max_chars = self._session_max_chars()
         segments = self.client.split_document_segments(d.text, system=self.system)
         total = len(segments)
         saved_sess = {} if rebuild else (
@@ -927,7 +962,7 @@ class Pipeline:
         )
         same_sess = (
             not rebuild
-            and saved_sess.get("mode") == "agy_stream"
+            and saved_sess.get("mode") == mode_name
             and saved_sess.get("provider") == self.provider
             and (saved_sess.get("model") or "") == cur_model
             and saved_sess.get("total_segments") == total
@@ -935,50 +970,66 @@ class Pipeline:
         )
         if same_sess and saved_sess.get("done"):
             cid = str(saved_sess["conversation_id"])
-            self.log(f"续跑：复用已建立的 Antigravity 无损全量会话（共 {total} 段，ID={cid[:8]}…），直接沿用全量原文上下文。")
-            self._set_fidelity(document_mode="full_session")
+            if callable(getattr(self.client, "restore_thread_usage", None)):
+                self.client.restore_thread_usage(cid, saved_sess.get("thread_usage"))
+            seg_desc = f"共 {total} 段，" if total > 1 else ""
+            self.log(f"续跑：复用已建立的 {brand} 无损全量会话（{seg_desc}ID={cid[:8]}…），直接沿用全量原文上下文。")
+            self._set_fidelity(document_mode=doc_fidelity)
             return True
 
         start_idx = int(saved_sess.get("ingested_segments") or 0) if same_sess else 0
         conv_id = str(saved_sess.get("conversation_id") or "") if same_sess else ""
+        if conv_id and callable(getattr(self.client, "restore_thread_usage", None)):
+            self.client.restore_thread_usage(conv_id, saved_sess.get("thread_usage"))
         synced = dict(saved_sess.get("synced_orders") or {}) if same_sess else {}
         sess_cp: dict[str, Any] = {
-            "mode": "agy_stream",
+            "mode": mode_name,
             "provider": self.provider,
             "model": cur_model,
             "total_segments": total,
             "ingested_segments": start_idx,
             "conversation_id": conv_id,
             "synced_orders": synced,
+            "thread_usage": list(saved_sess.get("thread_usage") or []) if same_sess else [],
             "done": False,
         }
         self._checkpoint["session"] = sess_cp
         self._checkpoint["digest"] = {"mode": "session", "total_segments": total, "done": False}
         self._save_checkpoint()
 
-        batch_size = 3
+        batch_size = self._session_batch_size()
         rem_batches = max(0, (total - start_idx + batch_size - 1) // batch_size)
         self._steps_total += rem_batches
         text_bytes = utf8_len(d.text)
         if rebuild:
-            self.log(f"正在重建 Antigravity 无损全量会话：共 {total} 段（{text_bytes // 1024} KB UTF-8）…", "warn")
+            self.log(f"正在重建 {brand} 无损全量会话：共 {total} 段（{text_bytes // 1024} KB UTF-8）…", "warn")
         elif start_idx > 0:
-            self.log(f"续跑：沿用无损会话（已灌入 {start_idx}/{total} 段，ID={conv_id[:8]}…），继续无损灌入剩余原文。")
+            self.log(f"续跑：沿用 {brand} 无损会话（已灌入 {start_idx}/{total} 段，ID={conv_id[:8]}…），继续无损灌入剩余原文。")
+        elif total == 1:
+            self.log(
+                f"启用 {brand} 无损全量会话模式：全文 {d.char_count:,} 字符（{text_bytes // 1024} KB UTF-8）"
+                "一次性无损灌入持久上下文窗口（零摘要、零语义压缩）。"
+            )
         else:
             self.log(
-                f"启用 Antigravity 无损全量会话模式：全文 {d.char_count:,} 字符（{text_bytes // 1024} KB UTF-8）"
-                f"将分 {total} 段无损流式灌入同一上下文窗口（零摘要、零语义压缩）。"
+                f"启用 {brand} 无损全量会话模式：全文 {d.char_count:,} 字符（{text_bytes // 1024} KB UTF-8）"
+                f"将分 {total} 段无损灌入同一上下文窗口（零摘要、零语义压缩）。"
             )
 
         def _on_batch(cid: str, done_idx: int) -> None:
             sess_cp["conversation_id"] = cid
             sess_cp["ingested_segments"] = done_idx
+            if callable(getattr(self.client, "get_thread_usage", None)):
+                sess_cp["thread_usage"] = self.client.get_thread_usage(cid)
             self._checkpoint["session"] = sess_cp
             self._save_checkpoint()
-            self.step(f"全文无损灌入 {done_idx}/{total} 段")
-            self.log(f"已完成全量原文第 {done_idx}/{total} 段无损灌入（已保存会话断点）。")
+            self.step(f"全文无损灌入 {done_idx}/{total} 段" if total > 1 else "全文无损灌入完成")
+            if total > 1:
+                self.log(f"已完成全量原文第 {done_idx}/{total} 段无损灌入（已保存会话断点）。")
+            else:
+                self.log("已完成全量原文一次性无损灌入（已保存会话断点）。")
 
-        self._set_stage("ingest", f"全量原文无损灌入 {start_idx + 1}/{total} 段")
+        self._set_stage("ingest", f"全量原文无损灌入 {start_idx + 1}/{total} 段" if total > 1 else "全量原文无损灌入")
         try:
             try:
                 final_cid = self.client.ingest_session_segments(
@@ -994,10 +1045,11 @@ class Pipeline:
             except SessionExpiredError:
                 if not conv_id:
                     raise
-                self.log("原灌书会话已过期，自动从第 1 段重建无损会话（零内容损失）…", "warn")
+                self.log(f"原 {brand} 灌书会话已过期，自动从第 1 段重建无损会话（零内容损失）…", "warn")
                 sess_cp["conversation_id"] = ""
                 sess_cp["ingested_segments"] = 0
                 sess_cp["synced_orders"] = {}
+                sess_cp["thread_usage"] = []
                 self._checkpoint["session"] = sess_cp
                 self._save_checkpoint()
                 final_cid = self.client.ingest_session_segments(
@@ -1011,26 +1063,34 @@ class Pipeline:
                     on_batch_done=_on_batch,
                 )
         except ResumeUnsupportedError as exc:
+            fallback_desc = "无状态全量直读模式" if self.provider == "codex_cli" else "单进程多行 stream-json 无损模式（B1）"
             self.log(
-                f"当前 agy CLI 不支持 --resume 会话续接（{exc}），自动切换为单进程多行 stream-json 无损模式（B1），"
+                f"当前 {brand} CLI 不支持会话续接（{exc}），自动切换为{fallback_desc}，"
                 "依然保持 100% 全量原文与完整前序。",
                 "warn",
             )
             self._checkpoint.pop("session", None)
-            self._checkpoint["digest"] = {"mode": "direct", "max_direct_chars": settings.agy_session_max_chars, "done": True}
+            self._checkpoint["digest"] = {"mode": "direct", "max_direct_chars": max_chars, "done": True}
             self._save_checkpoint()
-            self._set_fidelity(document_mode="full_multiturn")
+            self._set_fidelity(document_mode=fallback_fidelity)
             return False
 
         sess_cp["conversation_id"] = final_cid
         sess_cp["ingested_segments"] = total
+        if callable(getattr(self.client, "get_thread_usage", None)):
+            sess_cp["thread_usage"] = self.client.get_thread_usage(final_cid)
         sess_cp["done"] = True
         self._checkpoint["session"] = sess_cp
         self._checkpoint["digest"] = {"mode": "session", "total_segments": total, "done": True}
         self._save_checkpoint()
-        self._set_fidelity(document_mode="full_session")
-        self.log(f"全量原文无损加载完成（共 {total} 段，会话 ID={final_cid[:8]}…），后续各阶通过 --resume 共享完整上下文与 KV 缓存。")
+        self._set_fidelity(document_mode=doc_fidelity)
+        resume_cmd = "codex exec resume" if self.provider == "codex_cli" else "--resume"
+        seg_desc = f"共 {total} 段，" if total > 1 else ""
+        self.log(f"全量原文无损加载完成（{seg_desc}会话 ID={final_cid[:8]}…），后续各阶通过 {resume_cmd} 共享完整上下文与 KV 缓存。")
         return True
+
+    def _prepare_agy_session(self, header: str, *, rebuild: bool = False) -> bool:
+        return self._prepare_lossless_session(header, rebuild=rebuild)
 
     def _call_order_or_synth(
         self,
@@ -1044,13 +1104,15 @@ class Pipeline:
         sync_target_level: int | None = None,
     ) -> dict:
         """统一执行各阶分析与跨阶综合：
-        - 若 agy 无损会话（B2）就绪，通过 --resume 复用全量原文与完整前序；
+        - 若无损持久会话（agy_cli / codex_cli）就绪，通过 resume 复用全量原文与完整前序；
         - 若中途会话过期，自动重建无损会话并同步全部已完成阶次后无缝重试；
-        - 若 --resume 不可用，自动切换为单进程多行无损流式（B1）或常规适配调用。
+        - 若 resume 不可用，自动切换为无状态全量直读 / 多行无损流式调用。
         """
         from .cli_llm import ResumeUnsupportedError, SessionExpiredError
 
         if self._session_active():
+            brand = self._session_label()
+            fallback_fidelity = self._session_fallback_fidelity_mode()
             for session_try in range(2):
                 sess = self._checkpoint.get("session") or {}
                 conv_id = str(sess.get("conversation_id") or "")
@@ -1075,21 +1137,24 @@ class Pipeline:
                     if sync_target_level is not None:
                         next_v = max(1, int(self._order_ver_count.get(sync_target_level) or 0) + 1)
                         synced[str(sync_target_level)] = f"v{next_v}"
+                    if callable(getattr(self.client, "get_thread_usage", None)):
+                        sess["thread_usage"] = self.client.get_thread_usage(conv_id)
                     self._save_checkpoint()
                     return out
                 except SessionExpiredError:
                     if session_try == 0:
-                        self.log("检测到 Antigravity 会话已过期，正在自动重建无损全量会话并同步已完成阶次（零丢失）…", "warn")
-                        rebuilt = self._prepare_agy_session(self._doc_header, rebuild=True)
+                        self.log(f"检测到 {brand} 会话已过期，正在自动重建无损全量会话并同步已完成阶次（零丢失）…", "warn")
+                        rebuilt = self._prepare_lossless_session(self._doc_header, rebuild=True)
                         if rebuilt:
                             continue
-                        break  # 已自动降级到 B1，跳出循环走下方无状态多行无损调用
+                        break
                     raise
                 except ResumeUnsupportedError:
-                    self.log("当前 agy CLI 不支持 --resume，自动切换为单进程多行 stream-json 无损模式（B1）…", "warn")
+                    fallback_desc = "无状态全量直读模式" if self.provider == "codex_cli" else "单进程多行 stream-json 无损模式（B1）"
+                    self.log(f"当前 {brand} CLI 不支持会话续接，自动切换为{fallback_desc}…", "warn")
                     self._checkpoint.pop("session", None)
                     self._save_checkpoint()
-                    self._set_fidelity(document_mode="full_multiturn")
+                    self._set_fidelity(document_mode=fallback_fidelity)
                     break
 
         return self._call_fitted(
@@ -1385,27 +1450,32 @@ class Pipeline:
         byte_budget = self._input_byte_budget()
         text_bytes = utf8_len(d.text)
 
-        # 路线 B2/B1：Antigravity CLI 无损全量会话模式（55 万字以内 100% 原文直读 + 100% 完整前序，零摘要、零语义卡片）
+        # 无损全量持久会话模式（agy_cli / codex_cli：窗口内 100% 原文直读 + 100% 完整前序，零摘要、零语义卡片）
         legacy_chunked = (
             self.resume
             and saved_digest.get("mode") == "chunked"
             and (bool(saved_digest.get("notes")) or bool(self.outputs))
         )
-        if self._can_use_agy_session() and not legacy_chunked:
-            if d.char_count <= settings.agy_session_max_chars:
+        if self._can_use_lossless_session() and not legacy_chunked:
+            sess_max_chars = self._session_max_chars()
+            if d.char_count <= sess_max_chars:
                 self.doc_block = header + d.text + "\n</document>"
-                small_direct_limit = int(settings.agy_max_input_bytes * 0.35)
+                small_direct_limit = (
+                    int(settings.agy_max_input_bytes * 0.35)
+                    if self.provider == "agy_cli"
+                    else 30_000
+                )
                 if text_bytes <= small_direct_limit and not saved_session:
-                    self._checkpoint["digest"] = {"mode": "direct", "max_direct_chars": settings.agy_session_max_chars, "done": True}
+                    self._checkpoint["digest"] = {"mode": "direct", "max_direct_chars": sess_max_chars, "done": True}
                     self._save_checkpoint()
                     self._set_fidelity(document_mode="full_direct")
                     self.log(f"原文 {d.char_count:,} 字符（{text_bytes // 1024} KB UTF-8），整篇无损直读。")
                     return
-                self._prepare_agy_session(header)
+                self._prepare_lossless_session(header)
                 return
             self.log(
-                f"原文 {d.char_count:,} 字符，超过模型 1M 窗口安全直读上限（{settings.agy_session_max_chars:,} 字），"
-                "进入超窗口分块摘要模式（各阶前序分析仍通过多轮无损流式 100% 完整保留）。",
+                f"原文 {d.char_count:,} 字符，超过 {self._session_label()} 无损会话安全直读上限（{sess_max_chars:,} 字），"
+                "进入超窗口分块摘要模式（各阶前序分析仍 100% 完整保留）。",
                 "warn",
             )
 

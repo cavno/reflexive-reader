@@ -46,7 +46,9 @@ def A(items: dict, desc: str = "") -> dict:
 
 
 def O(props: dict, required: list[str] | None = None, desc: str = "") -> dict:
-    d: dict = {"type": "object", "properties": props, "required": list(props) if required is None else required}
+    # JSON Schema Draft 2020-12 要求 required 数组元素唯一（uniqueItems: true），此处强制去重并保序
+    req = list(props) if required is None else list(dict.fromkeys(required))
+    d: dict = {"type": "object", "properties": props, "required": req}
     if desc:
         d["description"] = desc
     return d
@@ -388,7 +390,7 @@ ORDER_4 = Order(
         }), "回写给前面各阶的修订指令；若无实质问题则为空数组"),
         "converged": B("本轮是否已收敛：前三阶已无需实质修订"),
         "open_questions": A(S(), "无法在本分析内闭合、应交给读者/公共讨论的问题"),
-    }, ["converged"]),
+    }),
     instructions="""\
 任务：完成“四阶·反身”——连目标、框架与观察者也成为变量；闭合是局部、暂时、可撤回的。
 本阶分两层，务必分开：

@@ -806,6 +806,22 @@ def _is_schema_error_text(text: str) -> bool:
     return any(k in low for k in ("json-schema", "json schema", "json_schema", "metaschema", "jsonschema"))
 
 
+def _is_effort_unsupported_error(text: str) -> bool:
+    """判定 CLI 或所选模型（如固定档位 / Orchestrator / 档位冲突）是否拒绝 --effort 参数。"""
+    low = (text or "").lower()
+    if "effort" not in low:
+        return False
+    return any(
+        k in low
+        for k in (
+            "unknown", "unrecognized", "unexpected", "invalid",
+            "mismatch", "conflict", "not supported", "unsupported",
+            "not adjustable", "isn't adjustable", "cannot", "can't",
+            "incompatible", "fixed",
+        )
+    )
+
+
 def _is_session_expired_error(text: str) -> bool:
     """严格判定是否为会话过期/不存在错误：先剥离文件路径并排除 Schema/额度/认证报错，再要求短语邻近匹配。"""
     clean = _strip_file_paths(text).lower()
@@ -1026,10 +1042,9 @@ class AgyCLIClient(_CLIClient):
 
         proc = self._run(args, stdin_text)
 
-        # 若旧版 agy 不支持 --effort，自动关闭并重试一次（不影响主流程）
+        # 若旧版 agy 不支持 --effort，或所选模型（如固定档位 / Orchestrator / 档位冲突）拒绝 --effort 覆盖，自动关闭并重试一次
         if use_effort and proc.returncode != 0:
-            err_low = (proc.stderr or "").lower()
-            if "effort" in err_low and any(k in err_low for k in ("unknown", "unrecognized", "unexpected", "invalid")):
+            if _is_effort_unsupported_error((proc.stderr or "") + "\n" + (proc.stdout or "")):
                 self.effort_supported = False
                 return self._invoke_messages(messages, schema, resume_id=resume_id, effort=None)
 
@@ -1161,6 +1176,9 @@ class AgyCLIClient(_CLIClient):
         has_err = bool(result.get("error") or result.get("is_error") or stream_errors)
         if proc.returncode != 0 or has_err or (raw_status and raw_status != "SUCCESS"):
             err_msg = str(result.get("error") or "；".join(stream_errors) or raw_status or "")
+            if use_effort and _is_effort_unsupported_error(err_msg + "\n" + (proc.stderr or "")):
+                self.effort_supported = False
+                return self._invoke_messages(messages, schema, resume_id=resume_id, effort=None)
             if resume_id and _is_session_expired_error(err_msg):
                 raise SessionExpiredError(f"{self.label} 会话已过期：{err_msg[:500]}", detail=err_msg[:2000])
             raise self._fail(proc, err_msg)

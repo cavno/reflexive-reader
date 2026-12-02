@@ -285,7 +285,7 @@ def test_codex_schema_rejected_falls_back_to_prompt_json(fake_cli):
 
 
 def test_agy_stream_json_native_schema(fake_cli):
-    calls = fake_cli("agy_cli", agy_cli_model="gemini-4-argon-high", agy_cli_args="--effort high")
+    calls = fake_cli("agy_cli", agy_cli_model="gemini-4-neon-high", agy_cli_args="--effort high")
     c = llm.make_client()
     assert isinstance(c, cli_llm.AgyCLIClient)
     assert c.call_tool(**KW) == {"thesis": "A"}
@@ -294,7 +294,7 @@ def test_agy_stream_json_native_schema(fake_cli):
     assert a[a.index("--input-format") + 1] == "stream-json" and a[a.index("--output-format") + 1] == "stream-json"
     assert "-p" not in a and "--dangerously-skip-permissions" not in a
     assert json.loads(Path(a[a.index("--json-schema") + 1]).read_text(encoding="utf-8")) == SCHEMA
-    assert a[a.index("--model") + 1] == "gemini-4-argon-high" and a[-2:] == ["--effort", "high"]
+    assert a[a.index("--model") + 1] == "gemini-4-neon-high" and a[-2:] == ["--effort", "high"]
     content = json.loads(call["stdin"])["message"]["content"]
     assert "SYS-设定" in content and "原文内容" in content and "PROMPT-任务" in content
     assert call["env"]["GEMINI_API_KEY"] is None
@@ -522,3 +522,160 @@ def test_full_pipeline_through_fake_claude_cli(fake_cli):
     assert job["status"] == "done", job.get("error")
     assert job["synthesis"] and len(calls()) >= 6
     assert all(c["name"] == "claude" and "--json-schema" in c["args"] for c in calls())
+
+
+def test_agy_model_choices_are_current_and_exclude_retired():
+    """内置 agy_cli 候选清单应移除已下线模型，并包含当前全部可用最新模型与思考档位。"""
+    from app.config import MODEL_CHOICES
+
+    choices = MODEL_CHOICES["agy_cli"]
+    assert choices[0] == ""
+    retired_prefixes = ("gemini-4-argon", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash",
+                        "gemini-3.1-pro", "claude-opus-4-6", "claude-sonnet-4-6", "gpt-oss-120b",
+                        "gemini-pro-orchestrator-argon")
+    for m in choices:
+        assert not any(m.startswith(p) for p in retired_prefixes), f"retired model still listed: {m}"
+
+    expected = [
+        "gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low",
+        "gemini-4-carbon-high", "gemini-4-carbon-medium", "gemini-4-carbon-low",
+        "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low",
+        "claude-opus-5-5-high", "claude-opus-5-5-medium", "claude-opus-5-5-low",
+        "claude-sonnet-5-5-high", "claude-sonnet-5-5-medium", "claude-sonnet-5-5-low",
+        "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator",
+    ]
+    for m in expected:
+        assert m in choices, f"missing current agy model: {m}"
+    assert len(choices) == len(set(choices))
+
+
+def test_parse_agy_models_output():
+    from app.config import parse_agy_models_output
+
+    raw = (
+        "\x1b[1mAvailable models:\x1b[0m\n"
+        "SLUG\tNAME\n"
+        "gemini-4-neon-xhigh\tGemini 4 Neon (Extra High)\n"
+        "gemini-4-neon-high\tGemini 4 Neon (High)\n"
+        "  - gemini-4-hydrogen-high   Gemini 4 Hydrogen (High)\n"
+        "claude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
+        "claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)\n"
+        "gemini-pro-orchestrator-neon\tOrchestrator (Neon)\n"
+        "gemini-4-neon-high\tDuplicate should be ignored\n"
+        "Gemini 4 Neon (High)\n"
+    )
+    assert parse_agy_models_output(raw) == [
+        "gemini-4-neon-xhigh",
+        "gemini-4-neon-high",
+        "gemini-4-hydrogen-high",
+        "claude-opus-5-5-high",
+        "claude-sonnet-5-5-high",
+        "gemini-pro-orchestrator-neon",
+    ]
+
+    # 也支持未来版本可能输出的 JSON 格式
+    js = json.dumps({"models": [{"slug": "gemini-4-neon-high"}, {"id": "claude-opus-5-5-high"}, {"id": "BAD HEADER"}]})
+    assert parse_agy_models_output(js) == ["gemini-4-neon-high", "claude-opus-5-5-high"]
+    assert parse_agy_models_output("") == []
+    assert parse_agy_models_output("Error: Please sign in first") == []
+
+
+def test_agy_models_live_discovery_and_fallback(tmp_path, monkeypatch):
+    from app.config import MODEL_CHOICES, Settings, clear_agy_models_cache
+
+    clear_agy_models_cache()
+    count_file = tmp_path / "count.txt"
+    env_file = tmp_path / "env.txt"
+    fake_agy = tmp_path / "agy"
+    fake_agy.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        f"cf = {str(count_file)!r}\n"
+        "n = int(open(cf).read()) + 1 if os.path.exists(cf) else 1\n"
+        "open(cf, 'w').write(str(n))\n"
+        f"open({str(env_file)!r}, 'w').write(str(os.environ.get('GEMINI_API_KEY') or ''))\n"
+        "if sys.argv[1:2] == ['models']:\n"
+        "    print('gemini-4-neon-xhigh\\tGemini 4 Neon (Extra High)')\n"
+        "    print('gemini-4-hydrogen-high\\tGemini 4 Hydrogen (High)')\n"
+        "    print('claude-opus-5-5-high\\tClaude Opus 5.5 (High)')\n"
+        "    sys.exit(0)\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    fake_agy.chmod(0o755)
+    monkeypatch.setenv("GEMINI_API_KEY", "should-be-stripped")
+
+    s = Settings(agy_cli_path=str(fake_agy), agy_cli_model="", model_lists={"agy_cli": []})
+    first = s.models_for("agy_cli")
+    assert first == ["", "gemini-4-neon-xhigh", "gemini-4-hydrogen-high", "claude-opus-5-5-high"]
+    assert env_file.read_text(encoding="utf-8") == ""  # 订阅探测已移除 GEMINI_API_KEY
+
+    # 第二次读取命中内存缓存，不重复启动子进程
+    second = s.models_for("agy_cli")
+    assert second == first
+    assert int(count_file.read_text(encoding="utf-8")) == 1
+
+    # 手动配置 AGY_CLI_MODELS 时优先生效（覆盖实时探测）
+    s_custom = Settings(agy_cli_path=str(fake_agy), agy_cli_model="",
+                        model_lists={"agy_cli": ["gemini-4-carbon-high", "claude-sonnet-5-5-high"]})
+    assert s_custom.models_for("agy_cli") == ["", "gemini-4-carbon-high", "claude-sonnet-5-5-high"]
+
+    # 找不到 agy 或 `agy models` 失败时，静默回退到内置最新清单
+    clear_agy_models_cache()
+    s_missing = Settings(agy_cli_path=str(tmp_path / "no-such-agy"), agy_cli_model="", model_lists={"agy_cli": []})
+    assert s_missing.models_for("agy_cli") == MODEL_CHOICES["agy_cli"]
+
+    broken_agy = tmp_path / "broken-agy"
+    broken_agy.write_text(f"#!{sys.executable}\nimport sys\nprint('not logged in', file=sys.stderr)\nsys.exit(1)\n",
+                          encoding="utf-8")
+    broken_agy.chmod(0o755)
+    s_broken = Settings(agy_cli_path=str(broken_agy), agy_cli_model="", model_lists={"agy_cli": []})
+    assert s_broken.models_for("agy_cli") == MODEL_CHOICES["agy_cli"]
+    clear_agy_models_cache()
+
+
+def test_agy_effort_unsupported_fallback(tmp_path, monkeypatch):
+    """当所选模型（如 Orchestrator 或带档位后缀的模型）拒绝 --effort low 时，自动去掉 --effort 并重试成功。"""
+    from app.config import settings
+
+    log_file = tmp_path / "calls.jsonl"
+    script = tmp_path / "agy-effort-check"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        f"log = {str(log_file)!r}\n"
+        "args = sys.argv[1:]\n"
+        "mode = os.environ.get('EFFORT_ERR_MODE', 'stderr')\n"
+        "with open(log, 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps({'args': args}) + '\\n')\n"
+        "if '--effort' in args:\n"
+        "    if mode == 'stderr':\n"
+        "        print(\"Error: Effort isn't adjustable for Orchestrator\", file=sys.stderr)\n"
+        "        sys.exit(1)\n"
+        "    print(json.dumps({'event': 'result', 'result': {'status': 'ERROR', 'error': 'effort mismatch with model tier'}}))\n"
+        "    sys.exit(0)\n"
+        "print(json.dumps({'event': 'init', 'init': {'conversation_id': 'conv-ok-1'}}))\n"
+        "print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': 'OK', 'conversation_id': 'conv-ok-1'}}))\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    monkeypatch.setattr(settings, "provider", "agy_cli")
+    monkeypatch.setattr(settings, "agy_cli_path", str(script))
+    monkeypatch.setattr(settings, "agy_cli_model", "gemini-pro-orchestrator-neon")
+
+    # 场景 1：非零退出 + stderr 报 Effort isn't adjustable
+    monkeypatch.setenv("EFFORT_ERR_MODE", "stderr")
+    c1 = cli_llm.AgyCLIClient(model="gemini-pro-orchestrator-neon")
+    res1 = c1._invoke_messages(["hello"], schema=None, effort="low")
+    assert res1["status"] == "SUCCESS" and c1.effort_supported is False
+    recorded1 = [json.loads(ln)["args"] for ln in log_file.read_text(encoding="utf-8").splitlines()]
+    assert "--effort" in recorded1[0] and "--effort" not in recorded1[1]
+
+    # 场景 2：退出码 0 但 stream-json result 报 effort mismatch
+    log_file.unlink()
+    monkeypatch.setenv("EFFORT_ERR_MODE", "stream")
+    c2 = cli_llm.AgyCLIClient(model="gemini-4-neon-high")
+    res2 = c2._invoke_messages(["hello"], schema=None, effort="low")
+    assert res2["status"] == "SUCCESS" and c2.effort_supported is False
+    recorded2 = [json.loads(ln)["args"] for ln in log_file.read_text(encoding="utf-8").splitlines()]
+    assert "--effort" in recorded2[0] and "--effort" not in recorded2[1]

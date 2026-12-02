@@ -1,8 +1,13 @@
 """运行配置。全部可由环境变量或项目根目录下的 .env 覆盖。"""
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
+import subprocess
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -104,7 +109,30 @@ MODEL_CHOICES = {
                    "google/gemini-3.8-flash", "openai/gpt-6.1-sol", "openai/gpt-6-luna"],
     "claude_cli": ["", "opus", "sonnet", "haiku"],
     "codex_cli": [""],
-    "agy_cli": ["", "gemini-4-argon-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high", "gemini-3.8-flash-medium"],
+    # Antigravity CLI（agy）当前全部可用模型（2026-11-30 起个人版已下线 Argon / 3.8 Flash / Claude 4.6 / GPT-OSS 120B）。
+    # 若本机已安装并登录 agy，未手动设置 AGY_CLI_MODELS 时会自动调用 `agy models` 动态获取账号实时清单（短缓存），失败时回退至此表。
+    "agy_cli": [
+        "",
+        "gemini-4-neon-xhigh",
+        "gemini-4-neon-high",
+        "gemini-4-neon-medium",
+        "gemini-4-neon-low",
+        "gemini-4-carbon-high",
+        "gemini-4-carbon-medium",
+        "gemini-4-carbon-low",
+        "gemini-4-hydrogen-xhigh",
+        "gemini-4-hydrogen-high",
+        "gemini-4-hydrogen-medium",
+        "gemini-4-hydrogen-low",
+        "claude-opus-5-5-high",
+        "claude-opus-5-5-medium",
+        "claude-opus-5-5-low",
+        "claude-sonnet-5-5-high",
+        "claude-sonnet-5-5-medium",
+        "claude-sonnet-5-5-low",
+        "gemini-pro-orchestrator-neon",
+        "gemini-pro-orchestrator",
+    ],
     "gemini_cli": [""],
     # "" = gemini-api 自己的默认模型（当前为 gemini-4-hydrogen）；`gemini-api models` 可查看全部
     "gemini_api_cli": ["", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.8-flash"],
@@ -128,6 +156,118 @@ CLI_STRIP_ENV = {
     "agy_cli": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
     "gemini_cli": ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI"),
 }
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# agy models 的合法模型 slug（如 gemini-4-neon-high / claude-opus-5-5-high / gemini-pro-orchestrator-neon）
+_AGY_SLUG_RE = re.compile(r"^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+$")
+_AGY_MODELS_LOCK = threading.Lock()
+_AGY_MODELS_CACHE: dict[tuple[str, bool], tuple[float, list[str]]] = {}
+_AGY_MODELS_TTL_OK = 300.0
+_AGY_MODELS_TTL_FAIL = 60.0
+
+
+def clear_agy_models_cache() -> None:
+    """清空 `agy models` 动态探测缓存（测试或手动刷新时使用）。"""
+    with _AGY_MODELS_LOCK:
+        _AGY_MODELS_CACHE.clear()
+
+
+def parse_agy_models_output(text: str) -> list[str]:
+    """解析 `agy models` 输出，提取去重保序的模型 slug 列表。
+
+    兼容：
+    - 标准制表/空格分列输出：`<slug>\\t<Display Name>`（如 `gemini-4-neon-high\\tGemini 4 Neon (High)`）
+    - 带列表前缀/ANSI 颜色码的行
+    - JSON 数组或对象输出（如 `[{"slug": "..."}]` / `{"models": [...]}`）
+    """
+    raw = _ANSI_RE.sub("", text or "").strip()
+    if not raw:
+        return []
+    out: list[str] = []
+
+    def _add(cand: object) -> None:
+        if not isinstance(cand, str):
+            return
+        s = cand.strip().strip("`'\"").rstrip(",:")
+        if _AGY_SLUG_RE.match(s) and s not in out:
+            out.append(s)
+
+    if raw[0] in "[{":
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            data = data.get("models") or data.get("data") or data.get("items")
+        if isinstance(data, list):
+            for item in data:
+                if isinstance(item, str):
+                    _add(item)
+                elif isinstance(item, dict):
+                    for k in ("slug", "id", "model", "name"):
+                        if isinstance(item.get(k), str):
+                            _add(item[k])
+                            break
+            if out:
+                return out
+
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        s = re.sub(r"^(?:[-*•]+|\d+[.)])\s+", "", s).strip()
+        if not s:
+            continue
+        tok = s.split()[0]
+        _add(tok)
+    return out
+
+
+def discover_agy_models(
+    cli_path: str,
+    *,
+    keep_api_keys: bool = False,
+    force: bool = False,
+    timeout: float = 4.0,
+) -> list[str]:
+    """向本机已安装的 `agy` 查询当前账号实时可用模型清单（带短 TTL 内存缓存；失败静默返回 []）。"""
+    resolved = shutil.which(os.path.expanduser(cli_path or "agy")) or ""
+    if not resolved:
+        return []
+    key = (resolved, bool(keep_api_keys))
+    now = time.monotonic()
+    if not force:
+        with _AGY_MODELS_LOCK:
+            hit = _AGY_MODELS_CACHE.get(key)
+            if hit is not None and now < hit[0]:
+                return list(hit[1])
+
+    env = dict(os.environ)
+    if not keep_api_keys:
+        for k in CLI_STRIP_ENV["agy_cli"]:
+            env.pop(k, None)
+    models: list[str] = []
+    try:
+        proc = subprocess.run(
+            [resolved, "models"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=timeout,
+            check=False,
+        )
+        if proc.returncode == 0:
+            models = parse_agy_models_output(proc.stdout or "")
+    except (OSError, subprocess.SubprocessError):
+        models = []
+
+    ttl = _AGY_MODELS_TTL_OK if models else _AGY_MODELS_TTL_FAIL
+    with _AGY_MODELS_LOCK:
+        _AGY_MODELS_CACHE[key] = (time.monotonic() + ttl, list(models))
+    return models
 
 
 def _normalize_provider(p: str) -> str:
@@ -322,7 +462,7 @@ class Settings:
                 "gemini": self.gemini_model, "openrouter": self.openrouter_model}.get(p, "fake")
 
     def models_for(self, p: str) -> list[str]:
-        """前端下拉菜单中的候选模型：默认模型排第一，其后为 <服务商>_MODELS 或内置候选。"""
+        """前端下拉菜单中的候选模型：默认模型排第一，其后为 <服务商>_MODELS 或内置/实时探测候选。"""
         default = self.model_for(p)
         default = "" if default == "default" else default
         custom = list(self.model_lists.get(p) or [])
@@ -330,6 +470,9 @@ class Settings:
             choices = custom
         elif p == "openai" and "api.openai.com" not in self.openai_base_url:
             choices = []  # OpenAI 兼容服务（DeepSeek 等）没有通用候选，只列出配置的模型
+        elif p == "agy_cli":
+            live = discover_agy_models(self.agy_cli_path, keep_api_keys=self.cli_keep_api_keys)
+            choices = ["", *live] if live else MODEL_CHOICES.get(p, [])
         else:
             choices = MODEL_CHOICES.get(p, [])
         out = [default]

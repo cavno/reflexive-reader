@@ -300,6 +300,9 @@ class _CLIClient(_BaseClient):
         if self.provider == "agy_cli":
             self.max_input_bytes = settings.agy_max_input_bytes
             self.prompt_budget_bytes = 0 if settings.agy_session_mode else settings.agy_max_input_bytes
+        elif self.provider == "codex_cli":
+            self.max_input_bytes = 0 if settings.codex_session_mode else settings.cli_max_input_bytes
+            self.prompt_budget_bytes = 0 if settings.codex_session_mode else settings.cli_max_input_bytes
         elif self.provider == "gemini_api_cli":
             self.max_input_bytes = 0
             self.prompt_budget_bytes = 0
@@ -635,10 +638,136 @@ class ClaudeCLIClient(_CLIClient):
 
 
 # ---------------------------------------------------------------- Codex CLI
+def _strip_codex_effort_flag(extra: list[str]) -> list[str]:
+    """移除用户 extra 参数中已有的 -c/--config model_reasoning_effort=...，避免灌书轮覆盖冲突。"""
+    out: list[str] = []
+    i = 0
+    n = len(extra)
+    while i < n:
+        tok = extra[i]
+        if tok in ("-c", "--config") and i + 1 < n and "model_reasoning_effort" in extra[i + 1]:
+            i += 2
+            continue
+        if (tok.startswith("--config=") or tok.startswith("-c=")) and "model_reasoning_effort" in tok:
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
+def _parse_codex_jsonl(stdout: str) -> dict[str, Any]:
+    """解析 `codex exec --json` / `codex exec resume --json` 输出的 JSONL 事件流。"""
+    tid = ""
+    usage: dict[str, Any] = {}
+    events: list[str] = []
+    messages: list[str] = []
+    errors: list[str] = []
+    compacted = False
+    for ln in (stdout or "").splitlines():
+        s = ln.strip()
+        if not s.startswith("{"):
+            continue
+        try:
+            ev = json.loads(s)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        et = str(ev.get("type") or ev.get("event") or "")
+        if et:
+            events.append(et)
+        et_low = et.lower()
+        if "compact" in et_low:
+            compacted = True
+        if not tid:
+            for k in ("thread_id", "session_id", "conversation_id"):
+                val = ev.get(k)
+                if isinstance(val, str) and val.strip():
+                    tid = val.strip()
+                    break
+        if isinstance(ev.get("usage"), dict):
+            usage = ev["usage"]
+        item = ev.get("item")
+        if isinstance(item, dict):
+            itype = str(item.get("type") or "").lower()
+            if "compact" in itype:
+                compacted = True
+            if itype in ("agent_message", "message", "assistant_message") and item.get("text"):
+                messages.append(str(item["text"]))
+        if et_low in ("error", "turn.failed") or ev.get("error"):
+            err_val = ev.get("message") or ev.get("error") or ""
+            if isinstance(err_val, dict):
+                err_val = err_val.get("message") or json.dumps(err_val, ensure_ascii=False)
+            if err_val:
+                errors.append(str(err_val))
+    return {
+        "thread_id": tid,
+        "usage": usage,
+        "events": events,
+        "last_msg": messages[-1].strip() if messages else "",
+        "errors": errors,
+        "compacted": compacted,
+    }
+
+
 class CodexCLIClient(_CLIClient):
+    """Codex CLI（codex）：ChatGPT Plus/Pro 订阅在命令行中的官方入口。
+
+    协议能力（基于 codex-cli 0.172.0 实测）：
+    - `codex exec --skip-git-repo-check --sandbox read-only --color never --json -o <file> -`（不带 `--ephemeral`）：
+      原生支持 600 KB+ UTF-8 单次大文本直灌（21.6 万中文字符 5.2s，无 128 KiB 截断、无内部 compaction），返回 `thread_id`；
+    - `codex exec resume <thread_id> --skip-git-repo-check --json -o <file> --output-schema <schema> -`：
+      跨进程无损续接同一线程，自动复用全书原文与完整前序，KV 缓存命中率 ~99.9%，并支持原生 `--output-schema`；
+    - `-c model_reasoning_effort="low"`：灌书轮压低推理开销（0 reasoning tokens），分析轮沿用用户配置的思考强度。
+    """
+
     provider = "codex_cli"
     label = "Codex CLI"
     command = "codex"
+    # 单段 stdin 安全上限：实测 606 KB UTF-8（21.6 万汉字）单次 5.2s 无损通过；
+    # 800 KB（约 28 万汉字）以内一次直灌，仅超大书（30~45 万字）才拆成 2 段逐段持久化断点
+    session_segment_bytes = 800_000
+
+    def __init__(self, model: str | None = None):
+        super().__init__(model)
+        self.last_conversation_id: str = ""
+        self.effort_supported: bool = True
+        self.resume_supported: bool = True
+        self.output_file_on_resume: bool = True
+        self._thread_usage: dict[str, tuple[int, int, int]] = {}
+
+    def _track_codex_usage(self, thread_id: str, usage: dict[str, Any] | None) -> None:
+        """按线程追踪累计用量增量（`codex exec resume` 的 `turn.completed.usage` 为线程累计值，避免重复计入）。"""
+        if not isinstance(usage, dict) or not usage:
+            self._track()
+            return
+        in_tok = int(usage.get("input_tokens") or 0)
+        out_tok = int(usage.get("output_tokens") or 0) + int(usage.get("reasoning_output_tokens") or 0)
+        cached_tok = int(usage.get("cached_input_tokens") or 0)
+        if thread_id and thread_id in self._thread_usage:
+            prev_in, prev_out, prev_cached = self._thread_usage[thread_id]
+            if in_tok >= prev_in and out_tok >= prev_out:
+                self._thread_usage[thread_id] = (in_tok, out_tok, max(cached_tok, prev_cached))
+                self._track(in_tok - prev_in, out_tok - prev_out, max(0, cached_tok - prev_cached))
+                return
+        if thread_id:
+            self._thread_usage[thread_id] = (in_tok, out_tok, cached_tok)
+        self._track(in_tok, out_tok, cached_tok)
+
+    def get_thread_usage(self, thread_id: str) -> list[int]:
+        """返回指定线程的累计用量水位 [in, out, cached]，供断点持久化避免续跑重复计入。"""
+        tup = self._thread_usage.get(thread_id or "")
+        return [int(tup[0]), int(tup[1]), int(tup[2])] if tup else []
+
+    def restore_thread_usage(self, thread_id: str, watermarks: Any) -> None:
+        """从断点恢复指定线程的累计用量水位。"""
+        if not thread_id or not isinstance(watermarks, (list, tuple)) or len(watermarks) < 3:
+            return
+        try:
+            self._thread_usage[thread_id] = (int(watermarks[0]), int(watermarks[1]), int(watermarks[2]))
+        except (TypeError, ValueError):
+            pass
 
     def _invoke(self, system: str, document: str | None, task: str, schema: dict | None) -> str:
         n = next(self._seq)
@@ -675,6 +804,229 @@ class CodexCLIClient(_CLIClient):
 
     def _call_text(self, system, document, task):
         return self._parse_text(self._invoke(system, document, task, None))
+
+    def _invoke_session(
+        self,
+        prompt_text: str,
+        schema: dict | None = None,
+        *,
+        resume_id: str = "",
+        effort: str | None = None,
+    ) -> str:
+        """在持久线程中执行单轮 Codex 调用（新建线程用 `codex exec --json`，续接用 `codex exec resume <tid> --json`）。"""
+        n = next(self._seq)
+        out_path = self.workdir / f"out-{n}.txt"
+        use_effort = effort if (effort and self.effort_supported) else None
+        extra_args = _strip_codex_effort_flag(self.extra) if use_effort else list(self.extra)
+        use_out_file = (not resume_id) or self.output_file_on_resume
+        if resume_id:
+            # 实测 codex exec resume 不接受 --sandbox/--color，自动沿用原线程的只读沙盒
+            args = ["exec", "resume", resume_id, "--skip-git-repo-check", "--json"]
+        else:
+            args = ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "--json"]
+        if use_out_file:
+            args += ["-o", str(out_path)]
+        if schema is not None:
+            schema_path = self.workdir / f"schema-{n}.json"
+            schema_path.write_text(json.dumps(strict_schema(schema), ensure_ascii=False), encoding="utf-8")
+            args += ["--output-schema", str(schema_path)]
+        if use_effort:
+            args += ["-c", f'model_reasoning_effort="{use_effort}"']
+        if self.model:
+            args += ["-m", self.model]
+        args += extra_args + ["-"]
+
+        proc = self._run(args, prompt_text)
+        parsed = _parse_codex_jsonl(proc.stdout or "")
+        combined_err = (proc.stderr or "") + "\n" + " ".join(parsed["errors"])
+        combined_clean_low = _strip_file_paths(combined_err).lower()
+
+        # 1. 若旧版/模型不支持 -c model_reasoning_effort="low"，自动关闭并重试一次
+        if use_effort and (proc.returncode != 0 or parsed["errors"]):
+            if _is_effort_unsupported_error(combined_err + "\n" + (proc.stdout or "")):
+                self.effort_supported = False
+                return self._invoke_session(prompt_text, schema, resume_id=resume_id, effort=None)
+
+        # 2. 若旧版 `codex exec resume` 不支持 -o，自动关闭 -o 并改从 JSONL 读取正文
+        if resume_id and use_out_file and proc.returncode != 0:
+            if (any(k in combined_clean_low for k in ("output-last-message", "output_last_message", "'-o'", "\"-o\""))
+                    and any(k in combined_clean_low for k in ("unexpected", "unknown", "unrecognized"))):
+                self.output_file_on_resume = False
+                return self._invoke_session(prompt_text, schema, resume_id=resume_id, effort=effort)
+
+        # 3. 探测 `codex exec resume` 子命令本身不被旧版 CLI 支持
+        if resume_id and proc.returncode != 0 and not _is_schema_error_text(combined_err):
+            if ("resume" in combined_clean_low
+                    and any(k in combined_clean_low for k in (
+                        "unrecognized subcommand", "unknown subcommand", "unknown command",
+                        "invalid subcommand", "unexpected argument 'resume'",
+                    ))):
+                self.resume_supported = False
+                raise ResumeUnsupportedError(
+                    f"{self.label} 不支持 exec resume 子命令：{(proc.stderr or '').strip()[:500]}",
+                    detail=(proc.stderr or "")[:2000],
+                )
+
+        tid = parsed["thread_id"] or resume_id
+        if tid:
+            self.last_conversation_id = tid
+        self._track_codex_usage(tid, parsed["usage"])
+        if parsed["compacted"]:
+            self._emit(
+                "检测到 Codex CLI 触发内部上下文压缩（compaction），建议调小 CODEX_SESSION_MAX_CHARS 以确保 100% 原文无损。",
+                "warn",
+            )
+
+        text = out_path.read_text(encoding="utf-8", errors="replace").strip() if (use_out_file and out_path.exists()) else ""
+        if not text:
+            text = parsed["last_msg"]
+        if not text and proc.returncode == 0 and not parsed["events"] and (proc.stdout or "").strip():
+            text = (proc.stdout or "").strip()
+
+        if proc.returncode != 0 or parsed["errors"] or not text:
+            # 4. 旧版 `codex exec resume` 拒绝 --output-schema（如 codex#14343）时，优先判定为 Schema 不支持而非会话过期
+            if (schema is not None
+                    and _is_schema_error_text(combined_err)
+                    and not any(k in combined_clean_low for k in ("usage limit", "quota", "429", "unauthorized", "context"))):
+                raise _SchemaUnsupported()
+            # 5. 会话/线程已过期或不存在
+            if resume_id and _is_session_expired_error(combined_err):
+                raise SessionExpiredError(
+                    f"{self.label} 线程（{resume_id[:12]}）已过期或不可用：{(proc.stderr or ' '.join(parsed['errors'])).strip()[:500]}",
+                    detail=combined_err[:2000],
+                )
+            err_msg = "；".join(parsed["errors"]) or ("" if proc.returncode != 0 else "输出为空")
+            raise self._fail(proc, err_msg)
+        return text
+
+    def split_document_segments(self, text: str, system: str = "") -> list[str]:
+        """Codex CLI 无 128 KiB 单行限制：800 KB UTF-8（~28 万中文字符）以内整书 1 次直灌；更长才按 ~600 KB 分段无损灌入。"""
+        cap = max(200_000, int(self.session_segment_bytes or 800_000))
+        if utf8_len(text) <= cap:
+            return [text]
+        seg_cap = max(160_000, int(cap * 0.75))
+        return chunk_text(text, seg_cap, max_bytes=seg_cap)
+
+    def ingest_session_segments(
+        self,
+        *,
+        system: str,
+        doc_title: str,
+        doc_header: str,
+        segments: list[str],
+        start_index: int = 0,
+        conversation_id: str = "",
+        batch_size: int = 1,
+        on_batch_done: Callable[[str, int], None] | None = None,
+    ) -> str:
+        """将全书原文无损灌入同一 Codex 持久线程（-c model_reasoning_effort="low" 仅回复 OK），每段完成后回调持久化断点。"""
+        total = len(segments)
+        tid = (conversation_id or "").strip()
+        idx = max(0, int(start_index))
+        while idx < total:
+            if self._is_cancelled():
+                raise Cancelled()
+            seg_no = idx + 1
+            seg = segments[idx]
+            if total == 1:
+                prompt = (
+                    f"<system_instructions>\n{NO_TOOLS_TOP}\n\n{system}\n</system_instructions>\n\n"
+                    f"以下是即将进行五阶反身剖析的完整原文档（全文一次性无损发送）。\n"
+                    f"【接收规则】请完整记入上下文，不要总结、不要分析、不要运行任何命令或调用工具，仅回复 OK。\n\n"
+                    f"{doc_header}{seg}\n</document>\n\n{NO_TOOLS_NOTE}"
+                )
+            elif seg_no == 1 and not tid:
+                prompt = (
+                    f"<system_instructions>\n{NO_TOOLS_TOP}\n\n{system}\n</system_instructions>\n\n"
+                    f"以下是即将进行五阶反身剖析的完整原文档（共 {total} 段，按顺序无损发送）。\n"
+                    f"{doc_header}"
+                    f"【分段接收规则】每收到一段原文后，请完整记入上下文，不要总结、不要分析、不要调用任何工具，仅回复 OK。\n\n"
+                    f"<document_part index=\"1\" of=\"{total}\">\n{seg}\n</document_part>\n\n{NO_TOOLS_NOTE}"
+                )
+            else:
+                tail_hint = (
+                    "\n</document>\n（全文已全部发送完毕，请完整保留在上下文中，仅回复 OK 等待后续各阶剖析指令。）"
+                    if seg_no == total else ""
+                )
+                prompt = (
+                    f"{NO_TOOLS_TOP}\n继续接收《{doc_title}》第 {seg_no}/{total} 段原文"
+                    f"（请完整记入上下文，不要总结、不要分析、不要调用工具，仅回复 OK）：\n\n"
+                    f"<document_part index=\"{seg_no}\" of=\"{total}\">\n{seg}\n</document_part>{tail_hint}"
+                )
+            self._run_transient(
+                lambda _p=prompt, _tid=tid: self._invoke_session(_p, schema=None, resume_id=_tid, effort="low")
+            )
+            new_tid = self.last_conversation_id or tid
+            if not new_tid:
+                raise ResumeUnsupportedError(
+                    f"{self.label} 未返回 thread_id，无法建立持久线程会话。",
+                )
+            tid = new_tid
+            idx += 1
+            if on_batch_done:
+                on_batch_done(tid, idx)
+        return tid
+
+    def call_tool_in_session(
+        self,
+        *,
+        conversation_id: str,
+        prompt: str,
+        tool_name: str,
+        tool_description: str,
+        schema: dict,
+    ) -> dict:
+        """在已有全量无损 Codex 线程中通过 `codex exec resume <thread_id>` 执行当前阶次（原生 --output-schema 优先，自动降级兜底）。"""
+        task = f"{prompt}\n\n（输出结构说明：{tool_description}；请直接输出符合要求的 JSON 对象。）"
+        _, core_only = AgyCLIClient._split_task_context_and_core(task)
+        repair_task = (
+            f"（本轮所需的完整原文与前序材料已在上一轮发给你，请直接按本阶要求输出。）\n\n{core_only}"
+            if len(task) > 20_000 and core_only else task
+        )
+
+        def _wrap(body: str) -> str:
+            return f"{NO_TOOLS_TOP}\n\n<task>\n{body}\n</task>\n\n{NO_TOOLS_NOTE}"
+
+        native_not_json: _NotJSON | None = None
+        if self.native_schema:
+            try:
+                out = self._run_transient(
+                    lambda: self._parse_text(self._invoke_session(_wrap(task), schema, resume_id=conversation_id))
+                )
+                return validate_tool_output(out, schema, self.label)
+            except _SchemaUnsupported:
+                self.native_schema = False
+            except _NotJSON as exc:
+                native_not_json = exc
+
+        if native_not_json is not None:
+            fix = self._build_repair_prompt(repair_task, schema, native_not_json)
+            self.repaired = getattr(self, "repaired", 0) + 1
+            try:
+                out = self._run_transient(
+                    lambda: self._parse_text(self._invoke_session(_wrap(fix), None, resume_id=conversation_id))
+                )
+                return validate_tool_output(out, schema, self.label)
+            except _NotJSON as exc2:
+                raise self._final_not_json_error(native_not_json, exc2) from None
+
+        try:
+            out = self._run_transient(
+                lambda: self._parse_text(
+                    self._invoke_session(_wrap(task + schema_instruction(schema)), None, resume_id=conversation_id)
+                )
+            )
+            return validate_tool_output(out, schema, self.label)
+        except _NotJSON as exc:
+            fix = self._build_repair_prompt(repair_task, schema, exc)
+            self.repaired = getattr(self, "repaired", 0) + 1
+            try:
+                out = self._run_transient(
+                    lambda: self._parse_text(self._invoke_session(_wrap(fix), None, resume_id=conversation_id))
+                )
+                return validate_tool_output(out, schema, self.label)
+            except _NotJSON as exc2:
+                raise self._final_not_json_error(exc, exc2) from None
 
 
 # ---------------------------------------------------------------- Gemini CLI
@@ -803,7 +1155,10 @@ def _strip_file_paths(text: str) -> str:
 
 def _is_schema_error_text(text: str) -> bool:
     low = _strip_file_paths(text).lower()
-    return any(k in low for k in ("json-schema", "json schema", "json_schema", "metaschema", "jsonschema"))
+    return any(k in low for k in (
+        "json-schema", "json schema", "json_schema", "metaschema", "jsonschema",
+        "output-schema", "output_schema", "invalid_json_schema", "invalid schema", "response_format",
+    ))
 
 
 def _is_effort_unsupported_error(text: str) -> bool:
@@ -830,8 +1185,8 @@ def _is_session_expired_error(text: str) -> bool:
     if any(k in clean for k in ("quota", "rate limit", "usage limit", "unauthorized", "login", "authentication", "permission")):
         return False
     return bool(
-        re.search(r"(?:conversation|session|resume)[^\n]{0,60}(?:not found|expired|does not exist|no such|invalid|cannot find|404|deleted|unknown)", clean)
-        or re.search(r"(?:not found|expired|invalid|unknown|no such|cannot find)[^\n]{0,40}(?:conversation|session)", clean)
+        re.search(r"(?:conversation|session|thread|resume)[^\n]{0,60}(?:not found|expired|does not exist|no such|invalid|cannot find|404|deleted|unknown)", clean)
+        or re.search(r"(?:not found|expired|invalid|unknown|no such|cannot find|no recorded)[^\n]{0,40}(?:conversation|session|thread)", clean)
     )
 
 

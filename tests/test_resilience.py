@@ -884,6 +884,44 @@ effort = opt("--effort")
 schema_path = opt("--json-schema")
 schema = json.loads(Path(schema_path).read_text(encoding="utf-8")) if schema_path else None
 
+# 与真实 agy 1.5.21 保持一致：强制校验 --json-schema 的 required/enum 唯一性（Draft 2020-12 metaschema）
+def _check_unique(node):
+    if isinstance(node, dict):
+        req = node.get("required")
+        if isinstance(req, list) and len(req) != len(set(req)):
+            return "required has duplicate items"
+        en = node.get("enum")
+        if isinstance(en, list) and len(en) != len(set(en)):
+            return "enum has duplicate items"
+        for v in node.values():
+            e = _check_unique(v)
+            if e:
+                return e
+    elif isinstance(node, list):
+        for v in node:
+            e = _check_unique(v)
+            if e:
+                return e
+    return ""
+
+if schema is not None:
+    if mode == "reject_schema_with_session_path":
+        print(
+            f'Error: invalid --json-schema: invalid JSON Schema standard validation: '
+            f'"file:///var/lib/reflexive-reader/cli_sessions/agy_cli-test/schema.json#" '
+            f"is not valid against metaschema: jsonschema validation failed with 'https://json-schema.org/draft/2020-12/schema#'",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    sch_err = _check_unique(schema)
+    if sch_err:
+        print(
+            f'Error: invalid --json-schema: invalid JSON Schema standard validation: '
+            f'"file://{{schema_path}}#" is not valid against metaschema ({{sch_err}})',
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
 raw_lines = [ln for ln in sys.stdin.read().splitlines() if ln.strip()]
 line_bytes = [len((ln + "\n").encode("utf-8")) for ln in raw_lines]
 msgs = [json.loads(ln)["message"]["content"] for ln in raw_lines]
@@ -924,19 +962,24 @@ if any(b > 131072 for b in line_bytes):
     }}}}, ensure_ascii=False))
     sys.exit(0)
 
-# 逐轮执行：前 len-1 轮（或无 schema 的灌书轮）回复 OK，末轮有 schema 则返回严格符合 schema 的结构化对象
+# 逐轮执行：前 len-1 轮（或无 schema 的灌书轮）回复 OK，末轮有 schema 或文本 JSON 提示则返回合法结构化对象
 print(json.dumps({{"event": "init", "conversation_id": conv_id, "init": {{"cwd": os.getcwd()}}}}))
 needles = ["ALPHA_CH1", "BETA_CH25", "GAMMA_CH50", "OMEGA_CH70"]
 
 for i, content in enumerate(msgs, 1):
     history.append({{"role": "user", "content": content}})
     is_last = (i == len(msgs))
-    if is_last and schema is not None:
+    text_schema_mode = (is_last and schema is None and "【输出格式要求】" in content)
+    if (is_last and schema is not None) or text_schema_mode:
         all_text = "\n".join(h["content"] for h in history)
         seen_needles = [k for k in needles if k in all_text]
-        out = _fake_from_schema(schema)
+        eff_schema = schema
+        if eff_schema is None:
+            from app.orders import ORDER_BY_LEVEL
+            eff_schema = ORDER_BY_LEVEL[4].schema
+        out = _fake_from_schema(eff_schema)
         pad = "全量无损上下文深度剖析论证段落。" * 10
-        props = schema.get("properties") or {{}}
+        props = eff_schema.get("properties") or {{}}
         if "order_profile" in props:
             out["thesis"] = f"MARKE_O0:{{','.join(seen_needles)}}"
             for k in ("o1", "o2", "o3", "o4"):
@@ -948,18 +991,27 @@ for i, content in enumerate(msgs, 1):
         elif "uncertain_elements" in props:
             out["summary"] = f"MARKER_O3_FULL_DETAIL:{{pad}}"
         elif "revision_directives" in props:
-            out["revision_directives"] = []
-            out["converged"] = True
+            if mode == "two_rounds" and "第 2 轮审计" not in content:
+                out["revision_directives"] = [
+                    {{"target_order": 1, "directive": "补强反例检验", "reason": "一阶论证需完善", "severity": "major"}},
+                    {{"target_order": 2, "directive": "补齐时滞反馈回路", "reason": "二阶回路缺时滞", "severity": "major"}},
+                ]
+                out["converged"] = False
+            else:
+                out["revision_directives"] = []
+                out["converged"] = True
             out["summary"] = f"O4_NEEDLES={{','.join(seen_needles)}}"
         elif "executive_summary" in props:
             out["executive_summary"] = f"SYNTH_NEEDLES={{','.join(seen_needles)}}"
         history.append({{"role": "assistant", "content": json.dumps(out, ensure_ascii=False)}})
         res = {{
             "conversation_id": conv_id, "status": "SUCCESS", "num_turns": i,
-            "structured_output": out, "response": json.dumps(out, ensure_ascii=False),
+            "response": json.dumps(out, ensure_ascii=False),
             "usage": {{"input_tokens": 1000 * i, "output_tokens": 200 * i, "thinking_tokens": 50 * i,
                       "cache_read_tokens": 800 * i if (resume_id or i > 1) else 0}},
         }}
+        if schema is not None:
+            res["structured_output"] = out
         print(json.dumps({{"event": "result", "result": res}}, ensure_ascii=False))
     else:
         history.append({{"role": "assistant", "content": "OK"}})
@@ -1260,3 +1312,114 @@ def test_agy_session_model_handoff_opens_fresh_session_and_syncs_orders(tmp_path
     o2_call = next(c for c in calls if "state_variables" in c["schema_keys"])
     assert o2_call["has_sync_header"] is True and o2_call["has_o1_full"] is True
     assert o2_call["seen_needles"] == ["ALPHA_CH1", "BETA_CH25", "GAMMA_CH50", "OMEGA_CH70"]
+
+
+def test_all_json_schemas_strictly_valid_draft_2020_12():
+    """全仓所有 JSON Schema（含 ORDER_0~4、SYNTHESIS、DIGEST、PROBE 及 strict/sanitize 变体）
+    必须严格符合 JSON Schema Draft 2020-12 元校验（尤其 required/enum 唯一性、无未定义 required 键）。
+    """
+    from app.orders import DIGEST, SYNTHESIS
+
+    valid_types = {"object", "array", "string", "number", "integer", "boolean", "null"}
+    valid_kw = {"type", "description", "properties", "required", "items", "enum", "minimum", "maximum", "additionalProperties"}
+
+    def verify(name: str, node: dict, path: str = "$") -> None:
+        assert isinstance(node, dict), f"{name}{path} must be dict"
+        assert set(node.keys()) <= valid_kw, f"{name}{path} unknown keys: {set(node.keys()) - valid_kw}"
+        t = node.get("type")
+        assert t in valid_types, f"{name}{path} invalid type: {t}"
+        if "enum" in node:
+            assert len(node["enum"]) == len(set(node["enum"])), f"{name}{path} duplicate enum"
+        if t == "object":
+            props = node.get("properties")
+            assert isinstance(props, dict) and props, f"{name}{path} missing properties"
+            if "required" in node:
+                req = node["required"]
+                assert len(req) == len(set(req)), f"{name}{path} duplicate required: {req}"
+                assert set(req) <= set(props.keys()), f"{name}{path} required missing from properties: {set(req) - set(props.keys())}"
+            for k, v in props.items():
+                verify(name, v, f"{path}.properties.{k}")
+        elif t == "array":
+            verify(name, node["items"], f"{path}.items")
+
+    targets = [(f"ORDER_{o.level}", o.schema) for o in ORDERS] + [
+        ("SYNTHESIS", SYNTHESIS["schema"]),
+        ("DIGEST", DIGEST["schema"]),
+        ("PROBE", health.PROBE_SCHEMA),
+    ]
+    for name, sc in targets:
+        verify(name, sc)
+        verify(f"{name}:strict", cli_llm.strict_schema(sc))
+        verify(f"{name}:sanitized", cli_llm.sanitize_json_schema(sc))
+
+    # 防御性规整器也能把人为构造的脏 Schema（重复 required/enum）清洗合法
+    dirty = {"type": "object", "properties": {"a": {"type": "string", "enum": ["x", "x"]}}, "required": ["a", "a", "ghost"]}
+    clean = cli_llm.sanitize_json_schema(dirty)
+    assert clean["required"] == ["a"] and clean["properties"]["a"]["enum"] == ["x"]
+
+
+def test_agy_invalid_schema_in_cli_sessions_path_never_triggers_false_session_expired(tmp_path, monkeypatch):
+    """精确复现生产报错：
+    stderr 中含 `invalid --json-schema` 且路径含 `/cli_sessions/` 时，绝不能误判为 SessionExpiredError；
+    应平滑走 _SchemaUnsupported 降级为提示词 JSON，在同一个会话中直接完成（不重建会话）。
+    """
+    raw_err = (
+        'Error: invalid --json-schema: invalid JSON Schema standard validation: '
+        '"file:///var/lib/reflexive-reader/cli_sessions/agy_cli-20261202-030320-17c21d/schema.json#" '
+        "is not valid against metaschema: jsonschema validation failed with 'https://json-schema.org/draft/2020-12/schema#'"
+    )
+    assert cli_llm._is_schema_error_text(raw_err) is True
+    assert cli_llm._is_session_expired_error(raw_err) is False
+    # 真实的会话过期报错仍能准确识别
+    assert cli_llm._is_session_expired_error("error: conversation abc-123 not found or expired") is True
+    assert cli_llm._is_session_expired_error("Session deadbeef does not exist") is True
+
+    state_dir, log_path, _ = _install_stateful_agy(tmp_path, monkeypatch, mode="reject_schema_with_session_path")
+    # 准备一个有效会话文件
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "sess-live-001.json").write_text(json.dumps([{"role": "user", "content": "全书正文 [ALPHA_CH1]"}]), encoding="utf-8")
+    c = llm.make_client()
+    out = c.call_tool_in_session(
+        conversation_id="sess-live-001",
+        prompt="请执行四阶反身审计。",
+        tool_name="order_4_reflexive",
+        tool_description="反身审计",
+        schema=ORDERS[4].schema,
+    )
+    assert out["converged"] is True
+    assert c.native_schema is False  # 自动降级为提示词 JSON，未抛出 SessionExpiredError
+    calls = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(calls) == 1 and calls[0]["resume_id"] == "sess-live-001" and calls[0]["has_schema"] is False
+
+
+def test_agy_b2_session_full_multi_round_reflexive_revision_and_synthesis(tmp_path, monkeypatch):
+    """端到端跑通完整 2 轮反身迭代（灌书 → 0/1/2/3 阶 → 第1轮四阶发 [1,2] 修订指令 → 级联修订 1、2、3 阶 → 第2轮四阶收敛 → 跨阶综合），
+    并且每一步都经过真实的 Draft 2020-12 Schema 唯一性校验，全程共享同一个会话零重建。
+    """
+    monkeypatch.setattr(store_mod, "LEGACY_DIRS", [])
+    st = store_mod.JobStore(tmp_path / "data" / "jobs")
+    monkeypatch.setattr("app.pipeline.store", st)
+    _, log_path, _ = _install_stateful_agy(tmp_path, monkeypatch, mode="two_rounds")
+
+    doc = parse_pasted(_make_marker_book(), "完整两轮反身无损测试书")
+    job = st.create({"title": doc.title, "source": doc.source, "media_type": doc.media_type,
+                     "char_count": doc.char_count, "meta": {}, "excerpt": doc.text[:100]},
+                    {"max_rounds": 3, "provider": "agy_cli"}, [o.public() for o in ORDERS])
+    run_job(job["id"], doc, {"max_rounds": 3, "provider": "agy_cli"})
+    done = st.get(job["id"])
+    assert done["status"] == "done", done.get("error")
+    assert len(done["rounds"]) == 2
+    assert done["rounds"][0]["revised_orders"] == [1, 2, 3]
+    assert done["rounds"][1]["converged"] is True
+    assert len(done["orders"]["1"]["versions"]) == 2
+    assert len(done["orders"]["2"]["versions"]) == 2
+    assert len(done["orders"]["3"]["versions"]) == 2
+    assert len(done["orders"]["4"]["versions"]) == 2
+    assert done["synthesis"] and done["fidelity"]["lossless"] is True
+
+    calls = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    # 全程同一个会话、零会话重建、零超 38 KB 行、每阶原生 --json-schema 一次通过
+    assert len({c["conv_id"] for c in calls}) == 1
+    assert all(all(b <= 38_000 for b in c["line_bytes"]) for c in calls)
+    assert not any("会话已过期" in e["msg"] for e in done["events"])
+    assert not any("高密度语义卡片" in e["msg"] for e in done["events"])

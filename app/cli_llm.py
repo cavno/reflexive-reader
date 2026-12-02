@@ -157,10 +157,38 @@ def _detect_embedded_error(label: str, text: str) -> LLMError | None:
     )
 
 
+def sanitize_json_schema(schema: dict) -> dict:
+    """防御性规整 JSON Schema（满足 Draft 2020-12 元校验：required/enum 去重且 required 不含未定义属性）。"""
+    s = copy.deepcopy(schema)
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            props = node.get("properties") if isinstance(node.get("properties"), dict) else None
+            if isinstance(node.get("required"), list):
+                req = list(dict.fromkeys(str(k) for k in node["required"]))
+                if props is not None:
+                    req = [k for k in req if k in props]
+                node["required"] = req
+            if isinstance(node.get("enum"), list):
+                seen: list[Any] = []
+                for item in node["enum"]:
+                    if item not in seen:
+                        seen.append(item)
+                node["enum"] = seen
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(s)
+    return s
+
+
 def strict_schema(schema: dict) -> dict:
     """转换为 OpenAI Structured Outputs 严格模式要求的形式（Codex 的 --output-schema 需要）：
     每个 object 都写 additionalProperties:false，且所有属性都列入 required。"""
-    s = copy.deepcopy(schema)
+    s = sanitize_json_schema(schema)
 
     def walk(node: Any) -> None:
         if isinstance(node, dict):
@@ -561,7 +589,7 @@ class ClaudeCLIClient(_CLIClient):
         if system:
             args += ["--system-prompt", system]  # 替换默认的“编程助手”系统提示
         if schema is not None:
-            args += ["--json-schema", json.dumps(schema, ensure_ascii=False)]
+            args += ["--json-schema", json.dumps(sanitize_json_schema(schema), ensure_ascii=False)]
         if self.model:
             args += ["--model", self.model]
         return args + self.extra
@@ -766,6 +794,31 @@ def _strip_effort_flag(extra: list[str]) -> list[str]:
     return out
 
 
+def _strip_file_paths(text: str) -> str:
+    """移除 file:// URI 与本地文件路径，防止目录名（如 cli_sessions）误触发会话/报错关键词匹配。"""
+    s = re.sub(r"file://[^\s\"'<>]+", " ", text or "", flags=re.I)
+    s = re.sub(r"(?:[a-zA-Z]:\\|/(?:var|home|tmp|opt|usr|etc|Users|root|mnt|srv|data)/)[^\s\"'<>:]+", " ", s)
+    return s
+
+
+def _is_schema_error_text(text: str) -> bool:
+    low = _strip_file_paths(text).lower()
+    return any(k in low for k in ("json-schema", "json schema", "json_schema", "metaschema", "jsonschema"))
+
+
+def _is_session_expired_error(text: str) -> bool:
+    """严格判定是否为会话过期/不存在错误：先剥离文件路径并排除 Schema/额度/认证报错，再要求短语邻近匹配。"""
+    clean = _strip_file_paths(text).lower()
+    if not clean or _is_schema_error_text(clean):
+        return False
+    if any(k in clean for k in ("quota", "rate limit", "usage limit", "unauthorized", "login", "authentication", "permission")):
+        return False
+    return bool(
+        re.search(r"(?:conversation|session|resume)[^\n]{0,60}(?:not found|expired|does not exist|no such|invalid|cannot find|404|deleted|unknown)", clean)
+        or re.search(r"(?:not found|expired|invalid|unknown|no such|cannot find)[^\n]{0,40}(?:conversation|session)", clean)
+    )
+
+
 class AgyCLIClient(_CLIClient):
     """Antigravity CLI（agy）：Google AI Pro / Ultra 个人订阅在命令行中的官方入口。
 
@@ -887,7 +940,7 @@ class AgyCLIClient(_CLIClient):
         msgs = []
         sys_block = f"<system_instructions>\n{NO_TOOLS_TOP}\n\n{system}\n</system_instructions>" if system else NO_TOOLS_TOP
         if document:
-            doc_parts = self._pack_for_ndjson(document, overhead_bytes=utf8_len(sys_block) + 2_600)
+            doc_parts = self._pack_for_ndjson(document, overhead_bytes=self._ndjson_bytes(sys_block) + 2_600)
             total_d = len(doc_parts)
             for i, part in enumerate(doc_parts, 1):
                 lead = (
@@ -959,7 +1012,7 @@ class AgyCLIClient(_CLIClient):
             args += ["--effort", use_effort]
         if schema is not None:
             schema_path = self.workdir / f"schema-{next(self._seq)}.json"
-            schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
+            schema_path.write_text(json.dumps(sanitize_json_schema(schema), ensure_ascii=False), encoding="utf-8")
             args += ["--json-schema", str(schema_path)]
         if self.model:
             args += ["--model", self.model]
@@ -1042,23 +1095,21 @@ class AgyCLIClient(_CLIClient):
                 if delta:
                     cur_deltas.append(delta)
 
-        # 探测 --resume 不支持或会话已过期（优先于普通失败抛出，以便流水线自动降级或重建）
-        combined_err_low = ((proc.stderr or "") + " " + " ".join(stream_errors)).lower()
-        if resume_id and proc.returncode != 0:
-            if (any(k in combined_err_low for k in ("resume", "conversation"))
-                    and any(k in combined_err_low for k in ("unknown flag", "unrecognized", "unexpected argument", "unknown option"))):
+        # 探测 --resume 不支持或会话已过期（剥离路径并排除 --json-schema 校验报错，防止 cli_sessions 目录名误判）
+        combined_err = (proc.stderr or "") + " " + " ".join(stream_errors)
+        combined_clean_low = _strip_file_paths(combined_err).lower()
+        if resume_id and proc.returncode != 0 and not _is_schema_error_text(combined_err):
+            if (any(k in combined_clean_low for k in ("resume", "conversation"))
+                    and any(k in combined_clean_low for k in ("unknown flag", "unrecognized", "unexpected argument", "unknown option"))):
                 self.resume_supported = False
                 raise ResumeUnsupportedError(
-                    f"{self.label} 不支持 --resume 参数：{(proc.stderr or '').strip()[:300]}",
-                    detail=(proc.stderr or "")[:1500],
+                    f"{self.label} 不支持 --resume 参数：{(proc.stderr or '').strip()[:500]}",
+                    detail=(proc.stderr or "")[:2000],
                 )
-            if (any(k in combined_err_low for k in ("conversation", "session", "resume"))
-                    and any(k in combined_err_low for k in ("not found", "expired", "does not exist", "no such",
-                                                            "invalid", "cannot find", "404", "deleted", "unknown"))
-                    and not any(k in combined_err_low for k in ("quota", "rate limit", "usage limit", "unauthorized", "login"))):
+            if _is_session_expired_error(combined_err):
                 raise SessionExpiredError(
-                    f"{self.label} 会话（{resume_id[:12]}）已过期或不可用：{(proc.stderr or '').strip()[:300]}",
-                    detail=(proc.stderr or "")[:1500],
+                    f"{self.label} 会话（{resume_id[:12]}）已过期或不可用：{(proc.stderr or '').strip()[:500]}",
+                    detail=(proc.stderr or "")[:2000],
                 )
 
         # 多轮时若中途某一轮失败，优先定位该失败轮；否则取最终轮结果（避免被前几轮的 OK 污染）
@@ -1110,10 +1161,8 @@ class AgyCLIClient(_CLIClient):
         has_err = bool(result.get("error") or result.get("is_error") or stream_errors)
         if proc.returncode != 0 or has_err or (raw_status and raw_status != "SUCCESS"):
             err_msg = str(result.get("error") or "；".join(stream_errors) or raw_status or "")
-            if resume_id and any(k in err_msg.lower() for k in ("conversation", "session")) and any(
-                k in err_msg.lower() for k in ("not found", "expired", "does not exist", "invalid")
-            ):
-                raise SessionExpiredError(f"{self.label} 会话已过期：{err_msg[:300]}", detail=err_msg[:1500])
+            if resume_id and _is_session_expired_error(err_msg):
+                raise SessionExpiredError(f"{self.label} 会话已过期：{err_msg[:500]}", detail=err_msg[:2000])
             raise self._fail(proc, err_msg)
         if len(messages) > 1 and len(turn_results) < len(messages):
             raise self._fail(
@@ -1226,8 +1275,7 @@ class AgyCLIClient(_CLIClient):
         except LLMError as exc:
             if isinstance(exc, (SessionExpiredError, ResumeUnsupportedError)):
                 raise
-            low = getattr(self, "_last_detail", "")
-            if "json-schema" in low or "json schema" in low or "json_schema" in low:
+            if _is_schema_error_text(getattr(self, "_last_detail", "")):
                 raise _SchemaUnsupported() from None
             raise
         return self._extract_payload(data)
@@ -1306,6 +1354,12 @@ class AgyCLIClient(_CLIClient):
     ) -> dict:
         """路线 B2：在已有全量无损会话中通过 --resume <conversation_id> + --json-schema 执行当前阶次。"""
         task = f"{prompt}\n\n（输出结构说明：{tool_description}；请直接输出符合要求的 JSON 对象。）"
+        # 在持久会话中修复重试时，若首轮已发过大段前序同步材料，重试只需重发本阶核心指令，避免重复膨胀上下文
+        _, core_only = self._split_task_context_and_core(task)
+        repair_task = (
+            f"（本轮所需的完整原文与前序材料已在上一轮发给你，请直接按本阶要求输出。）\n\n{core_only}"
+            if len(task) > 20_000 and core_only else task
+        )
         native_not_json: _NotJSON | None = None
         if self.native_schema:
             try:
@@ -1315,8 +1369,7 @@ class AgyCLIClient(_CLIClient):
                     except LLMError as exc:
                         if isinstance(exc, (SessionExpiredError, ResumeUnsupportedError)):
                             raise
-                        low = getattr(self, "_last_detail", "")
-                        if "json-schema" in low or "json schema" in low or "json_schema" in low:
+                        if _is_schema_error_text(getattr(self, "_last_detail", "")):
                             raise _SchemaUnsupported() from None
                         raise
                     return self._extract_payload(data)
@@ -1329,7 +1382,7 @@ class AgyCLIClient(_CLIClient):
                 native_not_json = exc
 
         if native_not_json is not None:
-            fix = self._build_repair_prompt(task, schema, native_not_json)
+            fix = self._build_repair_prompt(repair_task, schema, native_not_json)
             self.repaired = getattr(self, "repaired", 0) + 1
             try:
                 out = self._run_transient(
@@ -1347,7 +1400,7 @@ class AgyCLIClient(_CLIClient):
             )
             return validate_tool_output(out, schema, self.label)
         except _NotJSON as exc:
-            fix = self._build_repair_prompt(task, schema, exc)
+            fix = self._build_repair_prompt(repair_task, schema, exc)
             self.repaired = getattr(self, "repaired", 0) + 1
             try:
                 out = self._run_transient(

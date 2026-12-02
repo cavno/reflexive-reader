@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import CLI_PROVIDERS, MODEL_CHOICES, MODELS_ENV, PROVIDERS, _normalize_provider
+from .config import CLI_PROVIDERS, MODEL_CHOICES, MODELS_ENV, PROVIDERS, _normalize_provider, discover_agy_models
 
 PATH: Path | None = None  # 测试可替换；默认 <DATA_DIR>/settings.json
 _lock = threading.RLock()
@@ -68,7 +68,9 @@ FIELDS: list[Field] = [
             "留空 = 使用该 CLI 自己的默认模型。" if p in CLI_PROVIDERS else "", cli=p in CLI_PROVIDERS)
       for p in _MODEL_ATTR],
     *[Field(MODELS_ENV[p], f"model_lists:{p}", "models", G_LIST, f"{_PNAME[p]} 候选模型",
-            "下拉菜单里的候选（默认模型总在第一位）；留空 = 内置的常见型号。" + ("写 default 表示 CLI 默认模型。" if p in CLI_PROVIDERS else ""))
+            ("下拉菜单里的候选（默认模型总在第一位）；留空 = 自动读取 `agy models` 实时可用清单（失败回退内置最新列表）。写 default 表示 CLI 默认模型。"
+             if p == "agy_cli" else
+             "下拉菜单里的候选（默认模型总在第一位）；留空 = 内置的常见型号。" + ("写 default 表示 CLI 默认模型。" if p in CLI_PROVIDERS else "")))
       for p in _MODEL_ATTR],
     Field("OPENAI_REASONING_EFFORT", "openai_reasoning_effort", "choice", G_REASON, "OpenAI 推理强度",
           "留空 = 模型默认。", choices=("", "none", "low", "medium", "high")),
@@ -323,9 +325,14 @@ def describe(s) -> dict:
                 "value": _jsonable(_get(s, f.attr)), "env_value": _jsonable(base),
                 "source": "web" if f.key in _OVERRIDES else ("env" if os.environ.get(f.key, "").strip() else "default"),
             })
+        agy_live = discover_agy_models(s.agy_cli_path, keep_api_keys=s.cli_keep_api_keys)
+        agy_choices = ["", *agy_live] if agy_live else MODEL_CHOICES.get("agy_cli", [])
         return {
             "groups": [{"name": g, "fields": fs} for g, fs in groups.items()],
             "providers": [{"id": p, "label": s.label_for(p), "ready": not s.config_error_for(p)} for p in PROVIDERS],
-            "model_choices": {p: [m or "default" for m in MODEL_CHOICES.get(p, [])] for p in _MODEL_ATTR},
+            "model_choices": {
+                p: [m or "default" for m in (agy_choices if p == "agy_cli" else MODEL_CHOICES.get(p, []))]
+                for p in _MODEL_ATTR
+            },
             "file": str(path()), "updated_at": _META.get("updated_at"), "updated_by": _META.get("updated_by"),
         }

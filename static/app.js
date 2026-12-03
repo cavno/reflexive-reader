@@ -4,7 +4,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
 const S = {
   orders: [], labels: {}, config: {}, jobs: [],
-  job: null, tab: "synth", versionSel: {}, poll: null, paneKey: "", src: "file", file: null,
+  job: null, tab: "synth", versionSel: {}, rwVer: null, poll: null, paneKey: "", src: "file", file: null,
   view: "empty", quick: "all", lib: null, orgOpen: false,
   health: {}, checking: new Set(), hrows: null, cmp: null, pdfStatus: null, sibCount: new Map(), docTitle: new Map(),
   session: { role: "guest" },
@@ -446,6 +446,247 @@ async function renderSource(job) {
   return `<div class="pane">${section(`原文（${(job.document?.char_count || text.length).toLocaleString()} 字符）`, `<div class="source-text">${esc(text)}</div>`)}</div>`;
 }
 
+// ------------------------------------------------------------------ 论文级五阶反身深度改写渲染
+function rewriteVersionsOf(rw) {
+  if (!rw || typeof rw !== "object") return [];
+  const hist = Array.isArray(rw.versions) ? rw.versions.filter((v) => v && v.result && typeof v.result === "object") : [];
+  const list = hist.map((v, i) => ({ ...v, version: v.version || (i + 1), latest: false }));
+  if (rw.result && typeof rw.result === "object" && Object.keys(rw.result).length) {
+    list.push({
+      version: list.length + 1,
+      finished_at: rw.finished_at || rw.updated_at,
+      provider: rw.provider,
+      model: rw.model,
+      focus: rw.focus || "",
+      source_models: rw.source_models || [],
+      usage: rw.usage || {},
+      result: rw.result,
+      latest: true,
+    });
+  }
+  return list;
+}
+
+function renderRewriteParas(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return "";
+  return raw.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean).map((p) => {
+    const safe = esc(p)
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\n/g, "<br>");
+    return `<p>${safe}</p>`;
+  }).join("");
+}
+
+function empBadge(status) {
+  const s = String(status || "").trim();
+  if (s === "原文已有证据支撑") return `<span class="rw-emp emp-src">● ${esc(s)}</span>`;
+  if (s === "基于原文的理论推演") return `<span class="rw-emp emp-inf">◐ ${esc(s)}</span>`;
+  if (s === "待实证检验命题") return `<span class="rw-emp emp-hyp">○ ${esc(s)}</span>`;
+  return s ? `<span class="rw-emp">${esc(s)}</span>` : "";
+}
+
+function renderRewriteBlock(rw, opt = {}) {
+  const mode = opt.mode || "job";
+  const prefix = mode === "compare" ? "cmp-rw" : "rw";
+  const exp = !!opt.exp;
+  const live = ["queued", "running"].includes(rw?.status);
+  const isErr = rw?.status === "error";
+  const canManage = !!opt.canManage && !exp;
+  const elig = opt.elig || null;
+
+  let statusHtml = "";
+  if (!exp && live) {
+    const modelStr = rw.provider || rw.model ? `${providerLabel(rw.provider)} · ${modelLabel(rw.model, isCliId(rw.provider))}` : "";
+    statusHtml = `<div class="rw-prog">
+      <div class="top">
+        <span>⏳ ${esc(rw.stage || "正在执行五阶反身深度改写…")}</span>
+        <span class="rw-prog-r">${modelStr ? `<span class="chip">${esc(modelStr)}</span>` : ""}${canManage ? `<button class="btn ghost small" id="${prefix}-cancel-btn" type="button">停止改写</button>` : ""}</span>
+      </div>
+      <div class="pbar live"><i style="width:100%"></i></div>
+      <div class="muted" style="font-size:12px;margin-top:8px">深度重构会通读论文原文与完整审计结论，并按六条认识论约束成文，通常需要 1–4 分钟，完成后自动呈现。</div>
+    </div>`;
+  } else if (!exp && isErr) {
+    const rawDetail = rw.error_detail && isAdmin()
+      ? `<details class="err-detail"><summary>查看原始诊断输出</summary><pre>${esc(rw.error_detail)}</pre></details>` : "";
+    statusHtml = `<div class="rw-prog err">
+      <div class="top">
+        <span>⚠ ${esc(rw.stage || "深度改写中断")}</span>
+        <span>${rw.error_kind ? `${hsChip({ status: rw.error_kind })} ` : ""}${esc(rw.error || "")}</span>
+      </div>
+      ${canManage && elig?.eligible ? `<div style="margin-top:10px"><button class="btn small" id="${prefix}-regen-btn" type="button">↻ 重新发起深度改写</button></div>` : ""}
+      ${rawDetail}
+    </div>`;
+  }
+
+  const all = rewriteVersionsOf(rw);
+  if (!all.length) {
+    if (statusHtml) return statusHtml;
+    if (mode === "job" && canManage && elig?.eligible) {
+      return `<div class="rw-empty">
+        <div class="kicker">论文级五阶反身升维改写</div>
+        <h3>基于五阶审计结论重构论文，而非停留在原框架内润色</h3>
+        <p>在当前剖析模型（<b>${esc(cmpName(S.job))}</b>）下，以「不变量上移（Aufhebung）」为骨，消化一至四阶审计揭示的论证裂缝、反馈盲区、学习缺口与隐含目标局限，重写出一篇逻辑严密、超越原文框架且具备自我反身审视的深度论文。</p>
+        <ul class="rw-rules">
+          <li><b>零伪造红线：</b>严禁编造原文之外的数据、实验或文献；明确标注原文证据、理论推演与待检命题。</li>
+          <li><b>逐条正面回应：</b>一阶 Adler 四类批判、二阶反馈与时滞、三阶学习护栏、四阶框架盲区逐项映射落地。</li>
+          <li><b>改写稿自我反身：</b>公开剖析本改写稿引入的新前提、新盲区与改写者观察位置，不冒充终极真理。</li>
+        </ul>
+        <div style="margin-top:14px"><button class="btn rw-accent" id="rw-regen-btn" type="button">✦ 启动五阶反身深度改写</button></div>
+      </div>`;
+    }
+    return `<p class="muted">尚未生成深度改写稿。</p>`;
+  }
+
+  const idx = exp ? all.length - 1 : (opt.verIdx == null ? all.length - 1 : Math.max(0, Math.min(all.length - 1, opt.verIdx)));
+  const cur = all[idx];
+  const res = cur.result || {};
+  const prov = cur.provider || rw.provider;
+  const mod = cur.model || rw.model;
+
+  const vbar = !exp && all.length > 1
+    ? `<div class="versions"><span>改写版本：</span>${all.map((v, i) => `<button type="button" class="${i === idx ? "on" : ""}" data-rw-ver="${mode}:${i}">v${v.version}${v.latest ? "（最新）" : ""}${v.finished_at ? ` · ${fmtTime(v.finished_at)}` : ""}</button>`).join("")}</div>`
+    : "";
+
+  const metaChips = [];
+  if (prov || mod) metaChips.push(`<span class="chip">执笔：${esc(providerLabel(prov))} · ${esc(modelLabel(mod, isCliId(prov)))}</span>`);
+  if (cur.source_models?.length) {
+    const names = cur.source_models.map((m, i) => `${LETTERS[i] || ""} ${modelLabel(m.model, isCliId(m.provider))}`).join(" / ");
+    metaChips.push(`<span class="chip w" title="${esc(names)}">综合 ${cur.source_models.length} 个对比模型：${esc(names)}</span>`);
+  }
+  if (cur.finished_at) metaChips.push(`<span class="chip">完成于 ${esc(fmtFull(cur.finished_at))}</span>`);
+  const u = cur.usage || {};
+  if (u.input_tokens || u.output_tokens) {
+    metaChips.push(`<span class="chip">入 ${tok(u.input_tokens)} / 出 ${tok(u.output_tokens)} 令牌</span>`);
+  }
+  if (cur.focus) metaChips.push(`<span class="chip tagc">侧重：${esc(cur.focus)}</span>`);
+
+  const actBar = exp ? "" : `<div class="rw-bar">
+    <button class="btn ghost small" id="${prefix}-copy-btn" type="button">复制改写正文</button>
+    ${opt.mdUrl && rw.status === "done" ? `<a class="btn ghost small" href="${opt.mdUrl}" id="${prefix}-dl-md">导出改写稿 (.md)</a>` : ""}
+    ${canManage && elig?.eligible && !live ? `<button class="btn ghost small" id="${prefix}-regen-btn" type="button">↻ 重新改写…</button>` : ""}
+  </div>`;
+
+  const hero = `<div class="rw-hero">
+    <div class="kicker">${mode === "compare" ? "跨模型辩证升维改写 · 多视角综合重构" : "五阶反身升维改写 · 基于审计结果的观念重构"}</div>
+    <h2 class="rw-title">${esc(res.rewritten_title || opt.origTitle || "深度改写稿")}</h2>
+    ${res.rewritten_subtitle ? `<p class="rw-sub">${esc(res.rewritten_subtitle)}</p>` : ""}
+    <div class="chips">${metaChips.join("")}</div>
+    ${actBar}
+  </div>`;
+
+  const thesisHtml = res.transcendence_thesis
+    ? `<div class="rw-thesis"><div class="rw-k">核心认知跃迁 · 超越原文框架</div><p>${esc(res.transcendence_thesis)}</p></div>` : "";
+
+  const abstractHtml = res.abstract
+    ? `<div class="rw-abstract"><b>摘要</b>${renderRewriteParas(res.abstract)}</div>` : "";
+
+  // 观念结构
+  const arch = res.conceptual_architecture || {};
+  let archHtml = "";
+  if (arch && typeof arch === "object" && Object.keys(arch).length) {
+    const parts = [];
+    if (arch.reframed_question) parts.push(`<p class="structure"><b>重框后的核心问题：</b>${esc(arch.reframed_question)}</p>`);
+    const shifts = (arch.core_invariants_shifted || []).filter((x) => x && typeof x === "object");
+    if (shifts.length) {
+      parts.push(`<h5>不变量上移对照</h5><div class="tbl-wrap"><table><thead><tr><th>维度</th><th>原文框架与局限</th><th>升维新框架</th><th>认知增量</th></tr></thead><tbody>${
+        shifts.map((x) => `<tr><td><b>${esc(x.dimension)}</b></td><td>${esc(x.original_frame)}</td><td>${esc(x.transcended_frame)}</td><td>${esc(x.cognitive_gain)}</td></tr>`).join("")
+      }</tbody></table></div>`);
+    }
+    const concepts = (arch.reconstructed_concepts || []).filter((x) => x && typeof x === "object");
+    if (concepts.length) {
+      parts.push(`<h5>重构概念体系</h5><div class="tbl-wrap"><table><thead><tr><th>核心概念</th><th>原文用法与局限</th><th>重构定义与边界</th></tr></thead><tbody>${
+        concepts.map((x) => `<tr><td><b>${esc(x.term)}</b></td><td>${esc(x.original_use)}</td><td>${esc(x.reconstructed_definition)}</td></tr>`).join("")
+      }</tbody></table></div>`);
+    }
+    if (arch.generative_and_learning_backbone) {
+      parts.push(`<div class="card" style="margin-top:12px"><div class="ttl">内嵌二阶动态生成与三阶学习护栏</div><p style="margin:0">${esc(arch.generative_and_learning_backbone)}</p></div>`);
+    }
+    if (parts.length) archHtml = section("观念结构与升维骨架", parts.join(""));
+  }
+
+  // 完整重构正文
+  const secs = (res.sections || []).filter((x) => x && typeof x === "object");
+  const manuscriptHtml = secs.length
+    ? section("重构论文正文", `<article class="rw-manuscript">${secs.map((s) => `<section class="rw-chapter">
+        <div class="rw-ch-head"><h5>${esc(s.heading || "未命名章节")}</h5>${s.role ? `<span class="rw-role">${esc(s.role)}</span>` : ""}</div>
+        <div class="rw-body">${renderRewriteParas(s.content)}</div>
+      </section>`).join("")}</article>`)
+    : "";
+
+  // 多模型共识与分歧辩证整合
+  const reconc = (res.multi_model_reconciliation || []).filter((x) => x && typeof x === "object");
+  const reconcHtml = reconc.length
+    ? section("多模型共识与分歧的辩证整合", `<div class="tbl-wrap"><table><thead><tr><th>议题</th><th>类型</th><th>各模型立场</th><th>辩证裁决与升维化解</th></tr></thead><tbody>${
+      reconc.map((x) => `<tr><td><b>${esc(x.topic)}</b></td><td><span class="rw-kind ${x.kind === "跨模型分歧" ? "div" : "con"}">${esc(x.kind)}</span></td><td>${esc(x.models_positions)}</td><td>${esc(x.resolution)}</td></tr>`).join("")
+    }</tbody></table></div>`)
+    : "";
+
+  // 审计批判回应映射
+  const trans = (res.audit_transformations || []).filter((x) => x && typeof x === "object");
+  const transHtml = trans.length
+    ? section("审计批判回应映射", `<div class="tbl-wrap"><table><thead><tr><th>来源阶次/视角</th><th>审计发现</th><th>改写重构处理</th><th>落脚章节</th></tr></thead><tbody>${
+      trans.map((x) => `<tr><td style="white-space:nowrap"><b>${esc(x.source_order)}</b></td><td>${esc(x.audit_finding)}</td><td>${esc(x.rewrite_action)}</td><td>${esc(x.where_in_rewrite)}</td></tr>`).join("")
+    }</tbody></table></div>`)
+    : "";
+
+  // 可检验性与推演边界
+  const fals = (res.falsifiability_and_open_frontiers || []).filter((x) => x && typeof x === "object");
+  const falsHtml = fals.length
+    ? section("可检验性与推演边界", `<div class="tbl-wrap"><table><thead><tr><th>关键命题 / 推论</th><th>证据状态</th><th>证伪 / 修订条件</th></tr></thead><tbody>${
+      fals.map((x) => `<tr><td>${esc(x.proposition)}</td><td style="white-space:nowrap">${empBadge(x.empirical_status)}</td><td>${esc(x.falsifier)}</td></tr>`).join("")
+    }</tbody></table></div>`)
+    : "";
+
+  // 四阶反身审视
+  const sc = res.reflexive_self_critique || {};
+  let selfHtml = "";
+  if (sc && typeof sc === "object" && Object.keys(sc).length) {
+    const obs = sc.observer_position ? `<div class="revnote" style="margin-top:0;margin-bottom:12px"><b>改写者观察位置与边界：</b>${esc(sc.observer_position)}</div>` : "";
+    const tri = [
+      ["本次改写新引入的预设", sc.new_presuppositions],
+      ["本框架可能遮蔽的新盲区", sc.new_blindspots],
+      ["交还公共/学术讨论的开放张力", sc.unresolved_tensions],
+    ].filter(([, arr]) => Array.isArray(arr) && arr.length);
+    const cardsHtml = tri.length ? `<div class="rw-self">${tri.map(([lbl, arr]) => `<div class="card"><h6>${esc(lbl)}</h6><ul>${arr.map((it) => `<li>${esc(it)}</li>`).join("")}</ul></div>`).join("")}</div>` : "";
+    if (obs || cardsHtml) selfHtml = section("对本改写稿的四阶反身审视", obs + cardsHtml);
+  }
+
+  const checkHtml = res.epistemic_constraints_check
+    ? `<div class="rw-check"><b>认识论约束自检：</b>${esc(res.epistemic_constraints_check)}</div>` : "";
+
+  return `${statusHtml}${vbar}${hero}${thesisHtml}${abstractHtml}${archHtml}${manuscriptHtml}${reconcHtml}${transHtml}${falsHtml}${selfHtml}${checkHtml}`;
+}
+
+async function copyRewriteText(rw, verIdx) {
+  const all = rewriteVersionsOf(rw);
+  if (!all.length) return;
+  const idx = verIdx == null ? all.length - 1 : Math.max(0, Math.min(all.length - 1, verIdx));
+  const res = all[idx].result || {};
+  const lines = [];
+  if (res.rewritten_title) lines.push(`# ${res.rewritten_title}`);
+  if (res.rewritten_subtitle) lines.push(res.rewritten_subtitle);
+  if (res.abstract) lines.push("", "## 摘要", "", res.abstract);
+  (res.sections || []).forEach((s) => {
+    lines.push("", `## ${s.heading || ""}`, "", s.content || "");
+  });
+  const text = lines.join("\n").trim();
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("已复制改写论文正文到剪贴板。");
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    document.execCommand("copy"); ta.remove();
+    toast("已复制改写论文正文到剪贴板。");
+  }
+}
+
+const canShowJobRewriteBtn = (job) => isAdmin() && job.status === "done" && !job.example
+  && (job.rewrite_eligibility?.eligible || (job.rewrite_eligibility && !job.rewrite_eligibility.is_book && !job.has_source));
+const canShowJobRewriteTab = (job) => Boolean(job.rewrite)
+  || (isAdmin() && job.status === "done" && !job.example && job.rewrite_eligibility?.eligible);
+
 // ------------------------------------------------------------------ job view
 function ladder(job) {
   const o0 = job.orders?.["0"]?.current || {};
@@ -480,6 +721,9 @@ function header(job) {
   const running = ["queued", "running"].includes(job.status);
   const resumable = job.status === "error" && !job.example;
   const sibN = siblingsOf(docHashOf(job)).length;
+  const rwLive = ["queued", "running"].includes(job.rewrite?.status);
+  const rwDone = job.rewrite?.status === "done";
+  const showRwBtn = canShowJobRewriteBtn(job);
   const libChips = (lib.shelf ? `<span class="chip shelf" title="书架">▤ ${esc(lib.shelf)}</span>` : "")
     + (lib.tags || []).map((t) => `<span class="chip tagc">#${esc(t)}</span>`).join("");
   return `<header class="rep-head">
@@ -499,6 +743,7 @@ function header(job) {
         <a class="btn ghost small" href="/api/jobs/${job.id}/json" id="dl-json" title="${canSource() ? "完整记录（含原文），可重新导入" : "完整剖析记录（不含原文），可重新导入"}">导出 JSON</a>
         ${!running ? `<button class="btn ghost small" id="exp-html" type="button" title="单文件、离线可读，内嵌数据块可重新导入">导出 HTML</button>
         <button class="btn ghost small" id="exp-pdf" type="button" title="A4 排版，内容与页面一致">导出 PDF</button>` : ""}
+        ${showRwBtn ? `<button class="btn small rw-accent" id="rewrite-btn" type="button" title="在当前剖析模型下，结合五阶审计结论对论文进行超越原框架的深度改写">${rwLive ? "⏳ 深度改写中…" : rwDone ? "✦ 查看深度改写" : "✦ 深度改写"}</button>` : ""}
         ${sibN > 1 ? `<button class="btn ghost small" id="cmp-btn" type="button" title="同一原文在不同模型上的独立剖析">⇆ 对比 ${sibN} 个模型</button>` : ""}
         ${!running && isAdmin() ? `<button class="btn ghost small" id="rerun-btn" type="button" title="复用已保存的原文，用其他模型再剖析一次">用其他模型重新剖析</button>` : ""}
         ${running && isAdmin() ? `<button class="btn ghost small" id="cancel-btn" type="button" title="立即中止当前调用并保存断点，稍后可随时点“继续剖析”恢复">暂停 / 停止</button>` : ""}
@@ -538,18 +783,39 @@ function progress(job) {
 function tabs(job) {
   const t = [["synth", "综合", "var(--ink)"]];
   S.orders.forEach((o) => t.push([String(o.level), `${CN_NUM[o.level]}阶 · ${o.name}`, COLORS[o.level]]));
-  t.push(["rounds", "反身迭代", "var(--o4)"], ["source", "原文", "var(--ink-3)"]);
+  t.push(["rounds", "反身迭代", "var(--o4)"]);
+  if (canShowJobRewriteTab(job)) t.push(["rewrite", "深度改写", "var(--accent)"]);
+  t.push(["source", "原文", "var(--ink-3)"]);
   return `<nav class="tabs">${t.map(([k, label, c]) => {
     const slot = job.orders?.[k];
     const n = slot?.versions?.length;
     const disabled = /^\d$/.test(k) && !slot;
-    return `<button class="tab ${S.tab === k ? "on" : ""} ${slot?.skipped ? "absent" : ""}" data-tab="${k}" style="--c:${c}" ${disabled ? "disabled" : ""} id="tab-${k}">${label}${slot?.skipped ? `<span class="badge">缺席</span>` : ""}${n > 1 ? `<span class="badge">v${n}</span>` : ""}${k === "rounds" && job.rounds?.length ? `<span class="badge">${job.rounds.length}</span>` : ""}</button>`;
+    let rwBadge = "";
+    if (k === "rewrite" && job.rewrite) {
+      if (["queued", "running"].includes(job.rewrite.status)) rwBadge = `<span class="badge">改写中</span>`;
+      else if (job.rewrite.status === "error") rwBadge = `<span class="badge">中断</span>`;
+      else if (job.rewrite.status === "done") {
+        const vn = rewriteVersionsOf(job.rewrite).length;
+        rwBadge = `<span class="badge">${vn > 1 ? `v${vn}` : "已完成"}</span>`;
+      }
+    }
+    return `<button class="tab ${S.tab === k ? "on" : ""} ${slot?.skipped ? "absent" : ""}" data-tab="${k}" style="--c:${c}" ${disabled ? "disabled" : ""} id="tab-${k}">${label}${slot?.skipped ? `<span class="badge">缺席</span>` : ""}${n > 1 ? `<span class="badge">v${n}</span>` : ""}${k === "rounds" && job.rounds?.length ? `<span class="badge">${job.rounds.length}</span>` : ""}${rwBadge}</button>`;
   }).join("")}</nav>`;
 }
 
 async function paneHTML(job) {
   if (S.tab === "synth") return renderSynthesis(job);
   if (S.tab === "rounds") return renderRounds(job);
+  if (S.tab === "rewrite") {
+    return `<div class="pane">${renderRewriteBlock(job.rewrite, {
+      mode: "job",
+      origTitle: reportTitle(job),
+      canManage: isAdmin() && !job.example,
+      verIdx: S.rwVer,
+      mdUrl: `/api/jobs/${job.id}/rewrite/markdown`,
+      elig: job.rewrite_eligibility,
+    })}</div>`;
+  }
   if (S.tab === "source") return renderSource(job);
   return renderOrderPane(job, Number(S.tab));
 }
@@ -557,8 +823,8 @@ async function paneHTML(job) {
 async function renderJob(full = true) {
   const job = S.job;
   const main = $("#main");
-  const key = `${S.tab}|${JSON.stringify(S.versionSel)}|${S.tab === "synth" ? JSON.stringify(job.synthesis)?.length : ""}|${
-    /^\d$/.test(S.tab) ? job.orders?.[S.tab]?.versions?.length : ""}|${S.tab === "rounds" ? job.rounds?.length : ""}|${job.status}`;
+  const key = `${S.tab}|${JSON.stringify(S.versionSel)}|${S.rwVer ?? "latest"}|${S.tab === "synth" ? JSON.stringify(job.synthesis)?.length : ""}|${
+    /^\d$/.test(S.tab) ? job.orders?.[S.tab]?.versions?.length : ""}|${S.tab === "rounds" ? job.rounds?.length : ""}|${job.status}|${job.rewrite?.status || ""}|${job.rewrite?.updated_at || ""}`;
   if (full || !$("#job-shell")) {
     main.innerHTML = `<div id="job-shell"><div id="head"></div><div id="prog"></div><div id="tabs"></div><div id="pane"></div></div>`;
     S.paneKey = "";
@@ -582,6 +848,7 @@ async function openJob(id, { keepTab = false } = {}) {
   } catch (e) { $("#main").innerHTML = `<div class="notice err">${esc(e.message)}</div>`; return; }
   if (!keepTab) {
     S.versionSel = {};
+    S.rwVer = null;
     S.tab = S.job.synthesis ? "synth" : (Object.keys(S.job.orders || {}).length ? String(Math.max(...Object.keys(S.job.orders).map(Number))) : "synth");
   }
   S.view = "job"; S.orgOpen = false;
@@ -595,17 +862,28 @@ async function openJob(id, { keepTab = false } = {}) {
 
 function schedulePoll() {
   clearTimeout(S.poll);
-  if (!S.job || !["queued", "running"].includes(S.job.status)) return;
+  const jobLive = ["queued", "running"].includes(S.job?.status);
+  const rwLive = ["queued", "running"].includes(S.job?.rewrite?.status);
+  if (!S.job || (!jobLive && !rwLive)) return;
   S.poll = setTimeout(async () => {
     try {
+      const prevStatus = S.job.status;
+      const prevRwStatus = S.job.rewrite?.status;
       const prevOrders = Object.keys(S.job.orders || {}).length;
       const fresh = await api(`/api/jobs/${S.job.id}`);
-      if (fresh.updated_at !== S.job.updated_at) {
+      const changed = fresh.updated_at !== S.job.updated_at
+        || fresh.rewrite?.updated_at !== S.job.rewrite?.updated_at
+        || fresh.rewrite?.status !== prevRwStatus;
+      if (changed) {
         S.job = fresh;
         // 运行中自动跟随最新完成的阶次（除非用户点到了别处）
         const nowOrders = Object.keys(fresh.orders || {}).length;
         if (nowOrders > prevOrders && /^\d$/.test(S.tab) && Number(S.tab) === prevOrders - 1) S.tab = String(nowOrders - 1);
-        if (fresh.status === "done") S.tab = "synth";
+        if (prevStatus !== "done" && fresh.status === "done") S.tab = "synth";
+        if (["queued", "running"].includes(prevRwStatus) && fresh.rewrite?.status === "done") {
+          S.rwVer = null;
+          toast("五阶反身深度改写已完成。");
+        }
         await renderJob(false);
         if (fresh.status !== "running") loadHistory();
       }
@@ -1403,9 +1681,122 @@ async function resumeJob(jobOrId, { switchModel = false } = {}) {
   }
 }
 
+// ------------------------------------------------------------------ 论文级深度改写对话框（单模型 / 多模型对比）
+async function openJobRewriteDialog(job) {
+  if (!job) return;
+  if (!job.has_source && !job.rewrite_eligibility?.is_book) {
+    job = await ensureSource(job);
+    if (!job) return;
+  }
+  const elig = job.rewrite_eligibility || {};
+  if (!elig.eligible) {
+    alert(elig.reason || "当前记录不满足深度改写条件。");
+    return;
+  }
+  const fd = await askDialog({
+    title: job.rewrite?.status === "done" ? "重新发起五阶反身深度改写" : "五阶反身深度改写（论文重构）",
+    body: `<p class="muted" style="font-size:12.5px">基于原文与已完成的零至四阶审计结论（论证批评、动态反馈盲区、学习护栏缺口与四阶反身审视），以<b>「不变量上移（Aufhebung）」</b>重框问题并重写出一篇超越原文框架的深度论文。</p>
+      <div class="rw-dlg-meta">
+        <div><span>执笔模型（锁定原剖析模型）</span><b>${esc(cmpName(job))}</b></div>
+        <div><span>生成规则与硬性约束</span><span>零伪造事实/数据/引文 · 逐条回应审计批判 · 内嵌二/三阶机制 · 改写稿自身四阶反身审视</span></div>
+      </div>
+      <div class="field"><label>改写侧重 / 特别指令（可选）</label>
+        <textarea name="focus" rows="3" maxlength="1500" placeholder="例如：重点重构核心概念边界；或强化对原文隐含目标函数的批判与替代规范框架（留空则由模型基于全部五阶审计自主升维重构）…">${esc(job.rewrite?.focus || "")}</textarea>
+      </div>`,
+    okText: "开始深度改写",
+  });
+  if (!fd) return;
+  const focus = String(fd.get("focus") || "").trim();
+  await api(`/api/jobs/${job.id}/rewrite`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ focus }),
+  });
+  S.job = await api(`/api/jobs/${job.id}`);
+  S.tab = "rewrite";
+  S.rwVer = null;
+  await renderJob(false);
+  toast("已提交深度改写任务，正在该剖析模型下重构论文…");
+  schedulePoll();
+}
+
+async function openCompareRewriteDialog(jobs, rwInfo) {
+  const elig = rwInfo?.eligibility || {};
+  if (!elig.eligible) {
+    alert(elig.reason || "当前对比组不满足跨模型深度改写条件。");
+    return;
+  }
+  const doneJobs = jobs.filter((j) => j.status === "done" && j.synthesis);
+  const allReady = readyCombos();
+  const readyMap = new Map(allReady.map((c) => [hkey(c.p, c.m), c]));
+  const options = [];
+  const seen = new Set();
+  doneJobs.forEach((j, idx) => {
+    const p = j.options?.provider || "";
+    const m = j.options?.model || "default";
+    const k = hkey(p, m === "default" ? "" : m);
+    const kRaw = hkey(p, m);
+    const matched = readyMap.get(k) || readyMap.get(kRaw) || (providerById(p)?.ready ? { p, m, cli: isCliId(p), label: cmpName(j) } : null);
+    if (matched && !seen.has(hkey(matched.p, matched.m))) {
+      seen.add(hkey(matched.p, matched.m));
+      options.push({ ...matched, tag: `参与对比模型 ${LETTERS[jobs.indexOf(j)] ?? idx}` });
+    }
+  });
+  allReady.forEach((c) => {
+    const k = hkey(c.p, c.m);
+    if (!seen.has(k)) {
+      seen.add(k);
+      options.push({ ...c, tag: "其他就绪模型" });
+    }
+  });
+  if (!options.length) { alert("服务端没有就绪的模型服务商，无法执行跨模型改写。"); return; }
+
+  const prevKey = rwInfo?.rewrite?.provider
+    ? hkey(rwInfo.rewrite.provider, rwInfo.rewrite.model === "default" ? "" : (rwInfo.rewrite.model || ""))
+    : "";
+  const defaultIdx = Math.max(0, options.findIndex((o) => hkey(o.p, o.m) === prevKey));
+
+  const fd = await askDialog({
+    title: rwInfo?.rewrite?.status === "done" ? "重新发起跨模型辩证深度改写" : "跨模型辩证深度改写（多模型综合重构）",
+    body: `<p class="muted" style="font-size:12.5px">将整合当前 <b>${doneJobs.length} 个已完成对比模型</b>的独立剖析、共识锚点、分歧焦点与四阶反身批判，回归原文检验分歧并进行扬弃式升维重构。</p>
+      <div class="rw-dlg-meta">
+        <div><span>综合范围</span><span>${doneJobs.map((j) => `<b class="cmp-l">${LETTERS[jobs.indexOf(j)]}</b> ${esc(cmpName(j))}`).join("　")}</span></div>
+        <div><span>生成规则与硬性约束</span><span>零伪造事实/数据/引文 · 锚定跨模型共识 · 回归原文辩证化解分歧 · 改写稿四阶反身审视</span></div>
+      </div>
+      <div class="field"><label>选择执笔模型（负责综合多模型审计结论并成文）</label>
+        <div class="cmp-picks">${options.map((c, i) => {
+          const k = hkey(c.p, c.m);
+          return `<label class="cmp-pick"><input type="radio" name="t" value="${esc(k)}" ${i === defaultIdx ? "checked" : ""}><span>${esc(c.label)} <span class="muted">（${esc(c.tag)}）</span></span>${hsChip(healthOf(c.p, c.m), { brief: true })}</label>`;
+        }).join("")}</div>
+      </div>
+      <div class="field"><label>改写侧重 / 特别指令（可选）</label>
+        <textarea name="focus" rows="3" maxlength="1500" placeholder="例如：重点回应模型 A 与模型 B 在四阶目标函数上的分歧；或强化政策/工程可检验护栏（留空则自动综合全部分析与分歧）…">${esc(rwInfo?.rewrite?.focus || "")}</textarea>
+      </div>`,
+    okText: "开始跨模型深度改写",
+  });
+  if (!fd) return;
+  const picked = fd.get("t");
+  const [provider, model] = picked ? splitKey(picked) : ["", ""];
+  const focus = String(fd.get("focus") || "").trim();
+  await api("/api/compare/rewrite", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ids: jobs.map((j) => j.id), provider, model, focus }),
+  });
+  if (S.cmp) S.cmp.rwVer = null;
+  await loadCompare(false);
+  toast("已提交跨模型深度改写任务，正在综合多模型结论重构论文…");
+  $("#cmp-rewrite-sec")?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
 // ------------------------------------------------------------------ 多模型对比视图
 const LETTERS = "ABCDEFGHIJKL";
 const cmpName = (j) => { const p = j.options?.provider; return `${providerLabel(p)} · ${modelLabel(j.options?.model, isCliId(p))}`; };
+const compareTitle = (jobs) => {
+  const first = jobs[0] || {};
+  const d = first.document || {};
+  return first.library?.title || first.orders?.["0"]?.current?.title || d.title || "多模型对比";
+};
 function scoreOf(job, l) {
   const o0 = job.orders?.["0"]?.current || {};
   if (l === 0) return o0.classification_confidence;
@@ -1423,7 +1814,7 @@ async function openCompare(spec) {
   let ids;
   if (spec.startsWith("ids:")) ids = spec.slice(4).split(",").filter(Boolean);
   else ids = siblingsOf(spec).sort((a, b) => a.created_at - b.created_at).map((j) => j.id);
-  S.cmp = { spec, ids, sig: "" };
+  S.cmp = { spec, ids, sig: "", jobs: [], rwInfo: null, rwVer: null };
   renderHistory();
   if (!ids.length) { $("#main").innerHTML = `<div class="notice err">没有找到可对比的记录（可能已被删除）。<a href="#library">回到资料库</a></div>`; return; }
   await loadCompare(true);
@@ -1434,16 +1825,28 @@ async function loadCompare(first) {
   const jobs = (await Promise.all(cmp.ids.map((id) => api(`/api/jobs/${id}`).catch(() => null)))).filter(Boolean)
     .sort((a, b) => a.created_at - b.created_at);
   if (S.cmp !== cmp || S.view !== "compare") return;
+  const liveIds = jobs.map((j) => j.id).join(",");
+  const rwInfo = liveIds
+    ? await api(`/api/compare/rewrite?ids=${encodeURIComponent(liveIds)}`).catch(() => null)
+    : null;
+  if (S.cmp !== cmp || S.view !== "compare") return;
+  const prevRwStatus = cmp.rwInfo?.rewrite?.status;
   cmp.jobs = jobs;
-  const sig = jobs.map((j) => `${j.id}:${j.updated_at}`).join(",");
+  cmp.rwInfo = rwInfo;
+  const rw = rwInfo?.rewrite;
+  if (["queued", "running"].includes(prevRwStatus) && rw?.status === "done") {
+    cmp.rwVer = null;
+    toast("跨模型辩证深度改写已完成。");
+  }
+  const sig = `${jobs.map((j) => `${j.id}:${j.updated_at}`).join(",")}|${rw?.status || ""}:${rw?.updated_at || ""}:${cmp.rwVer ?? "latest"}:${rwInfo?.eligibility?.eligible ? 1 : 0}`;
   if (sig !== cmp.sig) {
     cmp.sig = sig;
     const y = window.scrollY;
-    $("#main").innerHTML = renderCompare(jobs);
+    $("#main").innerHTML = renderCompare(jobs, rwInfo);
     runMermaid($("#main"));
     if (first) window.scrollTo(0, 0); else window.scrollTo(0, y);
   }
-  const live = jobs.some((j) => ["queued", "running"].includes(j.status));
+  const live = jobs.some((j) => ["queued", "running"].includes(j.status)) || ["queued", "running"].includes(rw?.status);
   if (live) S.poll = setTimeout(() => { if (S.cmp === cmp && S.view === "compare") loadCompare(false); }, 3000);
   else if (!first) loadHistory();
 }
@@ -1484,13 +1887,8 @@ function compareFindings(jobs) {
     <div class="card differ"><h6>≠ 分歧（最值得回到原文核对之处）</h6>${differ.length ? `<ul>${differ.map((x) => `<li>${x}</li>`).join("")}</ul>` : `<p class="muted">主要判定没有分歧。</p>`}</div></div>`;
 }
 
-function renderCompare(jobs) {
+function renderCompareParts(jobs, { exp = false } = {}) {
   const n = jobs.length;
-  const first = jobs[0] || {};
-  const d = first.document || {};
-  const hash = docHashOf(first);
-  const sameDoc = jobs.every((j) => docHashOf(j) === hash);
-  const title = first.library?.title || first.orders?.["0"]?.current?.title || d.title || "对比";
   const cols = `style="--n:${n}"`;
   const colHead = `<div class="cmp-corner"></div>${jobs.map((j, i) => `<div class="cmp-colh"><b class="cmp-l">${LETTERS[i]}</b>${esc(cmpName(j))}</div>`).join("")}`;
 
@@ -1507,11 +1905,11 @@ function renderCompare(jobs) {
       <div class="row"><span>调用 / 令牌</span>${u.calls || 0} 次 · 入 ${tok(u.input_tokens)} / 出 ${tok(u.output_tokens)}${cost}</div>
       <div class="row"><span>反身审计</span>${(j.rounds || []).length} 轮${conv ? " · 已收敛" : ""}</div>
       <div class="row"><span>严格分阶</span>${j.options?.strict === false ? "关" : "开"}</div>
-      <div class="cmp-card-act">
+      ${exp ? "" : `<div class="cmp-card-act">
         <button class="linkish" type="button" data-job="${esc(j.id)}">打开完整报告 →</button>
         ${j.status === "error" && !j.example && isAdmin() ? `<button class="btn small" type="button" data-resume="${esc(j.id)}">▶ 继续</button>
         <button class="btn ghost small" type="button" data-resume-switch="${esc(j.id)}">换模型</button>` : ""}
-      </div></div>`;
+      </div>`}</div>`;
   }).join("");
 
   const verdicts = jobs.map((j) => {
@@ -1556,11 +1954,47 @@ function renderCompare(jobs) {
 
   const execs = jobs.map((j) => `<div class="cmp-cell">${j.synthesis?.executive_summary ? esc(j.synthesis.executive_summary) : `<span class="muted">${j.status === "error" ? "中断，未生成综合" : "综合尚未生成"}</span>`}</div>`).join("");
 
+  return { cols, colHead, cards, verdicts, matrix, perOrder, execs };
+}
+
+function renderCompare(jobs, rwInfo = null) {
+  const n = jobs.length;
+  const first = jobs[0] || {};
+  const d = first.document || {};
+  const hash = docHashOf(first);
+  const sameDoc = jobs.every((j) => docHashOf(j) === hash);
+  const title = compareTitle(jobs);
+  const qIds = encodeURIComponent(jobs.map((j) => j.id).join(","));
+  const anyRunning = jobs.some((j) => ["queued", "running"].includes(j.status));
+  const elig = rwInfo?.eligibility || null;
+  const rw = rwInfo?.rewrite || null;
+  const rwLive = ["queued", "running"].includes(rw?.status);
+  const rwDone = rw?.status === "done";
+
+  const { cols, colHead, cards, verdicts, matrix, perOrder, execs } = renderCompareParts(jobs, { exp: false });
+
+  const rwSec = rw ? `<section class="sec cmp-rw-sec" id="cmp-rewrite-sec"><h4>跨模型辩证深度改写</h4>${renderRewriteBlock(rw, {
+    mode: "compare",
+    origTitle: title,
+    canManage: isAdmin(),
+    verIdx: S.cmp?.rwVer,
+    mdUrl: `/api/compare/rewrite/markdown?ids=${qIds}`,
+    elig,
+  })}</section>` : "";
+
   return `<section class="cmp">
     <header class="lib-head">
       <div><div class="kicker">多模型对比 · ${n} 个模型</div><h1 class="rep-title">${esc(title)}</h1>
         <div class="chips">${hash ? `<span class="chip" title="原文规范化后的 SHA-256 前 16 位">原文指纹 ${esc(hash)}</span>` : ""}${d.char_count ? `<span class="chip">${d.char_count.toLocaleString()} 字符</span>` : ""}${d.media_type ? `<span class="chip">${esc(d.media_type)}</span>` : ""}</div></div>
-      <div class="toolbar">${isAdmin() ? `<button class="btn ghost small" id="cmp-rerun" type="button">＋ 再加模型剖析</button>` : ""}<a class="btn ghost small" href="#library">资料库</a></div>
+      <div class="toolbar">
+        <a class="btn ghost small" href="/api/compare/markdown?ids=${qIds}${canSource() ? "&text=1" : ""}" id="cmp-dl-md" title="导出完整多模型对比 Markdown 报告（含一致与分歧、五阶矩阵、各阶并排与跨模型改写）">导出 Markdown</a>
+        <a class="btn ghost small" href="/api/compare/json?ids=${qIds}${canSource() ? "&text=1" : ""}" id="cmp-dl-json" title="导出多模型对比完整结构化 JSON">导出 JSON</a>
+        ${!anyRunning ? `<button class="btn ghost small" id="cmp-exp-html" type="button" title="单文件、离线可读的多模型对比 HTML 报告">导出 HTML</button>
+        <button class="btn ghost small" id="cmp-exp-pdf" type="button" title="A4 排版的多模型对比 PDF 报告">导出 PDF</button>` : ""}
+        ${isAdmin() && elig?.eligible ? `<button class="btn small rw-accent" id="cmp-rewrite-btn" type="button" title="综合多个对比模型的共识、分歧与反身批判，对论文进行超越原框架的深度改写">${rwLive ? "⏳ 跨模型改写中…" : rwDone ? "✦ 查看跨模型改写" : "✦ 跨模型深度改写"}</button>` : ""}
+        ${isAdmin() ? `<button class="btn ghost small" id="cmp-rerun" type="button">＋ 再加模型剖析</button>` : ""}
+        <a class="btn ghost small" href="#library">资料库</a>
+      </div>
     </header>
     ${sameDoc ? "" : `<div class="notice err">所选记录不是同一份原文（原文指纹不同），下面的比较只能作参考。</div>`}
     <div class="notice cmp-why"><b>为什么是“并排对比”，而不是“版本迭代”？</b>
@@ -1573,6 +2007,7 @@ function renderCompare(jobs) {
     ${section("五阶在场与强度矩阵", `<div class="cmp-scroll"><div class="cmp-grid" ${cols}>${colHead}<div class="cmp-colh">共识</div>${matrix}</div></div><p class="muted cmp-tip">● 显性 ◐ 隐性 ○ 原文缺席；条长为文本在该阶的运作强度（零阶为分类置信度）。在场判定不一致或分差 &gt; 0.30 的行标为分歧。</p>`)}
     ${section("各阶要点并排", `<div class="cmp-scroll"><div class="cmp-grid nocons" ${cols}>${colHead}${perOrder}</div></div>`)}
     ${section("综合摘要并排", `<div class="cmp-scroll"><div class="cmp-grid nocons" ${cols}>${colHead}<div class="cmp-rowh">摘要</div>${execs}</div></div>`)}
+    ${rwSec}
   </section>`;
 }
 
@@ -1582,9 +2017,11 @@ html, body { height: auto; background: #fff; }
 body { background: #fff; font-size: 14.5px; }
 body::before { display: none !important; content: none !important; }
 .x-doc { max-width: 980px; margin: 0 auto; padding: 40px 44px 60px; position: relative; z-index: 1; }
-.pane { animation: none !important; padding-top: 6px; }
+.x-doc.x-cmp { max-width: 1120px; }
+.pane { animation: none !important; padding-top: 6px; max-width: none; }
 .source-text { max-height: none !important; overflow: visible !important; box-shadow: none; border: 1px solid var(--rule); }
 .x-head { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 28px; align-items: start; }
+.x-head.x-cmp-head { grid-template-columns: 1fr; }
 .x-meta { font-size: 12.5px; margin-top: 12px; }
 .x-toc { margin: 26px 0 6px; padding: 14px 18px; border: 1px solid var(--rule); border-radius: 10px; font-size: 13.5px; background: var(--card); }
 .x-toc ol { columns: 2; margin: 6px 0 0; padding-left: 22px; }
@@ -1601,19 +2038,24 @@ body::before { display: none !important; content: none !important; }
 .x-events .warn { color: hsl(30 60% 35%); }
 .x-foot { margin-top: 48px; padding-top: 12px; border-top: 1px solid var(--rule); font-size: 11.5px; color: var(--ink-3); }
 .diagram svg { max-width: 100%; height: auto; }
-.versions, .toolbar, .tabs { display: none !important; }
+.versions, .toolbar, .tabs, .rw-bar, .cmp-card-act { display: none !important; }
 .step { cursor: default; } .step:hover { transform: none; }
 @page { size: A4; margin: 16mm 14mm 18mm; }
 @media print {
   html, body { font-size: 12.5px; }
-  .x-doc { max-width: none; padding: 0; }
+  .x-doc, .x-doc.x-cmp { max-width: none; padding: 0; }
   .x-head { grid-template-columns: 1fr; }
-  .x-sec.order, #x-rounds, #x-src, #x-events { break-before: page; }
-  .x-h, .sec h4, .x-h3, .x-ver-h { break-after: avoid; }
-  .card, .mrow, .diagram, .dir, blockquote, .presbox, .absent-card, .revnote, tr, .step, .tl, .structure { break-inside: avoid; }
+  .x-sec.order, #x-rounds, #x-rewrite, #x-src, #x-events { break-before: page; }
+  .x-h, .sec h4, .x-h3, .x-ver-h, .rw-ch-head { break-after: avoid; }
+  .card, .mrow, .diagram, .dir, blockquote, .presbox, .absent-card, .revnote, tr, .step, .tl, .structure, .rw-hero, .rw-thesis, .rw-abstract, .rw-check { break-inside: avoid; }
   thead { display: table-header-group; }
-  .tbl-wrap { overflow: visible !important; }
-  .card, .mrow, .diagram, .source-text, .step { box-shadow: none !important; border: 1px solid var(--rule); }
+  .tbl-wrap, .cmp-scroll { overflow: visible !important; }
+  .cmp-grid { min-width: 0 !important; width: 100%; grid-template-columns: 78px repeat(var(--n), minmax(0, 1fr)) 106px !important; font-size: 11px; }
+  .cmp-grid.nocons { grid-template-columns: 78px repeat(var(--n), minmax(0, 1fr)) !important; }
+  .cmp-grid > div { padding: 6px 8px; overflow-wrap: anywhere; }
+  .cmp-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cmp-find, .rw-self { grid-template-columns: 1fr; }
+  .card, .mrow, .diagram, .source-text, .step, .rw-hero, .rw-abstract, .rw-manuscript { box-shadow: none !important; border: 1px solid var(--rule); }
   .mrow { grid-template-columns: 96px 120px 1fr; }
   .kv { grid-template-columns: 110px minmax(0, 1fr); }
   .ladder, .x-toc, .order-banner { break-inside: avoid; }
@@ -1635,6 +2077,7 @@ async function pdfStatus(refresh = false) {
 async function exportDialog(job, kind) {
   const n = job.document?.char_count || 0;
   const vers = Object.values(job.orders || {}).some((s) => (s.versions || []).length > 1);
+  const hasRw = job.rewrite?.status === "done" && job.rewrite?.result;
   const ps = kind === "pdf" ? await pdfStatus() : null;
   const note = kind === "html"
     ? "单个 .html 文件，离线可读：内联样式、已渲染的图表（SVG）、目录；文末内嵌数据块，可在“资料库 → 导入”中还原为记录。"
@@ -1645,6 +2088,7 @@ async function exportDialog(job, kind) {
     body: `<p class="muted" style="font-size:12.5px">${note}</p>
       <p style="font-size:13px;margin:8px 0 4px">始终包含：报告头（来源、模型、指纹）、综合、零至四阶的最新版本（含原文在场判定、分析者扩展、证据、图表）。可选：</p>
       <div class="radios">
+        ${hasRw ? `<label><input type="checkbox" name="o" value="rewrite" checked> 附带五阶反身深度改写稿（含观念结构、重构论文与自我反身审视）</label>` : ""}
         ${canSource() ? `<label><input type="checkbox" name="o" value="source" ${n <= 50000 ? "checked" : ""}> 附带原文（${n.toLocaleString()} 字符${n > 50000 ? "，较长" : ""}）${kind === "html" ? "——数据块同时带上原文，导入后可重新剖析" : ""}</label>`
           : `<label class="muted"><input type="checkbox" disabled> 附带原文——原文全文不对访客公开</label>`}
         <label><input type="checkbox" name="o" value="history" ${vers ? "checked" : "disabled"}> 各阶的历史版本（反身修订前的各版）${vers ? "" : "——本记录没有修订"}</label>
@@ -1655,7 +2099,13 @@ async function exportDialog(job, kind) {
   });
   if (!fd) return null;
   const o = new Set(fd.getAll("o"));
-  return { source: o.has("source") && canSource(), history: o.has("history"), rounds: o.has("rounds"), events: o.has("events") };
+  return {
+    rewrite: o.has("rewrite") && !!hasRw,
+    source: o.has("source") && canSource(),
+    history: o.has("history"),
+    rounds: o.has("rounds"),
+    events: o.has("events"),
+  };
 }
 
 async function buildReportHTML(job, opt) {
@@ -1682,6 +2132,9 @@ async function buildReportHTML(job, opt) {
     add(`x-o${l}`, `${CN_NUM[l]}阶 · ${o.name}`, html, "order", COLORS[l]);
   });
   if (opt.rounds) add("x-rounds", "反身迭代", renderRounds(job), "", "var(--o4)");
+  if (opt.rewrite && job.rewrite?.status === "done" && job.rewrite?.result) {
+    add("x-rewrite", "五阶反身深度改写", `<div class="pane">${renderRewriteBlock(job.rewrite, { mode: "job", origTitle: title, exp: true })}</div>`, "order", "var(--accent)");
+  }
   let text = "";
   if (opt.source) {
     try { const r = await fetch(`/api/jobs/${job.id}/text`); if (r.ok) text = await r.text(); } catch { /* ignore */ }
@@ -1767,6 +2220,145 @@ async function exportPDF(job, btn) {
     if (S.pdfStatus?.available) {
       const r = await fetch("/api/export/pdf", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ html, filename: name, title }) });
       if (r.ok) { downloadBlob(await r.blob(), name); toast("PDF 已生成。"); return; }
+      let msg = `HTTP ${r.status}`;
+      try { msg = (await r.json()).detail || msg; } catch { /* ignore */ }
+      if (r.status === 501) S.pdfStatus = { available: false, reason: msg };
+      toast(`服务端生成 PDF 失败（${msg}），改用浏览器打印。`, 7000);
+    }
+    printViaIframe(html);
+    toast("已打开打印对话框：目标选“另存为 PDF”，并勾选“背景图形”，即可得到与页面一致的 PDF。", 10000);
+  });
+}
+
+// ------------------------------------------------------------------ 多模型对比导出 HTML / PDF
+async function compareExportDialog(jobs, rwInfo, kind) {
+  const first = jobs[0] || {};
+  const n = first.document?.char_count || 0;
+  const hasRw = rwInfo?.rewrite?.status === "done" && rwInfo?.rewrite?.result;
+  const ps = kind === "pdf" ? await pdfStatus() : null;
+  const note = kind === "html"
+    ? "单个 .html 文件，离线可读：内联样式、目录、多模型对比矩阵与已渲染图表（SVG）。"
+    : ps.available ? `由服务端排版生成：A4、页眉页码、书签目录${ps.cjk_fonts === false ? "（⚠ 服务器未检测到中文字体，中文可能显示为方块，见部署文档）" : ""}${isAdmin() ? "" : "。访客每小时可用服务端排版若干次，超过后自动改用浏览器打印"}。`
+      : `服务端未启用 PDF 引擎（${esc(ps.reason || "未安装")}），将改用浏览器打印：在打印对话框中选择“另存为 PDF”。`;
+  const fd = await askDialog({
+    title: kind === "pdf" ? "导出多模型对比 PDF" : "导出多模型对比 HTML",
+    body: `<p class="muted" style="font-size:12.5px">${note}</p>
+      <p style="font-size:13px;margin:8px 0 4px">始终包含：对比模型概览、一致与分歧、阶次结构判定、五阶在场与强度矩阵、各阶要点并排、综合摘要并排。可选：</p>
+      <div class="radios">
+        ${hasRw ? `<label><input type="checkbox" name="o" value="rewrite" checked> 附带跨模型辩证深度改写稿（含观念结构、多模型分歧裁决与重构论文）</label>` : ""}
+        <label><input type="checkbox" name="o" value="details"> 附带各模型完整剖析详情（各模型综合、零至四阶全文与因果图，篇幅较长）</label>
+        ${canSource() ? `<label><input type="checkbox" name="o" value="source" ${n <= 50000 ? "checked" : ""}> 附带原文（${n.toLocaleString()} 字符${n > 50000 ? "，较长" : ""}）</label>`
+          : `<label class="muted"><input type="checkbox" disabled> 附带原文——原文全文不对访客公开</label>`}
+      </div>`,
+    okText: "导出",
+  });
+  if (!fd) return null;
+  const o = new Set(fd.getAll("o"));
+  return {
+    rewrite: o.has("rewrite") && !!hasRw,
+    details: o.has("details"),
+    source: o.has("source") && canSource(),
+  };
+}
+
+async function buildCompareHTML(jobs, rwInfo, opt) {
+  const css = await fetch("/static/style.css").then((r) => (r.ok ? r.text() : "")).catch(() => "");
+  const first = jobs[0] || {};
+  const d = first.document || {};
+  const hash = docHashOf(first);
+  const sameDoc = jobs.every((j) => docHashOf(j) === hash);
+  const title = compareTitle(jobs);
+  const { cols, colHead, cards, verdicts, matrix, perOrder, execs } = renderCompareParts(jobs, { exp: true });
+
+  const secs = []; const toc = [];
+  const add = (id, label, html, cls = "", c = "var(--ink)") => {
+    toc.push([id, label]);
+    secs.push(`<section class="x-sec ${cls}" id="${id}" style="--c:${c}"><h2 class="x-h">${esc(label)}</h2>${html}</section>`);
+  };
+
+  add("x-cards", `参与对比的模型（${jobs.length} 个）`, `<div class="cmp-cards" ${cols}>${cards}</div>`);
+  add("x-find", "一致与分歧", compareFindings(jobs));
+  add("x-struct", "阶次结构判定", `<div class="cmp-scroll"><div class="cmp-grid nocons" ${cols}>${colHead}<div class="cmp-rowh">结构</div>${verdicts}</div></div>`);
+  add("x-matrix", "五阶在场与强度矩阵", `<div class="cmp-scroll"><div class="cmp-grid" ${cols}>${colHead}<div class="cmp-colh">共识</div>${matrix}</div></div><p class="muted cmp-tip">● 显性 ◐ 隐性 ○ 原文缺席；条长为文本在该阶的运作强度（零阶为分类置信度）。在场判定不一致或分差 &gt; 0.30 的行标为分歧。</p>`);
+  add("x-orders", "各阶要点并排", `<div class="cmp-scroll"><div class="cmp-grid nocons" ${cols}>${colHead}${perOrder}</div></div>`, "order");
+  add("x-exec", "综合摘要并排", `<div class="cmp-scroll"><div class="cmp-grid nocons" ${cols}>${colHead}<div class="cmp-rowh">摘要</div>${execs}</div></div>`);
+
+  if (opt.rewrite && rwInfo?.rewrite?.status === "done" && rwInfo?.rewrite?.result) {
+    add("x-rewrite", "跨模型辩证深度改写", `<div class="pane">${renderRewriteBlock(rwInfo.rewrite, { mode: "compare", origTitle: title, exp: true })}</div>`, "order", "var(--accent)");
+  }
+
+  if (opt.details) {
+    jobs.forEach((j, i) => {
+      const parts = [renderSynthesis(j)];
+      S.orders.forEach((o) => {
+        if (j.orders?.[String(o.level)]) {
+          parts.push(`<h3 class="x-h3" style="margin-top:26px;color:${COLORS[o.level]}">${CN_NUM[o.level]}阶 · ${esc(o.name)}</h3>${renderOrderPane(j, o.level, { exp: true })}`);
+        }
+      });
+      add(`x-m${i}`, `模型 ${LETTERS[i]} 完整剖析 · ${cmpName(j)}`, parts.join(""), "order", "var(--o1)");
+    });
+  }
+
+  if (opt.source) {
+    let text = "";
+    for (const j of jobs) {
+      try { const r = await fetch(`/api/jobs/${j.id}/text`); if (r.ok) { text = await r.text(); break; } } catch { /* ignore */ }
+    }
+    add("x-src", `原文（${(d.char_count || text.length).toLocaleString()} 字符）`, text ? `<div class="source-text">${esc(text)}</div>` : `<p class="muted">这组对比记录没有保存原文。</p>`, "", "var(--ink-3)");
+  }
+
+  const meta = [
+    ["对比模型", jobs.map((j, i) => `${LETTERS[i]} ${cmpName(j)}`).join("；")],
+    ["类型", d.media_type], ["篇幅", d.char_count ? `${d.char_count.toLocaleString()} 字符` : ""],
+    ["原文指纹", hash], ["同一份原文", sameDoc ? "是" : "否（不同原文指纹）"],
+    ["导出时间", new Date().toLocaleString("zh-CN")],
+  ].filter(([, v]) => v);
+  const head = `<header class="x-head x-cmp-head"><div>
+      <div class="kicker">五阶反身剖析 · 多模型对比报告（${jobs.length} 个模型）</div>
+      <h1 class="rep-title">${esc(title)}</h1>
+      <dl class="kv x-meta">${meta.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+    </div></header>
+    ${sameDoc ? "" : `<div class="notice err">所选记录不是同一份原文（原文指纹不同），下面的比较只能作参考。</div>`}
+    <nav class="x-toc"><b>目录</b><ol>${toc.map(([id, l]) => `<li><a href="#${id}">${esc(l)}</a></li>`).join("")}</ol></nav>`;
+
+  const host = document.createElement("div");
+  host.className = "x-doc x-cmp";
+  host.style.cssText = "position:absolute;left:-12000px;top:0;width:1060px;visibility:hidden;";
+  host.innerHTML = head + secs.join("");
+  document.body.appendChild(host);
+  try { await runMermaid(host); } finally { host.remove(); }
+  const bodyHTML = host.innerHTML;
+
+  const fonts = opt.webfonts ? `<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Serif+SC:wght@500;700&family=Noto+Sans+SC:wght@400;500;600&display=swap" rel="stylesheet">` : "";
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)} · 多模型对比报告</title><meta name="generator" content="五阶反身阅读器">${fonts}
+<style>${css}\n${EXPORT_CSS}</style></head>
+<body><main class="x-doc x-cmp">${bodyHTML}
+<footer class="x-foot">由 五阶反身阅读器 导出（多模型对比报告） · ${esc(new Date().toLocaleString("zh-CN"))}</footer></main>
+</body></html>`;
+}
+
+async function exportCompareHTML(jobs, rwInfo, btn) {
+  const opt = await compareExportDialog(jobs, rwInfo, "html");
+  if (!opt) return;
+  await busy(btn, "生成中…", async () => {
+    const html = await buildCompareHTML(jobs, rwInfo, { ...opt, webfonts: true });
+    downloadBlob(new Blob([html], { type: "text/html;charset=utf-8" }), `${safeName(compareTitle(jobs))}-多模型对比.html`);
+    toast("多模型对比 HTML 已导出。");
+  });
+}
+
+async function exportComparePDF(jobs, rwInfo, btn) {
+  const opt = await compareExportDialog(jobs, rwInfo, "pdf");
+  if (!opt) return;
+  await busy(btn, "排版中…", async () => {
+    const title = `${compareTitle(jobs)} · 多模型对比`;
+    const name = `${safeName(compareTitle(jobs))}-多模型对比.pdf`;
+    const html = await buildCompareHTML(jobs, rwInfo, { ...opt, webfonts: false });
+    if (S.pdfStatus?.available) {
+      const r = await fetch("/api/export/pdf", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ html, filename: name, title }) });
+      if (r.ok) { downloadBlob(await r.blob(), name); toast("多模型对比 PDF 已生成。"); return; }
       let msg = `HTTP ${r.status}`;
       try { msg = (await r.json()).detail || msg; } catch { /* ignore */ }
       if (r.status === 501) S.pdfStatus = { available: false, reason: msg };
@@ -1934,13 +2526,26 @@ document.addEventListener("click", async (e) => {
   if (t && !t.disabled) { S.tab = t.dataset.tab; await renderJob(false); return; }
   const v = e.target.closest("[data-ver]");
   if (v) { const [lv, i] = v.dataset.ver.split(":").map(Number); S.versionSel[lv] = i; await renderJob(false); return; }
+  const rwv = e.target.closest("[data-rw-ver]");
+  if (rwv) {
+    const [mode, idxStr] = rwv.dataset.rwVer.split(":");
+    const idx = Number(idxStr);
+    if (mode === "job") { S.rwVer = idx; await renderJob(false); }
+    else if (mode === "compare" && S.cmp) {
+      S.cmp.rwVer = idx;
+      S.cmp.sig = "";
+      $("#main").innerHTML = renderCompare(S.cmp.jobs, S.cmp.rwInfo);
+      runMermaid($("#main"));
+    }
+    return;
+  }
   const h = e.target.closest("[data-job]");
   if (h) { openJob(h.dataset.job); return; }
   if (e.target.closest("[data-src]")) { setSrc(e.target.closest("[data-src]").dataset.src); return; }
   if (e.target.closest("[data-quick]")) { S.quick = e.target.closest("[data-quick]").dataset.quick; renderHistory(); return; }
   if (e.target.closest("#open-library, [data-goto-lib]")) { if (location.hash === "#library") openLibrary(); else location.hash = "library"; return; }
 
-  // —— 模型状态 / 对比 / 导出
+  // —— 模型状态 / 对比 / 导出 / 深度改写
   const hc = e.target.closest("[data-hcheck]");
   if (hc) { const [p, m] = splitKey(hc.dataset.hcheck); checkModel(p, m); return; }
   if (e.target.id === "open-health") { openHealth(); return; }
@@ -1958,6 +2563,47 @@ document.addEventListener("click", async (e) => {
   if (e.target.id === "cmp-rerun") { const j = S.cmp?.jobs?.[0]; if (j) { try { await rerunDialog(j); } catch (err) { alert(err.message); } } return; }
   if (e.target.id === "exp-html") { try { await exportHTML(S.job, e.target); } catch (err) { alert(`导出失败：${err.message}`); } return; }
   if (e.target.id === "exp-pdf") { try { await exportPDF(S.job, e.target); } catch (err) { alert(`导出失败：${err.message}`); } return; }
+  if (e.target.id === "cmp-exp-html") { if (S.cmp?.jobs?.length) { try { await exportCompareHTML(S.cmp.jobs, S.cmp.rwInfo, e.target); } catch (err) { alert(`导出失败：${err.message}`); } } return; }
+  if (e.target.id === "cmp-exp-pdf") { if (S.cmp?.jobs?.length) { try { await exportComparePDF(S.cmp.jobs, S.cmp.rwInfo, e.target); } catch (err) { alert(`导出失败：${err.message}`); } } return; }
+  if (e.target.id === "rewrite-btn") {
+    if (S.job?.rewrite && ["queued", "running", "done"].includes(S.job.rewrite.status)) {
+      S.tab = "rewrite"; await renderJob(false);
+      $("#tabs")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else {
+      try { await openJobRewriteDialog(S.job); } catch (err) { alert(err.message); }
+    }
+    return;
+  }
+  if (e.target.id === "rw-regen-btn") { try { await openJobRewriteDialog(S.job); } catch (err) { alert(err.message); } return; }
+  if (e.target.id === "rw-cancel-btn") {
+    if (S.job) { await api(`/api/jobs/${S.job.id}/rewrite/cancel`, { method: "POST" }); toast("正在停止深度改写…"); }
+    return;
+  }
+  if (e.target.id === "rw-copy-btn") { await copyRewriteText(S.job?.rewrite, S.rwVer); return; }
+  if (e.target.id === "cmp-rewrite-btn") {
+    if (S.cmp?.rwInfo?.rewrite && ["queued", "running", "done"].includes(S.cmp.rwInfo.rewrite.status)) {
+      $("#cmp-rewrite-sec")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else if (S.cmp?.jobs?.length) {
+      try { await openCompareRewriteDialog(S.cmp.jobs, S.cmp.rwInfo); } catch (err) { alert(err.message); }
+    }
+    return;
+  }
+  if (e.target.id === "cmp-rw-regen-btn") {
+    if (S.cmp?.jobs?.length) { try { await openCompareRewriteDialog(S.cmp.jobs, S.cmp.rwInfo); } catch (err) { alert(err.message); } }
+    return;
+  }
+  if (e.target.id === "cmp-rw-cancel-btn") {
+    if (S.cmp?.jobs?.length) {
+      await api("/api/compare/rewrite/cancel", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ids: S.cmp.jobs.map((j) => j.id), compare_key: S.cmp.rwInfo?.compare_key || "" }),
+      });
+      toast("正在停止跨模型深度改写…");
+    }
+    return;
+  }
+  if (e.target.id === "cmp-rw-copy-btn") { await copyRewriteText(S.cmp?.rwInfo?.rewrite, S.cmp?.rwVer); return; }
 
   // —— 资料库
   const star = e.target.closest("[data-star]");

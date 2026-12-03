@@ -156,4 +156,305 @@ def job_to_markdown(job: dict) -> str:
             if r.get("revised_orders"):
                 out.append(f"- 重跑阶次：{'、'.join(map(str, r['revised_orders']))}\n")
             out.append(render_value(r.get("directives") or [], 2))
+    rw = job.get("rewrite")
+    if isinstance(rw, dict) and rw.get("status") == "done" and isinstance(rw.get("result"), dict):
+        from .rewrite import rewrite_to_markdown
+
+        rw_md = rewrite_to_markdown(rw, orig_title=str(doc.get("title") or ""), base_level=2, multi_model=False)
+        if rw_md:
+            out.append("\n" + rw_md.rstrip())
+    return "\n".join(out)
+
+
+_CN_NUM = ("零", "一", "二", "三", "四")
+_LETTERS = "ABCDEFGHIJKL"
+_STATUS_CN = {"queued": "排队中", "running": "剖析中", "done": "已完成", "error": "出错"}
+
+
+def _job_presence(job: dict, lvl: int) -> str | None:
+    slot = (job.get("orders") or {}).get(str(lvl)) or {}
+    cur = slot.get("current") if isinstance(slot.get("current"), dict) else {}
+    p = cur.get("presence") if isinstance(cur.get("presence"), dict) else {}
+    if p.get("level"):
+        return str(p["level"])
+    if slot.get("skipped"):
+        return "缺席"
+    o0 = ((job.get("orders") or {}).get("0") or {}).get("current") or {}
+    prof = (o0.get("order_profile") or {}).get(f"o{lvl}") or {}
+    return str(prof["presence"]) if isinstance(prof, dict) and prof.get("presence") else None
+
+
+def _job_score(job: dict, lvl: int) -> float | None:
+    o0 = ((job.get("orders") or {}).get("0") or {}).get("current") or {}
+    if lvl == 0:
+        v = o0.get("classification_confidence")
+        return float(v) if isinstance(v, (int, float)) else None
+    slot = (job.get("orders") or {}).get(str(lvl))
+    if not isinstance(slot, dict):
+        return None
+    if slot.get("skipped") and not slot.get("current"):
+        return 0.0
+    cur = slot.get("current") if isinstance(slot.get("current"), dict) else {}
+    te = cur.get("text_engagement") if isinstance(cur.get("text_engagement"), dict) else {}
+    v = te.get("score")
+    if isinstance(v, (int, float)):
+        return float(v)
+    prof = (o0.get("order_profile") or {}).get(f"o{lvl}") or {}
+    pv = prof.get("score") if isinstance(prof, dict) else None
+    return float(pv) if isinstance(pv, (int, float)) else None
+
+
+def _job_tag(jobs: list[dict], j: dict) -> str:
+    idx = jobs.index(j)
+    return _LETTERS[idx] if idx < len(_LETTERS) else str(idx + 1)
+
+
+def _model_display(j: dict) -> str:
+    from .config import CLI_PROVIDERS, settings
+
+    opts = j.get("options") or {}
+    p = str(opts.get("provider") or "")
+    m = str(opts.get("model") or "")
+    m_lbl = "默认模型" if (not m or m == "default") and p in CLI_PROVIDERS else (m or "default")
+    return f"{settings.label_for(p)} · {m_lbl}" if p else m_lbl
+
+
+def compute_compare_findings(jobs: list[dict]) -> dict[str, list[str]]:
+    """计算多模型对比的「一致与分歧」（与前端 compareFindings 口径完全一致，供导出与跨模型改写共用）。"""
+    done = [j for j in jobs if (j.get("orders") or {}).get("0")]
+    if len(done) < 2:
+        return {"agree": [], "differ": []}
+    agree: list[str] = []
+    differ: list[str] = []
+
+    def o0(j: dict) -> dict:
+        return ((j.get("orders") or {}).get("0") or {}).get("current") or {}
+
+    def facet(label: str, fn) -> None:
+        vals = [(j, fn(j)) for j in done]
+        vals = [(j, v) for j, v in vals if v]
+        if len(vals) < 2:
+            return
+        uniq = list(dict.fromkeys(v for _, v in vals))
+        if len(uniq) == 1:
+            agree.append(f"{label}：{uniq[0]}")
+        else:
+            differ.append(f"{label}：" + "；".join(f"[{_job_tag(jobs, j)}] {v}" for j, v in vals))
+
+    facet("主导阶次", lambda j: "+".join(
+        f"{_CN_NUM[o]}阶" for o in sorted(x for x in (o0(j).get("dominant_orders") or []) if isinstance(x, int) and 0 <= x <= 4)
+    ))
+    facet("体裁（媒介）", lambda j: str(o0(j).get("medium") or ""))
+    facet("Adler 大类", lambda j: str(o0(j).get("adler_kind") or ""))
+    facet(
+        "首要学科",
+        lambda j: (
+            sorted((o0(j).get("genres") or []), key=lambda g: -(g.get("weight") or 0) if isinstance(g, dict) else 0)[0].get("genre", "")
+            if (o0(j).get("genres") or []) and isinstance((o0(j).get("genres") or [])[0], dict) else ""
+        ),
+    )
+
+    for lvl in (1, 2, 3, 4):
+        pvals = [(j, _job_presence(j, lvl)) for j in done]
+        pvals = [(j, v) for j, v in pvals if v]
+        if len(pvals) >= 2:
+            uniq = list(dict.fromkeys(v for _, v in pvals))
+            if len(uniq) == 1:
+                agree.append(f"{_CN_NUM[lvl]}阶在场判定：{PRESENCE_MARK.get(uniq[0], '')} {uniq[0]}")
+            else:
+                differ.append(
+                    f"{_CN_NUM[lvl]}阶在场判定不一致："
+                    + " ".join(f"[{_job_tag(jobs, j)}] {PRESENCE_MARK.get(v, '')}{v}" for j, v in pvals)
+                    + "——建议回到原文核对该阶引文依据。"
+                )
+        svals = [(j, _job_score(j, lvl)) for j in done]
+        svals = [(j, v) for j, v in svals if isinstance(v, (int, float))]
+        if len(svals) >= 2:
+            vs = [v for _, v in svals]
+            spread = max(vs) - min(vs)
+            if spread > 0.3:
+                differ.append(
+                    f"{_CN_NUM[lvl]}阶强度分差 {spread:.2f}："
+                    + "；".join(f"[{_job_tag(jobs, j)}] {round(v * 100)}%" for j, v in svals)
+                )
+    return {"agree": agree, "differ": differ}
+
+
+def _fmt_dur(seconds: float) -> str:
+    if seconds < 60:
+        return f"{round(seconds)} 秒"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} 分 {round(seconds % 60)} 秒"
+    return f"{seconds / 3600:.1f} 小时"
+
+
+def compare_to_markdown(
+    jobs: list[dict],
+    *,
+    compare_rewrite: dict | None = None,
+    source_text: str | None = None,
+) -> str:
+    """把多模型对比视图导出为结构完整的 Markdown 报告。"""
+    if not jobs:
+        return "# 多模型对比报告\n\n_（无可对比记录）_\n"
+    first = jobs[0]
+    d = first.get("document") or {}
+    o0_first = ((first.get("orders") or {}).get("0") or {}).get("current") or {}
+    title = (first.get("library") or {}).get("title") or o0_first.get("title") or d.get("title") or "多模型对比"
+    h0 = str(d.get("doc_hash") or "")
+    same_doc = all(str((j.get("document") or {}).get("doc_hash") or "") == h0 for j in jobs)
+
+    out: list[str] = [f"# 多模型对比报告：{title}\n"]
+    meta = [f"- 参与对比模型：{len(jobs)} 个"]
+    if h0:
+        meta.append(f"- 原文指纹：`{h0}`")
+    if d.get("char_count"):
+        meta.append(f"- 篇幅：{int(d['char_count']):,} 字符（{d.get('media_type') or 'text'}）")
+    if d.get("source"):
+        meta.append(f"- 来源：{d['source']}")
+    out.append("\n".join(meta) + "\n")
+    if not same_doc:
+        out.append("> **注意**：所选记录不是同一份原文（原文指纹不同），以下比较仅供参考。\n")
+
+    # 1. 模型概览
+    out.append("## 模型概览\n")
+    out.append("| 编号 | 模型 | 状态 | 耗时 | 调用 / 令牌 | 反身审计 | 严格分阶 |")
+    out.append("|---|---|---|---|---|---|---|")
+    for idx, j in enumerate(jobs):
+        tag = _LETTERS[idx] if idx < len(_LETTERS) else str(idx + 1)
+        u = j.get("usage") or {}
+        dur = _fmt_dur(max(0.0, float((j.get("updated_at") or 0) - (j.get("created_at") or 0)))) if j.get("updated_at") and j.get("created_at") else "—"
+        st = _STATUS_CN.get(str(j.get("status") or ""), str(j.get("status") or ""))
+        conv = any(r.get("converged") for r in (j.get("rounds") or []) if isinstance(r, dict))
+        rnd = f"{len(j.get('rounds') or [])} 轮" + ("（已收敛）" if conv else "")
+        tok_str = f"{u.get('calls') or 0} 次 · 入 {u.get('input_tokens') or 0:,} / 出 {u.get('output_tokens') or 0:,}"
+        strict = "关" if (j.get("options") or {}).get("strict") is False else "开"
+        out.append(f"| {tag} | {_fmt_scalar(_model_display(j))} | {st} | {dur} | {tok_str} | {rnd} | {strict} |")
+    out.append("")
+
+    # 2. 一致与分歧
+    findings = compute_compare_findings(jobs)
+    out.append("## 一致与分歧\n")
+    out.append("### ✓ 共识（多个模型独立得出，较可靠）\n")
+    if findings["agree"]:
+        out.extend(f"- {item}" for item in findings["agree"])
+    else:
+        out.append("_（暂无完全一致的判定，或少于两个模型完成零阶）_")
+    out.append("\n### ≠ 分歧（最值得回到原文核对之处）\n")
+    if findings["differ"]:
+        out.extend(f"- {item}" for item in findings["differ"])
+    else:
+        out.append("_（主要判定没有分歧）_")
+    out.append("")
+
+    # 3. 阶次结构判定
+    out.append("## 阶次结构判定\n")
+    out.append("| 模型 | 阶次结构判定 |")
+    out.append("|---|---|")
+    for idx, j in enumerate(jobs):
+        tag = _LETTERS[idx] if idx < len(_LETTERS) else str(idx + 1)
+        v = (j.get("synthesis") or {}).get("order_structure_verdict") or (((j.get("orders") or {}).get("0") or {}).get("current") or {}).get("order_structure") or "（未生成）"
+        out.append(f"| [{tag}] {_fmt_scalar(_model_display(j))} | {_fmt_scalar(v)} |")
+    out.append("")
+
+    # 4. 五阶在场与强度矩阵
+    out.append("## 五阶在场与强度矩阵\n")
+    cols = [f"[{_LETTERS[i] if i < len(_LETTERS) else i + 1}] {_fmt_scalar(_model_display(j))}" for i, j in enumerate(jobs)]
+    out.append("| 阶次 | " + " | ".join(cols) + " | 共识 / 分差 |")
+    out.append("|---|" + "---|" * (len(jobs) + 1))
+    for lvl in range(5):
+        order = ORDER_BY_LEVEL[lvl]
+        row_cells = []
+        pres_list: list[str] = []
+        scores: list[float] = []
+        for j in jobs:
+            if not (j.get("orders") or {}).get(str(lvl)):
+                row_cells.append("—")
+                continue
+            pr = _job_presence(j, lvl) if lvl > 0 else None
+            sc = _job_score(j, lvl)
+            if pr:
+                pres_list.append(pr)
+            if isinstance(sc, (int, float)):
+                scores.append(float(sc))
+            if lvl == 0:
+                med = (((j.get("orders") or {}).get("0") or {}).get("current") or {}).get("medium") or ""
+                pct_s = f"{round(sc * 100)}%" if isinstance(sc, (int, float)) else ""
+                row_cells.append(f"{pct_s} {med}".strip() or "—")
+            else:
+                mark = f"{PRESENCE_MARK.get(pr or '', '')}{pr}" if pr else ""
+                pct_s = "" if pr == "缺席" else (f"{round(sc * 100)}%" if isinstance(sc, (int, float)) else "")
+                row_cells.append(f"{mark} {pct_s}".strip() or "—")
+        if len(scores) < 2:
+            cons = "—"
+        else:
+            spread = max(scores) - min(scores)
+            uniq_p = list(dict.fromkeys(pres_list))
+            diverge = len(uniq_p) > 1 or spread > 0.3
+            p_desc = ""
+            if lvl > 0 and pres_list:
+                if len(uniq_p) == 1:
+                    p_desc = f"一致：{uniq_p[0]} · "
+                else:
+                    counts = {k: pres_list.count(k) for k in uniq_p}
+                    p_desc = "分歧：" + "/".join(f"{k}×{c}" for k, c in counts.items()) + " · "
+            cons = f"{'≠' if diverge else '✓'} {p_desc}分差 {spread:.2f}"
+        out.append(f"| {_CN_NUM[lvl]}阶 · {order.name} | " + " | ".join(row_cells) + f" | {cons} |")
+    out.append("")
+
+    # 5. 各阶要点并排
+    out.append("## 各阶要点并排\n")
+    for lvl in range(5):
+        order = ORDER_BY_LEVEL[lvl]
+        out.append(f"### {_CN_NUM[lvl]}阶 · {order.name}\n")
+        for idx, j in enumerate(jobs):
+            tag = _LETTERS[idx] if idx < len(_LETTERS) else str(idx + 1)
+            slot = (j.get("orders") or {}).get(str(lvl))
+            head = f"#### [{tag}] {_model_display(j)}\n"
+            if not isinstance(slot, dict):
+                out.append(head + "_（本阶尚未生成）_\n")
+                continue
+            if slot.get("skipped") and not slot.get("current"):
+                reason = (slot.get("skipped") or {}).get("reason") or ""
+                out.append(head + f"> **○ 原文缺席**（严格分阶未调用模型）{('：' + reason) if reason else ''}\n")
+                continue
+            cur = slot.get("current") or {}
+            if lvl == 0:
+                thesis = cur.get("thesis") or ""
+                tags = " · ".join(x for x in (cur.get("medium"), cur.get("adler_kind"), cur.get("subject_domain")) if x)
+                out.append(head + (f"- 定位：{tags}\n" if tags else "") + f"- 主旨：{thesis}\n")
+            else:
+                pr = (cur.get("presence") or {}) if isinstance(cur.get("presence"), dict) else {}
+                plv = pr.get("level") or ""
+                p_line = f"- 在场判定：{PRESENCE_MARK.get(plv, '')} {plv}" + (f"（{pr.get('basis')}）" if pr.get("basis") else "") if plv else ""
+                summary = cur.get("summary") or ""
+                ext_n = len(cur.get("analyst_extensions") or [])
+                lines = [head.rstrip()]
+                if p_line:
+                    lines.append(p_line)
+                if summary:
+                    lines.append(f"- 要点：{summary}")
+                if ext_n:
+                    lines.append(f"- 分析者延伸：{ext_n} 项（非原文，见该模型完整报告）")
+                out.append("\n".join(lines) + "\n")
+
+    # 6. 综合摘要并排
+    out.append("## 综合摘要并排\n")
+    for idx, j in enumerate(jobs):
+        tag = _LETTERS[idx] if idx < len(_LETTERS) else str(idx + 1)
+        es = (j.get("synthesis") or {}).get("executive_summary") or "（综合尚未生成）"
+        out.append(f"### [{tag}] {_model_display(j)}\n\n{es}\n")
+
+    # 7. 跨模型反身深度改写（如有）
+    if isinstance(compare_rewrite, dict) and compare_rewrite.get("status") == "done" and isinstance(compare_rewrite.get("result"), dict):
+        from .rewrite import rewrite_to_markdown
+
+        rw_md = rewrite_to_markdown(compare_rewrite, orig_title=str(title), base_level=2, multi_model=True)
+        if rw_md:
+            out.append("\n" + rw_md.rstrip() + "\n")
+
+    # 8. 可选附带原文
+    if source_text:
+        out.append(f"\n## 原文（{len(source_text):,} 字符）\n\n{source_text}\n")
+
     return "\n".join(out)

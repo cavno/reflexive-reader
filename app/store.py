@@ -54,13 +54,17 @@ class JobStore:
         self.sources.mkdir(parents=True, exist_ok=True)
         self.digests = self.dir.parent / "digests"         # 长书分块摘要缓存（按内容指纹+切块规格去重）
         self.digests.mkdir(parents=True, exist_ok=True)
+        self.compares = self.dir.parent / "compares"       # 多模型对比的跨模型深度改写持久化目录
+        self.compares.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._index: dict[str, dict] = {}        # id -> 摘要
         self._stats: dict[str, tuple] = {}       # id -> (mtime_ns, size)，用于识别外部改动
         self._examples: dict[str, dict] = {}     # 内置示例（只读）
         self._live: dict[str, dict] = {}         # 运行中的任务常驻内存
+        self._live_compares: dict[str, dict] = {}  # 运行中的跨模型改写常驻内存
         self._cache: OrderedDict[str, dict] = OrderedDict()
         self._cancel: set[str] = set()
+        self._cancel_rewrites: set[str] = set()
         self._dir_mtime = 0
         self.migrated = self._migrate_legacy()
         self._load()
@@ -158,6 +162,14 @@ class JobStore:
                     cp = job.setdefault("checkpoint", {})
                     cp["interrupted"] = {"at": now(), "stage": prev_stage, "reason": "server_restart"}
                 dirty = True
+            rw = job.get("rewrite")
+            if isinstance(rw, dict) and rw.get("status") in LIVE:
+                rw["status"] = "error"
+                rw["stage"] = "改写中断"
+                rw["error"] = "服务重启时改写中断，请重新点击“深度改写”。"
+                rw["error_kind"] = "interrupted"
+                rw["updated_at"] = now()
+                dirty = True
             if dirty:
                 self._write(job)
                 stat = self._stat(path)
@@ -217,7 +229,8 @@ class JobStore:
         jid = job["id"]
         self._stats[jid] = self._stat(self.dir / f"{jid}.json")
         self._index[jid] = summarize(job)
-        if job.get("status") in LIVE:
+        rw_live = isinstance(job.get("rewrite"), dict) and job["rewrite"].get("status") in LIVE
+        if job.get("status") in LIVE or rw_live:
             self._live[jid] = job
         else:
             self._live.pop(jid, None)
@@ -491,6 +504,176 @@ class JobStore:
             self._live[job_id] = job
             self._save(job)
             return copy.deepcopy(job), "", 200
+
+    # ---------------------------------------------------------------- 深度改写（单模型 + 跨模型对比）
+    def cancel_rewrite(self, key: str) -> None:
+        self._cancel_rewrites.add(key)
+
+    def clear_cancel_rewrite(self, key: str) -> None:
+        self._cancel_rewrites.discard(key)
+
+    def is_rewrite_cancelled(self, key: str) -> bool:
+        return key in self._cancel_rewrites
+
+    def prepare_job_rewrite(self, job_id: str, *, provider: str, model: str,
+                            language: str = "", focus: str = "") -> tuple[dict | None, str, int]:
+        """原子地将单条剖析记录的 rewrite 置为 queued（保留已有 result/versions 以便中途失败不丢旧版）。"""
+        with self._lock:
+            job = self._full(job_id)
+            if not job:
+                return None, "记录不存在。", 404
+            if job.get("example"):
+                return None, "内置只读示例不能改写。", 400
+            if job.get("status") != "done" or not job.get("synthesis"):
+                return None, "剖析尚未全部完成，请等待完成后再改写。", 400
+            cur_rw = job.get("rewrite")
+            if isinstance(cur_rw, dict) and cur_rw.get("status") in LIVE:
+                return None, "深度改写正在进行中，请稍候。", 409
+            self._cancel_rewrites.discard(f"job:{job_id}")
+            rw = dict(cur_rw) if isinstance(cur_rw, dict) else {}
+            if isinstance(rw.get("result"), dict) and rw["result"].get("sections") and not rw.get("_prev_meta"):
+                rw["_prev_meta"] = {
+                    "finished_at": rw.get("finished_at") or rw.get("updated_at") or now(),
+                    "provider": rw.get("provider") or "",
+                    "model": rw.get("model") or "",
+                    "focus": rw.get("focus") or "",
+                    "usage": copy.deepcopy(rw.get("usage") or {}),
+                }
+            rw.update(
+                status="queued",
+                stage="排队中（等待空闲槽位）",
+                provider=provider,
+                model=model,
+                language=language,
+                focus=(focus or "").strip(),
+                error=None,
+                error_kind=None,
+                error_detail=None,
+                created_at=rw.get("created_at") or now(),
+                updated_at=now(),
+            )
+            job["rewrite"] = rw
+            job["updated_at"] = now()
+            self._live[job_id] = job
+            self._save(job)
+            return copy.deepcopy(rw), "", 200
+
+    @staticmethod
+    def compare_key(job_ids: list[str]) -> str:
+        norm = sorted({str(i).strip() for i in (job_ids or []) if str(i).strip()})
+        if not norm:
+            return ""
+        return hashlib.sha256(",".join(norm).encode("utf-8")).hexdigest()[:20]
+
+    @staticmethod
+    def _compare_key_ok(key: str) -> bool:
+        return bool(re.match(r"^[0-9a-f]{16,40}$", key or ""))
+
+    def _compare_path(self, key: str) -> Path | None:
+        return (self.compares / f"{key}.json") if self._compare_key_ok(key) else None
+
+    def _write_compare(self, key: str, data: dict) -> None:
+        path = self._compare_path(key)
+        if not path:
+            return
+        self.compares.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".{uuid.uuid4().hex[:6]}.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+
+    def get_compare_rewrite(self, cmp_key: str) -> dict | None:
+        if not self._compare_key_ok(cmp_key):
+            return None
+        with self._lock:
+            if cmp_key in self._live_compares:
+                return copy.deepcopy(self._live_compares[cmp_key])
+            path = self._compare_path(cmp_key)
+            if not path or not path.exists():
+                return None
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+            if not isinstance(data, dict):
+                return None
+            if data.get("status") in LIVE:
+                # 磁盘上仍为 running/queued 但不在本进程 _live_compares 中 → 说明服务曾重启中断
+                data["status"] = "error"
+                data["stage"] = "改写中断"
+                data["error"] = "服务重启时跨模型改写中断，请重新点击“跨模型深度改写”。"
+                data["error_kind"] = "interrupted"
+                data["updated_at"] = now()
+                try:
+                    self._write_compare(cmp_key, data)
+                except OSError:
+                    pass
+            return copy.deepcopy(data)
+
+    def prepare_compare_rewrite(
+        self,
+        cmp_key: str,
+        *,
+        job_ids: list[str],
+        doc_hash_val: str,
+        title: str,
+        provider: str,
+        model: str,
+        language: str,
+        focus: str = "",
+    ) -> tuple[dict | None, str, int]:
+        if not self._compare_key_ok(cmp_key):
+            return None, "无效的对比标识。", 400
+        with self._lock:
+            existing = self.get_compare_rewrite(cmp_key) or {}
+            if existing.get("status") in LIVE:
+                return None, "跨模型深度改写正在进行中，请稍候。", 409
+            self._cancel_rewrites.discard(f"cmp:{cmp_key}")
+            rw = dict(existing)
+            if isinstance(rw.get("result"), dict) and rw["result"].get("sections") and not rw.get("_prev_meta"):
+                rw["_prev_meta"] = {
+                    "finished_at": rw.get("finished_at") or rw.get("updated_at") or now(),
+                    "provider": rw.get("provider") or "",
+                    "model": rw.get("model") or "",
+                    "focus": rw.get("focus") or "",
+                    "source_models": copy.deepcopy(rw.get("source_models") or []),
+                    "usage": copy.deepcopy(rw.get("usage") or {}),
+                }
+            rw.update(
+                key=cmp_key,
+                job_ids=list(job_ids),
+                doc_hash=doc_hash_val,
+                title=title,
+                status="queued",
+                stage="排队中（等待空闲槽位）",
+                provider=provider,
+                model=model,
+                language=language,
+                focus=(focus or "").strip(),
+                error=None,
+                error_kind=None,
+                error_detail=None,
+                created_at=rw.get("created_at") or now(),
+                updated_at=now(),
+            )
+            self._live_compares[cmp_key] = rw
+            self._write_compare(cmp_key, rw)
+            return copy.deepcopy(rw), "", 200
+
+    def update_compare_rewrite(self, cmp_key: str, fn) -> dict | None:
+        if not self._compare_key_ok(cmp_key):
+            return None
+        with self._lock:
+            cur = self._live_compares.get(cmp_key)
+            if cur is None:
+                cur = self.get_compare_rewrite(cmp_key) or {"key": cmp_key}
+            fn(cur)
+            cur["updated_at"] = now()
+            self._write_compare(cmp_key, cur)
+            if cur.get("status") in LIVE:
+                self._live_compares[cmp_key] = cur
+            else:
+                self._live_compares.pop(cmp_key, None)
+            return copy.deepcopy(cur)
 
     # ---------------------------------------------------------------- 资料库整理
     def update_library(self, job_id: str, patch: dict) -> dict:

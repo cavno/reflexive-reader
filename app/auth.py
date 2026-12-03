@@ -459,7 +459,8 @@ _ALWAYS = [("GET", re.compile(r"^/(?:static/.*|favicon\.ico)?$")),
            ("GET", re.compile(r"^/api/session$")),
            ("POST", re.compile(r"^/api/(?:login|logout)$"))]
 _PUBLIC = [("GET", re.compile(r"^/api/(?:config|framework|jobs|export/pdf/status)$")),
-           ("GET", re.compile(r"^/api/jobs/[^/]+(?:/(?:markdown|json|datablock|text))?$")),
+           ("GET", re.compile(r"^/api/jobs/[^/]+(?:/(?:markdown|json|datablock|text|rewrite/markdown))?$")),
+           ("GET", re.compile(r"^/api/compare/(?:markdown|json|rewrite|rewrite/markdown)$")),
            ("POST", re.compile(r"^/api/export/pdf$"))]
 
 

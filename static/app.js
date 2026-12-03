@@ -109,7 +109,7 @@ function renderAccount() {
 function renderGuestIntro() {
   if (isAdmin() || $("#guest-intro")) return;
   $("#new-section").insertAdjacentHTML("afterend", `<div class="guest-intro admin-hide" id="guest-intro">
-    你正在以<b>访客</b>身份浏览：可以检索、阅读资料库中已公开的剖析报告，并导出 Markdown / JSON / HTML / PDF（导出不消耗任何模型额度）。
+    你正在以<b>访客</b>身份浏览：可以检索、阅读资料库中已公开的剖析报告，并导出 Markdown / JSON / HTML / PDF / Word（导出不消耗任何模型额度）。
     上传文件、选择模型、开始剖析需要管理员登录。</div>`);
 }
 
@@ -742,7 +742,8 @@ function header(job) {
         <a class="btn ghost small" href="/api/jobs/${job.id}/markdown${canSource() ? "?text=1" : ""}" id="dl-md" title="${canSource() ? "文末嵌入数据块（含原文，gzip 压缩），重新导入后可用其他模型重新剖析" : "文末嵌入数据块，可重新导入（不含原文）"}">导出 Markdown</a>
         <a class="btn ghost small" href="/api/jobs/${job.id}/json" id="dl-json" title="${canSource() ? "完整记录（含原文），可重新导入" : "完整剖析记录（不含原文），可重新导入"}">导出 JSON</a>
         ${!running ? `<button class="btn ghost small" id="exp-html" type="button" title="单文件、离线可读，内嵌数据块可重新导入">导出 HTML</button>
-        <button class="btn ghost small" id="exp-pdf" type="button" title="A4 排版，内容与页面一致">导出 PDF</button>` : ""}
+        <button class="btn ghost small" id="exp-pdf" type="button" title="A4 排版，内容与页面一致">导出 PDF</button>
+        <button class="btn ghost small" id="exp-docx" type="button" title="A4 精排 Word (.docx)，含目录大纲、彩色阶次卡片与高清图表，纯程序排版不耗额度">导出 Word</button>` : ""}
         ${showRwBtn ? `<button class="btn small rw-accent" id="rewrite-btn" type="button" title="在当前剖析模型下，结合五阶审计结论对论文进行超越原框架的深度改写">${rwLive ? "⏳ 深度改写中…" : rwDone ? "✦ 查看深度改写" : "✦ 深度改写"}</button>` : ""}
         ${sibN > 1 ? `<button class="btn ghost small" id="cmp-btn" type="button" title="同一原文在不同模型上的独立剖析">⇆ 对比 ${sibN} 个模型</button>` : ""}
         ${!running && isAdmin() ? `<button class="btn ghost small" id="rerun-btn" type="button" title="复用已保存的原文，用其他模型再剖析一次">用其他模型重新剖析</button>` : ""}
@@ -1990,7 +1991,8 @@ function renderCompare(jobs, rwInfo = null) {
         <a class="btn ghost small" href="/api/compare/markdown?ids=${qIds}${canSource() ? "&text=1" : ""}" id="cmp-dl-md" title="导出完整多模型对比 Markdown 报告（含一致与分歧、五阶矩阵、各阶并排与跨模型改写）">导出 Markdown</a>
         <a class="btn ghost small" href="/api/compare/json?ids=${qIds}${canSource() ? "&text=1" : ""}" id="cmp-dl-json" title="导出多模型对比完整结构化 JSON">导出 JSON</a>
         ${!anyRunning ? `<button class="btn ghost small" id="cmp-exp-html" type="button" title="单文件、离线可读的多模型对比 HTML 报告">导出 HTML</button>
-        <button class="btn ghost small" id="cmp-exp-pdf" type="button" title="A4 排版的多模型对比 PDF 报告">导出 PDF</button>` : ""}
+        <button class="btn ghost small" id="cmp-exp-pdf" type="button" title="A4 排版的多模型对比 PDF 报告">导出 PDF</button>
+        <button class="btn ghost small" id="cmp-exp-docx" type="button" title="A4 精排多模型对比 Word (.docx)（3 个及以上模型自动采用横向节展示宽矩阵），纯程序排版不耗额度">导出 Word</button>` : ""}
         ${isAdmin() && elig?.eligible ? `<button class="btn small rw-accent" id="cmp-rewrite-btn" type="button" title="综合多个对比模型的共识、分歧与反身批判，对论文进行超越原框架的深度改写">${rwLive ? "⏳ 跨模型改写中…" : rwDone ? "✦ 查看跨模型改写" : "✦ 跨模型深度改写"}</button>` : ""}
         ${isAdmin() ? `<button class="btn ghost small" id="cmp-rerun" type="button">＋ 再加模型剖析</button>` : ""}
         <a class="btn ghost small" href="#library">资料库</a>
@@ -2080,11 +2082,14 @@ async function exportDialog(job, kind) {
   const hasRw = job.rewrite?.status === "done" && job.rewrite?.result;
   const ps = kind === "pdf" ? await pdfStatus() : null;
   const note = kind === "html"
-    ? "单个 .html 文件，离线可读：内联样式、已渲染的图表（SVG）、目录；文末内嵌数据块，可在“资料库 → 导入”中还原为记录。"
-    : ps.available ? `由服务端排版生成：A4、页眉页码、书签目录${ps.cjk_fonts === false ? "（⚠ 服务器未检测到中文字体，中文可能显示为方块，见部署文档）" : ""}${isAdmin() ? "" : "。访客每小时可用服务端排版若干次，超过后自动改用浏览器打印"}。`
-      : `服务端未启用 PDF 引擎（${esc(ps.reason || "未安装")}），将改用浏览器打印：在打印对话框中选择“另存为 PDF”。`;
+    ? "单个 .html 文件，离线可读：内联样式、已渲染的图表（SVG）、目录；文末内嵌数据块，可在“资料库 → 导入”中还原为记录（纯本地导出，不消耗额度）。"
+    : kind === "docx"
+      ? "纯程序本地排版生成标准 Word (.docx)：A4、页眉页码、Word 导航大纲、彩色阶次卡片、规范表格与高清图表，可在 Word / WPS 中继续编辑（不调用 AI 模型、不消耗任何额度）。"
+      : ps.available ? `由服务端排版生成：A4、页眉页码、书签目录${ps.cjk_fonts === false ? "（⚠ 服务器未检测到中文字体，中文可能显示为方块，见部署文档）" : ""}${isAdmin() ? "" : "。访客每小时可用服务端排版若干次，超过后自动改用浏览器打印"}（纯程序排版，不消耗模型额度）。`
+        : `服务端未启用 PDF 引擎（${esc(ps.reason || "未安装")}），将改用浏览器打印：在打印对话框中选择“另存为 PDF”。`;
+  const titleMap = { html: "导出 HTML", pdf: "导出 PDF", docx: "导出 Word (.docx)" };
   const fd = await askDialog({
-    title: kind === "pdf" ? "导出 PDF" : "导出 HTML",
+    title: titleMap[kind] || "导出",
     body: `<p class="muted" style="font-size:12.5px">${note}</p>
       <p style="font-size:13px;margin:8px 0 4px">始终包含：报告头（来源、模型、指纹）、综合、零至四阶的最新版本（含原文在场判定、分析者扩展、证据、图表）。可选：</p>
       <div class="radios">
@@ -2093,7 +2098,7 @@ async function exportDialog(job, kind) {
           : `<label class="muted"><input type="checkbox" disabled> 附带原文——原文全文不对访客公开</label>`}
         <label><input type="checkbox" name="o" value="history" ${vers ? "checked" : "disabled"}> 各阶的历史版本（反身修订前的各版）${vers ? "" : "——本记录没有修订"}</label>
         <label><input type="checkbox" name="o" value="rounds" checked> 反身迭代时间线</label>
-        <label><input type="checkbox" name="o" value="events"> 运行日志</label>
+        ${isAdmin() ? `<label><input type="checkbox" name="o" value="events"> 运行日志</label>` : ""}
       </div>`,
     okText: "导出",
   });
@@ -2104,7 +2109,7 @@ async function exportDialog(job, kind) {
     source: o.has("source") && canSource(),
     history: o.has("history"),
     rounds: o.has("rounds"),
-    events: o.has("events"),
+    events: o.has("events") && isAdmin(),
   };
 }
 
@@ -2230,18 +2235,114 @@ async function exportPDF(job, btn) {
   });
 }
 
-// ------------------------------------------------------------------ 多模型对比导出 HTML / PDF
+// 离屏将 Mermaid SVG 光栅化为 2x 高清 PNG，用于 Word (.docx) 嵌图（不阻塞导出，失败自动忽略）
+async function svgToPngDataUrl(svg) {
+  try {
+    const vb = svg.viewBox?.baseVal;
+    const rect = svg.getBoundingClientRect();
+    const w = Math.ceil((vb && vb.width) || rect.width || 720);
+    const h = Math.ceil((vb && vb.height) || rect.height || 360);
+    if (!w || !h) return null;
+    const clone = svg.cloneNode(true);
+    clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    clone.setAttribute("width", String(w));
+    clone.setAttribute("height", String(h));
+    const xml = new XMLSerializer().serializeToString(clone);
+    const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`;
+    const img = await new Promise((resolve, reject) => {
+      const im = new Image();
+      const timer = setTimeout(() => reject(new Error("timeout")), 2500);
+      im.onload = () => { clearTimeout(timer); resolve(im); };
+      im.onerror = () => { clearTimeout(timer); reject(new Error("img")); };
+      im.src = dataUrl;
+    });
+    const scale = Math.min(2, 1800 / Math.max(w, h));
+    const cv = document.createElement("canvas");
+    cv.width = Math.max(1, Math.round(w * scale));
+    cv.height = Math.max(1, Math.round(h * scale));
+    const ctx = cv.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.scale(scale, scale);
+    ctx.drawImage(img, 0, 0, w, h);
+    return cv.toDataURL("image/png");
+  } catch {
+    return null;
+  }
+}
+
+async function collectDocxDiagrams(entries) {
+  const valid = (entries || []).filter((x) => x && x.html);
+  if (!valid.length) return {};
+  const host = document.createElement("div");
+  host.style.cssText = "position:absolute;left:-12000px;top:0;width:900px;visibility:hidden;";
+  host.innerHTML = valid.map((x) => `<div data-diag-key="${esc(x.key)}">${x.html}</div>`).join("");
+  document.body.appendChild(host);
+  const out = {};
+  try {
+    await runMermaid(host);
+    for (const box of $$("[data-diag-key]", host)) {
+      const svg = $("svg", box);
+      if (!svg) continue;
+      const png = await svgToPngDataUrl(svg);
+      if (png) out[box.dataset.diagKey] = png;
+    }
+  } catch { /* ignore */ } finally {
+    host.remove();
+  }
+  return out;
+}
+
+function jobDiagramEntries(job, prefix = "") {
+  const entries = [];
+  const o1 = job.orders?.["1"]?.current;
+  if (o1 && !isEmpty(o1.propositions) && !isEmpty(o1.arguments)) {
+    const h1 = argumentDiagram(o1.propositions, o1.arguments);
+    if (h1) entries.push({ key: `${prefix}1`, html: h1 });
+  }
+  const o2 = job.orders?.["2"]?.current;
+  if (o2 && !isEmpty(o2.causal_links)) {
+    const h2 = cldDiagram(o2.causal_links);
+    if (h2) entries.push({ key: `${prefix}2`, html: h2 });
+  }
+  return entries;
+}
+
+async function exportDocx(job, btn) {
+  const opt = await exportDialog(job, "docx");
+  if (!opt) return;
+  await busy(btn, "排版中…", async () => {
+    const diagrams = await collectDocxDiagrams(jobDiagramEntries(job));
+    const r = await fetch(`/api/jobs/${job.id}/docx`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...opt, diagrams }),
+    });
+    if (!r.ok) {
+      let msg = `HTTP ${r.status}`;
+      try { msg = (await r.json()).detail || msg; } catch { /* ignore */ }
+      throw new Error(msg);
+    }
+    downloadBlob(await r.blob(), `${safeName(reportTitle(job))}-五阶剖析.docx`);
+    toast("Word (.docx) 已导出。");
+  });
+}
+
+// ------------------------------------------------------------------ 多模型对比导出 HTML / PDF / Word
 async function compareExportDialog(jobs, rwInfo, kind) {
   const first = jobs[0] || {};
   const n = first.document?.char_count || 0;
   const hasRw = rwInfo?.rewrite?.status === "done" && rwInfo?.rewrite?.result;
   const ps = kind === "pdf" ? await pdfStatus() : null;
   const note = kind === "html"
-    ? "单个 .html 文件，离线可读：内联样式、目录、多模型对比矩阵与已渲染图表（SVG）。"
-    : ps.available ? `由服务端排版生成：A4、页眉页码、书签目录${ps.cjk_fonts === false ? "（⚠ 服务器未检测到中文字体，中文可能显示为方块，见部署文档）" : ""}${isAdmin() ? "" : "。访客每小时可用服务端排版若干次，超过后自动改用浏览器打印"}。`
-      : `服务端未启用 PDF 引擎（${esc(ps.reason || "未安装")}），将改用浏览器打印：在打印对话框中选择“另存为 PDF”。`;
+    ? "单个 .html 文件，离线可读：内联样式、目录、多模型对比矩阵与已渲染图表（SVG）（纯本地导出，不消耗额度）。"
+    : kind === "docx"
+      ? "纯程序本地排版生成标准 Word (.docx)：A4、页眉页码、导航大纲、多模型共识分歧与矩阵（3 个及以上模型自动采用 A4 横向节展示宽表格），可在 Word / WPS 中继续编辑（不调用 AI 模型、不消耗任何额度）。"
+      : ps.available ? `由服务端排版生成：A4、页眉页码、书签目录${ps.cjk_fonts === false ? "（⚠ 服务器未检测到中文字体，中文可能显示为方块，见部署文档）" : ""}${isAdmin() ? "" : "。访客每小时可用服务端排版若干次，超过后自动改用浏览器打印"}（纯程序排版，不消耗模型额度）。`
+        : `服务端未启用 PDF 引擎（${esc(ps.reason || "未安装")}），将改用浏览器打印：在打印对话框中选择“另存为 PDF”。`;
+  const titleMap = { html: "导出多模型对比 HTML", pdf: "导出多模型对比 PDF", docx: "导出多模型对比 Word (.docx)" };
   const fd = await askDialog({
-    title: kind === "pdf" ? "导出多模型对比 PDF" : "导出多模型对比 HTML",
+    title: titleMap[kind] || "导出多模型对比",
     body: `<p class="muted" style="font-size:12.5px">${note}</p>
       <p style="font-size:13px;margin:8px 0 4px">始终包含：对比模型概览、一致与分歧、阶次结构判定、五阶在场与强度矩阵、各阶要点并排、综合摘要并排。可选：</p>
       <div class="radios">
@@ -2366,6 +2467,30 @@ async function exportComparePDF(jobs, rwInfo, btn) {
     }
     printViaIframe(html);
     toast("已打开打印对话框：目标选“另存为 PDF”，并勾选“背景图形”，即可得到与页面一致的 PDF。", 10000);
+  });
+}
+
+async function exportCompareDocx(jobs, rwInfo, btn) {
+  const opt = await compareExportDialog(jobs, rwInfo, "docx");
+  if (!opt) return;
+  await busy(btn, "排版中…", async () => {
+    let diagrams = {};
+    if (opt.details) {
+      const entries = jobs.flatMap((j) => jobDiagramEntries(j, `${j.id}:`));
+      diagrams = await collectDocxDiagrams(entries);
+    }
+    const r = await fetch("/api/compare/docx", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ids: jobs.map((j) => j.id), ...opt, diagrams }),
+    });
+    if (!r.ok) {
+      let msg = `HTTP ${r.status}`;
+      try { msg = (await r.json()).detail || msg; } catch { /* ignore */ }
+      throw new Error(msg);
+    }
+    downloadBlob(await r.blob(), `${safeName(compareTitle(jobs))}-多模型对比.docx`);
+    toast("多模型对比 Word (.docx) 已导出。");
   });
 }
 
@@ -2563,8 +2688,10 @@ document.addEventListener("click", async (e) => {
   if (e.target.id === "cmp-rerun") { const j = S.cmp?.jobs?.[0]; if (j) { try { await rerunDialog(j); } catch (err) { alert(err.message); } } return; }
   if (e.target.id === "exp-html") { try { await exportHTML(S.job, e.target); } catch (err) { alert(`导出失败：${err.message}`); } return; }
   if (e.target.id === "exp-pdf") { try { await exportPDF(S.job, e.target); } catch (err) { alert(`导出失败：${err.message}`); } return; }
+  if (e.target.id === "exp-docx") { try { await exportDocx(S.job, e.target); } catch (err) { alert(`导出失败：${err.message}`); } return; }
   if (e.target.id === "cmp-exp-html") { if (S.cmp?.jobs?.length) { try { await exportCompareHTML(S.cmp.jobs, S.cmp.rwInfo, e.target); } catch (err) { alert(`导出失败：${err.message}`); } } return; }
   if (e.target.id === "cmp-exp-pdf") { if (S.cmp?.jobs?.length) { try { await exportComparePDF(S.cmp.jobs, S.cmp.rwInfo, e.target); } catch (err) { alert(`导出失败：${err.message}`); } } return; }
+  if (e.target.id === "cmp-exp-docx") { if (S.cmp?.jobs?.length) { try { await exportCompareDocx(S.cmp.jobs, S.cmp.rwInfo, e.target); } catch (err) { alert(`导出失败：${err.message}`); } } return; }
   if (e.target.id === "rewrite-btn") {
     if (S.job?.rewrite && ["queued", "running", "done"].includes(S.job.rewrite.status)) {
       S.tab = "rewrite"; await renderJob(false);

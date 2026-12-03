@@ -1,6 +1,7 @@
 """FastAPI 入口。"""
 from __future__ import annotations
 
+import base64
 import json
 import re
 import time
@@ -15,6 +16,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .config import CLI_PROVIDERS, ROOT, _normalize_provider, settings
 from . import auth, export_pdf, health, runtime
+from .export_docx import compare_to_docx, job_to_docx
 from .ingest import Document, IngestError, parse_file, parse_pasted, parse_url
 from .labels import LABELS
 from .library import FORMAT_LABELS, LibraryError, doc_hash, markdown_data_block, parse_import
@@ -565,6 +567,113 @@ def job_json(request: Request, job_id: str, text: int = 1) -> JSONResponse:
     return JSONResponse(job, headers={"Content-Disposition": f'attachment; filename="{job_id}.json"'})
 
 
+_DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def _decode_diagrams(raw: dict[str, str] | None) -> dict[str, bytes]:
+    """校验并解码浏览器端随 Word 导出附带的 Mermaid 图表 PNG（最多 16 张，单张 ≤ 2.5 MB）。"""
+    out: dict[str, bytes] = {}
+    if not isinstance(raw, dict):
+        return out
+    for k, val in list(raw.items())[:16]:
+        if not isinstance(val, str):
+            continue
+        s = val.strip()
+        if s.startswith("data:image/png;base64,"):
+            s = s.split(",", 1)[1]
+        if not s or len(s) > 3_500_000:
+            continue
+        try:
+            data = base64.b64decode(s, validate=True)
+        except Exception:  # noqa: BLE001
+            continue
+        if len(data) <= 2_500_000 and data.startswith(b"\x89PNG\r\n\x1a\n"):
+            out[str(k)[:64]] = data
+    return out
+
+
+class JobDocxRequest(BaseModel):
+    rewrite: bool = True
+    source: bool = False
+    history: bool = False
+    rounds: bool = True
+    events: bool = False
+    diagrams: dict[str, str] = {}
+
+
+async def _render_job_docx_response(
+    request: Request,
+    job_id: str,
+    *,
+    include_rewrite: bool,
+    include_source: bool,
+    include_history: bool,
+    include_rounds: bool,
+    include_events: bool,
+    diagrams: dict[str, bytes] | None = None,
+) -> Response:
+    job = _job_for(request, job_id, effective=False)
+    src = _source_for(request, job_id) if include_source else None
+    ev_flag = bool(include_events) and auth.is_admin(request)
+    data = await run_in_threadpool(
+        job_to_docx,
+        job,
+        include_rewrite=include_rewrite,
+        include_history=include_history,
+        include_rounds=include_rounds,
+        include_events=ev_flag,
+        source_text=src,
+        diagrams=diagrams,
+    )
+    d = job.get("document") or {}
+    o0 = ((job.get("orders") or {}).get("0") or {}).get("current") or {}
+    title = str((job.get("library") or {}).get("title") or o0.get("title") or d.get("title") or job_id)
+    fname = _safe_dl_name(title, "-五阶剖析.docx", "report")
+    return Response(
+        content=data,
+        media_type=_DOCX_MIME,
+        headers={"Content-Disposition": _disposition(fname, "report.docx")},
+    )
+
+
+@app.get("/api/jobs/{job_id}/docx")
+async def job_docx_get(
+    request: Request,
+    job_id: str,
+    rewrite: int = 1,
+    source: int = 0,
+    history: int = 0,
+    rounds: int = 1,
+    events: int = 0,
+) -> Response:
+    """将单篇五阶剖析报告精排导出为 Word (.docx)（纯本地程序排版，不调用模型、不消耗额度）。"""
+    return await _render_job_docx_response(
+        request,
+        job_id,
+        include_rewrite=bool(rewrite),
+        include_source=bool(source),
+        include_history=bool(history),
+        include_rounds=bool(rounds),
+        include_events=bool(events),
+    )
+
+
+@app.post("/api/jobs/{job_id}/docx")
+async def job_docx_post(request: Request, job_id: str, req: JobDocxRequest | None = None) -> Response:
+    """网页端导出 Word (.docx)（支持勾选导出版块及嵌入前端离屏渲染的高清 Mermaid 图表 PNG）。"""
+    req = req or JobDocxRequest()
+    return await _render_job_docx_response(
+        request,
+        job_id,
+        include_rewrite=req.rewrite,
+        include_source=req.source,
+        include_history=req.history,
+        include_rounds=req.rounds,
+        include_events=req.events,
+        diagrams=_decode_diagrams(req.diagrams),
+    )
+
+
 @app.get("/api/jobs/{job_id}/datablock")
 def job_datablock(request: Request, job_id: str, text: int = 0) -> PlainTextResponse:
     """HTML 导出用：可重新导入的数据块（text=1 时附带原文；访客仅在 PUBLIC_SOURCE_TEXT=1 时附带）。"""
@@ -723,6 +832,77 @@ def compare_json(request: Request, ids: str = "", text: int = 0) -> JSONResponse
             payload["source_text"] = src
     fname = _safe_dl_name(_compare_title(jobs), "-多模型对比.json", "compare")
     return JSONResponse(payload, headers={"Content-Disposition": _disposition(fname, "compare.json")})
+
+
+class CompareDocxRequest(BaseModel):
+    ids: list[str]
+    rewrite: bool = True
+    details: bool = False
+    source: bool = False
+    diagrams: dict[str, str] = {}
+
+
+async def _render_compare_docx_response(
+    request: Request,
+    raw_ids: str | list[str],
+    *,
+    include_rewrite: bool,
+    include_details: bool,
+    include_source: bool,
+    diagrams: dict[str, bytes] | None = None,
+) -> Response:
+    jobs = _load_compare_jobs(request, raw_ids, effective=False)
+    cmp_key = store.compare_key([j["id"] for j in jobs])
+    cmp_rw = store.get_compare_rewrite(cmp_key)
+    if not auth.is_admin(request):
+        cmp_rw = _sanitize_rewrite_for_guest(cmp_rw)
+    src = _compare_source(request, jobs) if include_source else None
+    data = await run_in_threadpool(
+        compare_to_docx,
+        jobs,
+        compare_rewrite=cmp_rw,
+        include_rewrite=include_rewrite,
+        include_details=include_details,
+        source_text=src,
+        diagrams=diagrams,
+    )
+    fname = _safe_dl_name(_compare_title(jobs), "-多模型对比.docx", "compare")
+    return Response(
+        content=data,
+        media_type=_DOCX_MIME,
+        headers={"Content-Disposition": _disposition(fname, "compare.docx")},
+    )
+
+
+@app.get("/api/compare/docx")
+async def compare_docx_get(
+    request: Request,
+    ids: str = "",
+    rewrite: int = 1,
+    details: int = 0,
+    source: int = 0,
+) -> Response:
+    """将多模型对比报告精排导出为 Word (.docx)（纯本地程序排版，不调用模型、不消耗额度）。"""
+    return await _render_compare_docx_response(
+        request,
+        ids,
+        include_rewrite=bool(rewrite),
+        include_details=bool(details),
+        include_source=bool(source),
+    )
+
+
+@app.post("/api/compare/docx")
+async def compare_docx_post(request: Request, req: CompareDocxRequest) -> Response:
+    """网页端导出多模型对比 Word (.docx)（支持勾选项与高清图表嵌入）。"""
+    return await _render_compare_docx_response(
+        request,
+        req.ids,
+        include_rewrite=req.rewrite,
+        include_details=req.details,
+        include_source=req.source,
+        diagrams=_decode_diagrams(req.diagrams),
+    )
 
 
 @app.get("/api/compare/rewrite")

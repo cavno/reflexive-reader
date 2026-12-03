@@ -43,8 +43,15 @@ async def access_control(request: Request, call_next):
         msg = "需要管理员登录。" if settings.public_access else "本站未对访客开放，请先登录。"
         return JSONResponse({"detail": msg, "login": True}, status_code=401)
     response = await call_next(request)
-    if request.url.path.startswith("/api/"):
+    path = request.url.path
+    if path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-store")  # 不同角色看到的内容不同，禁止缓存
+    elif path in ("/", "/index.html") or path.startswith("/static/"):
+        if path.startswith("/static/vendor/"):
+            response.headers.setdefault("Cache-Control", "public, max-age=604800")
+        else:
+            # 走 ETag / Last-Modified 协商（未变返 304），避免更新后浏览器启发式缓存旧版 app.js / style.css
+            response.headers.setdefault("Cache-Control", "no-cache")
     return response
 
 

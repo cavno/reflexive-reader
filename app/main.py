@@ -5,6 +5,7 @@ import json
 import re
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
@@ -18,8 +19,9 @@ from .ingest import Document, IngestError, parse_file, parse_pasted, parse_url
 from .labels import LABELS
 from .library import FORMAT_LABELS, LibraryError, doc_hash, markdown_data_block, parse_import
 from .pipeline import framework_public, summarize_checkpoint
-from .report_md import job_to_markdown
-from .runner import submit
+from .report_md import compare_to_markdown, compute_compare_findings, job_to_markdown
+from .rewrite import check_compare_rewrite_eligibility, check_rewrite_eligibility, rewrite_to_markdown
+from .runner import submit, submit_compare_rewrite, submit_job_rewrite
 from .store import store
 
 app = FastAPI(title="五阶反身阅读器 Reflexive Reader")
@@ -405,6 +407,23 @@ def export_pdf_endpoint(request: Request, req: PdfRequest) -> Response:
                     headers={"Content-Disposition": f"attachment; filename=\"report.pdf\"; filename*=UTF-8''{quote(name)}"})
 
 
+def _safe_dl_name(title: str, suffix: str, fallback: str = "report") -> str:
+    base = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", (title or "").strip()).strip(" .")[:100] or fallback
+    return f"{base}{suffix}"
+
+
+def _disposition(filename: str, ascii_fallback: str) -> str:
+    return f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{quote(filename)}'
+
+
+def _sanitize_rewrite_for_guest(rw: dict | None) -> dict | None:
+    """访客只能看到已完成的改写结果，且不暴露内部错误详情与提示词细节。"""
+    if not isinstance(rw, dict) or rw.get("status") != "done" or not isinstance(rw.get("result"), dict):
+        return None
+    out = {k: v for k, v in rw.items() if k not in ("error", "error_kind", "error_detail") and not str(k).startswith("_")}
+    return out
+
+
 # ---------------------------------------------------------------- 读取记录（访客只能看到“已完成且访客可见”的记录）
 def _guest_view(job: dict) -> dict:
     """访客看到的记录：去掉运行日志、错误详情、断点状态、管理员备注与可见性设置；原文不公开时连同摘录一并去掉。"""
@@ -415,6 +434,12 @@ def _guest_view(job: dict) -> dict:
         job["library"] = {k: v for k, v in job["library"].items() if k != "note"}
     if not settings.public_source_text and isinstance(job.get("document"), dict):
         job["document"] = {k: v for k, v in job["document"].items() if k != "excerpt"}
+    if "rewrite" in job:
+        san = _sanitize_rewrite_for_guest(job.get("rewrite"))
+        if san is None:
+            job.pop("rewrite", None)
+        else:
+            job["rewrite"] = san
     return job
 
 
@@ -457,8 +482,10 @@ def list_jobs(request: Request) -> list[dict]:
 def get_job(request: Request, job_id: str) -> dict:
     job = _job_for(request, job_id)
     if auth.is_admin(request):
-        job["has_source"] = store.has_text(job_id)  # 是否能“用其他模型重新剖析 / 从断点继续”
+        has_src = store.has_text(job_id)
+        job["has_source"] = has_src  # 是否能“用其他模型重新剖析 / 从断点继续 / 深度改写”
         job["resume_info"] = summarize_checkpoint(job)
+        job["rewrite_eligibility"] = check_rewrite_eligibility(job, has_source=has_src)
     return job
 
 
@@ -547,6 +574,255 @@ def job_text(request: Request, job_id: str) -> PlainTextResponse:
     if text is None:
         raise HTTPException(404, "原文不存在。")
     return PlainTextResponse(text)
+
+
+# ---------------------------------------------------------------- 论文深度反身改写（单模型）
+class RewriteRequest(BaseModel):
+    focus: str = ""
+
+
+@app.post("/api/jobs/{job_id}/rewrite")
+def start_job_rewrite(job_id: str, req: RewriteRequest | None = None) -> dict:
+    """在剖析任务全部完成后，使用该任务原本的剖析模型基于五阶审计结论深度改写原论文（书籍等自动拒绝）。"""
+    req = req or RewriteRequest()
+    job = store.get(job_id)
+    if not job:
+        raise HTTPException(404, "记录不存在。")
+    elig = check_rewrite_eligibility(job, has_source=store.has_text(job_id))
+    if not elig["eligible"]:
+        raise HTTPException(400, elig["reason"] or "该记录不满足深度改写条件。")
+    opts = job.get("options") or {}
+    provider = _normalize_provider(str(opts.get("provider") or "")) or settings.provider
+    model = str(opts.get("model") or "").strip() or settings.model_for(provider)
+    cfg_err = settings.config_error_for(provider)
+    if cfg_err:
+        raise HTTPException(400, f"原剖析模型所属服务商未就绪：{cfg_err}")
+    language = str(opts.get("language") or settings.output_language)
+    rw, err_msg, code = store.prepare_job_rewrite(
+        job_id, provider=provider, model=model, language=language, focus=(req.focus or "")[:1500],
+    )
+    if not rw:
+        raise HTTPException(code, err_msg)
+    submit_job_rewrite(job_id, provider, focus=(req.focus or "")[:1500])
+    return {"ok": True, "job_id": job_id, "provider": provider, "model": model, "rewrite": rw}
+
+
+@app.post("/api/jobs/{job_id}/rewrite/cancel")
+def cancel_job_rewrite(job_id: str) -> dict:
+    store.cancel_rewrite(f"job:{job_id}")
+    return {"ok": True}
+
+
+@app.get("/api/jobs/{job_id}/rewrite/markdown")
+def job_rewrite_markdown(request: Request, job_id: str) -> PlainTextResponse:
+    """单独导出该记录的深度改写论文（干净 Markdown）。"""
+    job = _job_for(request, job_id, effective=False)
+    rw = job.get("rewrite")
+    if not isinstance(rw, dict) or rw.get("status") != "done" or not isinstance(rw.get("result"), dict):
+        raise HTTPException(404, "该记录尚未生成已完成的深度改写稿。")
+    d = job.get("document") or {}
+    o0 = ((job.get("orders") or {}).get("0") or {}).get("current") or {}
+    orig_title = (job.get("library") or {}).get("title") or o0.get("title") or d.get("title") or job_id
+    md = rewrite_to_markdown(rw, orig_title=str(orig_title), base_level=1, multi_model=False)
+    rw_title = str((rw.get("result") or {}).get("rewritten_title") or orig_title)
+    fname = _safe_dl_name(rw_title, "-深度改写.md", "rewrite")
+    return PlainTextResponse(md, media_type="text/markdown; charset=utf-8",
+                             headers={"Content-Disposition": _disposition(fname, "rewrite.md")})
+
+
+# ---------------------------------------------------------------- 多模型对比导出 & 跨模型辩证改写
+def _parse_compare_ids(raw_ids: str | list[str]) -> list[str]:
+    if isinstance(raw_ids, str):
+        items = [x.strip() for x in raw_ids.split(",")]
+    else:
+        items = [str(x).strip() for x in (raw_ids or [])]
+    out: list[str] = []
+    for x in items:
+        if x and x not in out:
+            out.append(x)
+    return out[:12]
+
+
+def _load_compare_jobs(request: Request, raw_ids: str | list[str], *, effective: bool = False) -> list[dict]:
+    ids = _parse_compare_ids(raw_ids)
+    if not ids:
+        raise HTTPException(400, "请指定要对比的记录 ID（ids）。")
+    jobs = [_job_for(request, jid, effective=effective) for jid in ids]
+    jobs.sort(key=lambda j: j.get("created_at") or 0)
+    return jobs
+
+
+def _compare_title(jobs: list[dict]) -> str:
+    first = jobs[0] if jobs else {}
+    d = first.get("document") or {}
+    o0 = ((first.get("orders") or {}).get("0") or {}).get("current") or {}
+    return str((first.get("library") or {}).get("title") or o0.get("title") or d.get("title") or "多模型对比")
+
+
+def _compare_source(request: Request, jobs: list[dict]) -> str | None:
+    if not auth.can_view_source(request):
+        return None
+    for j in jobs:
+        t = store.read_text(j["id"])
+        if t:
+            return t
+    return None
+
+
+@app.get("/api/compare/markdown")
+def compare_markdown(request: Request, ids: str = "", text: int = 0) -> PlainTextResponse:
+    jobs = _load_compare_jobs(request, ids, effective=False)
+    cmp_key = store.compare_key([j["id"] for j in jobs])
+    cmp_rw = store.get_compare_rewrite(cmp_key)
+    if not auth.is_admin(request):
+        cmp_rw = _sanitize_rewrite_for_guest(cmp_rw)
+    src = _compare_source(request, jobs) if text else None
+    md = compare_to_markdown(jobs, compare_rewrite=cmp_rw, source_text=src)
+    fname = _safe_dl_name(_compare_title(jobs), "-多模型对比.md", "compare")
+    return PlainTextResponse(md, media_type="text/markdown; charset=utf-8",
+                             headers={"Content-Disposition": _disposition(fname, "compare.md")})
+
+
+@app.get("/api/compare/json")
+def compare_json(request: Request, ids: str = "", text: int = 0) -> JSONResponse:
+    jobs = _load_compare_jobs(request, ids, effective=False)
+    clean_jobs = []
+    for j in jobs:
+        jc = dict(j)
+        jc.pop("example", None)
+        clean_jobs.append(jc)
+    cmp_key = store.compare_key([j["id"] for j in jobs])
+    cmp_rw = store.get_compare_rewrite(cmp_key)
+    if not auth.is_admin(request):
+        cmp_rw = _sanitize_rewrite_for_guest(cmp_rw)
+    first_doc = jobs[0].get("document") or {}
+    h0 = str(first_doc.get("doc_hash") or "")
+    payload: dict = {
+        "kind": "reflexive-reader-comparison",
+        "version": 1,
+        "exported_at": round(time.time(), 3),
+        "title": _compare_title(jobs),
+        "doc_hash": h0,
+        "same_document": bool(h0) and all(str((j.get("document") or {}).get("doc_hash") or "") == h0 for j in jobs),
+        "compare_key": cmp_key,
+        "findings": compute_compare_findings(jobs),
+        "jobs": clean_jobs,
+    }
+    if isinstance(cmp_rw, dict) and cmp_rw.get("status") == "done":
+        payload["compare_rewrite"] = cmp_rw
+    if text:
+        src = _compare_source(request, jobs)
+        if src is not None:
+            payload["source_text"] = src
+    fname = _safe_dl_name(_compare_title(jobs), "-多模型对比.json", "compare")
+    return JSONResponse(payload, headers={"Content-Disposition": _disposition(fname, "compare.json")})
+
+
+@app.get("/api/compare/rewrite")
+def get_compare_rewrite(request: Request, ids: str = "") -> dict:
+    jobs = _load_compare_jobs(request, ids, effective=False)
+    cmp_key = store.compare_key([j["id"] for j in jobs])
+    has_src = any(store.has_text(j["id"]) for j in jobs)
+    elig = check_compare_rewrite_eligibility(jobs, has_source=has_src)
+    rw = store.get_compare_rewrite(cmp_key)
+    if not auth.is_admin(request):
+        rw = _sanitize_rewrite_for_guest(rw)
+    return {"compare_key": cmp_key, "eligibility": elig, "rewrite": rw}
+
+
+class CompareRewriteRequest(BaseModel):
+    ids: list[str]
+    provider: str = ""
+    model: str = ""
+    focus: str = ""
+
+
+@app.post("/api/compare/rewrite")
+def start_compare_rewrite(req: CompareRewriteRequest) -> dict:
+    """结合当前多个对比模型的共识与分歧进行跨模型辩证深度改写（仅面向论文/文章类，书籍自动拒绝）。"""
+    ids = _parse_compare_ids(req.ids)
+    if len(ids) < 2:
+        raise HTTPException(400, "跨模型深度改写至少需要 2 条对比记录。")
+    jobs = []
+    for jid in ids:
+        j = store.get(jid)
+        if not j:
+            raise HTTPException(404, f"记录 {jid} 不存在。")
+        jobs.append(j)
+    jobs.sort(key=lambda j: j.get("created_at") or 0)
+    has_src = any(store.has_text(j["id"]) for j in jobs)
+    elig = check_compare_rewrite_eligibility(jobs, has_source=has_src)
+    if not elig["eligible"]:
+        raise HTTPException(400, elig["reason"] or "当前对比组不满足跨模型深度改写条件。")
+
+    done_jobs = [j for j in jobs if j.get("status") == "done" and j.get("synthesis")]
+    if (req.provider or "").strip():
+        provider = _pick_provider(req.provider)
+        model = (req.model or "").strip() or settings.model_for(provider)
+    else:
+        # 默认选用对比组内第一个已就绪的剖析模型
+        picked = None
+        for j in done_jobs:
+            opts = j.get("options") or {}
+            cand_p = _normalize_provider(str(opts.get("provider") or ""))
+            if cand_p and not settings.config_error_for(cand_p):
+                picked = (cand_p, str(opts.get("model") or "").strip() or settings.model_for(cand_p))
+                break
+        if picked:
+            provider, model = picked
+        else:
+            provider = _pick_provider(settings.provider)
+            model = settings.model_for(provider)
+
+    cmp_key = store.compare_key([j["id"] for j in jobs])
+    language = str((done_jobs[0].get("options") or {}).get("language") or settings.output_language)
+    first_hash = str((jobs[0].get("document") or {}).get("doc_hash") or "")
+    rw, err_msg, code = store.prepare_compare_rewrite(
+        cmp_key,
+        job_ids=[j["id"] for j in jobs],
+        doc_hash_val=first_hash,
+        title=_compare_title(jobs),
+        provider=provider,
+        model=model,
+        language=language,
+        focus=(req.focus or "")[:1500],
+    )
+    if not rw:
+        raise HTTPException(code, err_msg)
+    submit_compare_rewrite(cmp_key, [j["id"] for j in jobs], provider, model, focus=(req.focus or "")[:1500])
+    return {"ok": True, "compare_key": cmp_key, "provider": provider, "model": model, "rewrite": rw}
+
+
+class CompareCancelRequest(BaseModel):
+    ids: list[str] = []
+    compare_key: str = ""
+
+
+@app.post("/api/compare/rewrite/cancel")
+def cancel_compare_rewrite(req: CompareCancelRequest) -> dict:
+    key = (req.compare_key or "").strip() or store.compare_key(_parse_compare_ids(req.ids))
+    if not key:
+        raise HTTPException(400, "缺少 compare_key 或 ids。")
+    store.cancel_rewrite(f"cmp:{key}")
+    return {"ok": True}
+
+
+@app.get("/api/compare/rewrite/markdown")
+def compare_rewrite_markdown(request: Request, ids: str = "") -> PlainTextResponse:
+    """单独导出多模型对比的跨模型深度改写论文（干净 Markdown）。"""
+    jobs = _load_compare_jobs(request, ids, effective=False)
+    cmp_key = store.compare_key([j["id"] for j in jobs])
+    rw = store.get_compare_rewrite(cmp_key)
+    if not auth.is_admin(request):
+        rw = _sanitize_rewrite_for_guest(rw)
+    if not isinstance(rw, dict) or rw.get("status") != "done" or not isinstance(rw.get("result"), dict):
+        raise HTTPException(404, "该对比组尚未生成已完成的跨模型深度改写稿。")
+    orig_title = _compare_title(jobs)
+    md = rewrite_to_markdown(rw, orig_title=orig_title, base_level=1, multi_model=True)
+    rw_title = str((rw.get("result") or {}).get("rewritten_title") or orig_title)
+    fname = _safe_dl_name(rw_title, "-跨模型深度改写.md", "compare-rewrite")
+    return PlainTextResponse(md, media_type="text/markdown; charset=utf-8",
+                             headers={"Content-Disposition": _disposition(fname, "compare-rewrite.md")})
 
 
 # ---------------------------------------------------------------- 资料库

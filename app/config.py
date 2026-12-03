@@ -395,6 +395,8 @@ class Settings:
     # 原文不超过该字符数时整篇送入模型（并启用 prompt caching）；超过则先做分块摘要。
     max_direct_chars: int = field(default_factory=lambda: _int("MAX_DIRECT_CHARS", 240_000))
     chunk_chars: int = field(default_factory=lambda: _int("CHUNK_CHARS", 60_000))
+    # 深度改写仅面向论文/文章类文本，不面向书籍；超过该字符数按书籍体量不提供改写（零阶明确判为“学术论文”时自动放宽至 120,000 字符）
+    rewrite_max_chars: int = field(default_factory=lambda: max(5_000, _int("REWRITE_MAX_CHARS", 80_000)))
     max_upload_mb: int = field(default_factory=lambda: _int("MAX_UPLOAD_MB", 80))
     # 资料库导入（备份 ZIP 可能包含很多本书的原文）的单文件上限
     max_import_mb: int = field(default_factory=lambda: _int("MAX_IMPORT_MB", 1024))

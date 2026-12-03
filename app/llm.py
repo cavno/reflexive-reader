@@ -668,12 +668,14 @@ class FakeClient:
         self.usage = {"calls": 0}
         self._reflex_round = 0
 
-    def call_tool(self, *, tool_name: str, schema: dict, prompt: str = "", **_: Any) -> dict:
+    def call_tool(self, *, tool_name: str, schema: dict, prompt: str = "", document: str | None = None, **_: Any) -> dict:
         self.usage["calls"] += 1
         if self.model.startswith("sim-"):
             _simulate_failure(self, self.model[4:])
         out = _fake_from_schema(schema, tool_name)
         if tool_name == "order_0_genre" and isinstance(out.get("order_profile"), dict):
+            # 短/中篇文本默认归为“学术论文”，超长书稿（>80,000 字符）归为“书籍”
+            out["medium"] = "书籍" if len(document or "") > 80_000 else "学术论文"
             # 模拟“原文没有那么多阶”：第三阶缺席（覆盖严格分阶的跳过路径），第二阶隐性
             o3 = out["order_profile"].get("o3") or {}
             o3.update(presence="缺席", score=0.0, quotes=[], rationale="原文没有讨论按误差修订规则的机制。")
@@ -699,6 +701,47 @@ class FakeClient:
                 {"from": "交通需求", "to": "拥堵", "polarity": "+", "delay": "none", "note": ""},
                 {"from": "拥堵", "to": "出行成本", "polarity": "+", "delay": "none", "note": ""},
             ]
+        if tool_name == "reflexive_rewrite":
+            is_multi = "<multi_model_audit>" in (prompt or "")
+            out.update(
+                rewritten_title="从局部均衡到反身治理：问题重框与动态学习机制的升维重构",
+                rewritten_subtitle="基于多模型辩证审计的框架跃迁" if is_multi else "基于五阶反身审计的框架跃迁",
+                abstract=(
+                    "原文本在闭合前提内给出了局部有效的解释，但默认固定了单一目标函数并忽视了反馈时滞与观察者效应。"
+                    "本文通过不变量上移，将原论题重新锚定在“生成机制—误差学习—反身目标”三层耦合框架中，"
+                    "在不编造任何外部实证的前提下，明晰原有结论的成立边界并给出可证伪的新命题。"
+                ),
+                transcendence_thesis=(
+                    "本改写稿不再停留于原文默认的目标设定，而是把“为何以此为目标、谁定义问题、指标如何反塑行为”纳入核心变量；"
+                    "原文的局部论证被保留为低阶特例，同时嵌入动态反馈回路与防异化护栏，实现从线性归因到反身系统观的认知跃迁。"
+                ),
+                multi_model_reconciliation=[
+                    {
+                        "topic": "高阶机制在场与边界判定",
+                        "kind": "跨模型分歧",
+                        "models_positions": "各参与模型对高阶隐性/显性边界存在权重差异",
+                        "resolution": "回归原文引文核验，将原文明示的局部因果与分析者补全的反馈闭环分栏重锚。",
+                    }
+                ] if is_multi else [],
+                sections=[
+                    {
+                        "heading": "一、问题的重新锚定：从静态归因到反身目标",
+                        "role": "问题重框",
+                        "content": "原文本将研究问题限定在既定指标的优化区间之内，因而隐含地排除了目标定义权与利益分配问题。\n\n通过将不变量上移至框架层，我们可以清晰看到原论断仅在短期静态约束下成立；一旦引入长期制度反馈，原问题必须重框为多主体动态博弈中的可达性与韧性治理。",
+                    },
+                    {
+                        "heading": "二、动态生成回路、误差学习与护栏设计",
+                        "role": "机制与学习闭环",
+                        "content": "在二阶生成层面，短期干预通过降低边际成本诱发内生需求，经由时滞抵消初始收益。\n\n在三阶学习层面，必须以可观测误差信号驱动规则周期性修订，并设置防止古德哈特异化的多元护栏指标；以上机制属于基于原文的理论推演，需由后续实证检验。",
+                    },
+                    {
+                        "heading": "三、反身边界：本重构框架的局限与开放张力",
+                        "role": "反身边界与结语",
+                        "content": "任何升维框架同样携带自身的观察者位置与价值权衡。本改写稿保留了原文经得起检验的经验内核，并将无法在文本内闭合的价值排序明确交还给公共与学术讨论。",
+                    },
+                ],
+                epistemic_constraints_check="已严格核查：未编造任何原文之外的数据、实验或文献引用；所有新增机制与检验条件均已标明为理论推演或待实证命题。",
+            )
         return out
 
 

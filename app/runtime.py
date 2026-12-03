@@ -84,6 +84,8 @@ FIELDS: list[Field] = [
     Field("MAX_DIRECT_CHARS", "max_direct_chars", "int", G_RUN, "整篇送入模型的字符上限",
           "超过则先分块摘要。上下文 ≤128K 的模型建议 60000。", 5000, 2_000_000),
     Field("CHUNK_CHARS", "chunk_chars", "int", G_RUN, "分块大小（字符）", "", 2000, 500_000),
+    Field("REWRITE_MAX_CHARS", "rewrite_max_chars", "int", G_RUN, "深度改写字数上限（字符）",
+          "深度改写仅针对论文/文章类文本（书籍/教材/小说/EPUB 自动排除）；超过此字数视为书籍体量，不显示改写按钮（学术论文自动放宽至 120000）。", 5_000, 300_000),
     Field("MAX_OUTPUT_TOKENS", "max_output_tokens", "int", G_RUN, "单次输出上限（tokens）", "Claude 与 Chat 兼容接口。", 1000, 200_000),
     Field("REASONING_MAX_OUTPUT_TOKENS", "reasoning_output_tokens", "int", G_RUN, "推理模型输出上限（tokens）",
           "OpenAI 官方与 Gemini，“思考”也计入。", 1000, 200_000),

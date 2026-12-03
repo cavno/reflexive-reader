@@ -38,7 +38,7 @@ def submit(job_id: str, doc: Document, options: dict, *, resume: bool = False) -
     threading.Thread(target=_worker, args=(job_id, doc, options, resume), daemon=True).start()
 
 
-def _job_rewrite_worker(job_id: str, provider: str, focus: str) -> None:
+def _job_rewrite_worker(job_id: str, provider: str, model: str, focus: str) -> None:
     from .rewrite import run_job_rewrite
 
     lock = _cli_locks.get(provider)
@@ -46,14 +46,14 @@ def _job_rewrite_worker(job_id: str, provider: str, focus: str) -> None:
         if lock:
             lock.acquire()
         with _slots:
-            run_job_rewrite(job_id, focus=focus)
+            run_job_rewrite(job_id, provider=provider, model=model, focus=focus)
     finally:
         if lock:
             lock.release()
 
 
-def submit_job_rewrite(job_id: str, provider: str, *, focus: str = "") -> None:
-    threading.Thread(target=_job_rewrite_worker, args=(job_id, provider, focus), daemon=True).start()
+def submit_job_rewrite(job_id: str, provider: str, *, model: str = "", focus: str = "") -> None:
+    threading.Thread(target=_job_rewrite_worker, args=(job_id, provider, model, focus), daemon=True).start()
 
 
 def _compare_rewrite_worker(cmp_key: str, job_ids: list[str], provider: str, model: str, focus: str) -> None:

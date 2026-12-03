@@ -39,6 +39,7 @@ from .report_md import (
     _model_display,
     compute_compare_findings,
 )
+from .rewrite import resolve_rewrite_version
 
 # ---------------------------------------------------------------- 视觉色板（与 static/style.css 保持一致）
 C_INK = "26211C"
@@ -1290,16 +1291,32 @@ def _render_rounds_block(doc: Document, job: dict, *, width_cm: float) -> None:
             _add_p(doc, f"终止原因：{_s(r['stop_reason'])}", size_pt=9.3, bold=True, color_hex=C_INK)
 
 
-def _render_rewrite_block(doc: Document, rw: dict, *, orig_title: str, multi_model: bool, width_cm: float) -> None:
+def _render_rewrite_block(
+    doc: Document,
+    rw: dict,
+    *,
+    orig_title: str,
+    multi_model: bool,
+    width_cm: float,
+    standalone: bool = False,
+    include_appendix: bool = True,
+    version_label: str = "",
+) -> None:
     res = (rw or {}).get("result")
     if not isinstance(res, dict) or not res:
         return
     title = _s(res.get("rewritten_title") or orig_title or "深度反身改写稿").strip()
     subtitle = _s(res.get("rewritten_subtitle") or "").strip()
+    h_sec = 1 if standalone else 2
+    h_sub = 2 if standalone else 3
 
-    # 赤陶色学术稿头（独立顶部赤陶彩条 + 14.5pt 标题 + 副标题 + 元信息条）
+    # 赤陶色学术稿头（独立顶部赤陶彩条 + 标题 + 副标题 + 元信息条）
     kicker = "跨模型辩证升维改写 · 多视角综合重构" if multi_model else "五阶反身升维改写 · 基于审计结果的观念重构"
     meta_bits = []
+    if version_label:
+        meta_bits.append(f"版本：{version_label}")
+    if standalone and orig_title and orig_title.strip() != title:
+        meta_bits.append(f"原文：《{_s(orig_title).strip()}》")
     prov = rw.get("provider") or ""
     mod = rw.get("model") or "default"
     if prov or mod:
@@ -1321,30 +1338,31 @@ def _render_rewrite_block(doc: Document, rw: dict, *, orig_title: str, multi_mod
     _set_row_cant_split(htbl.rows[0])
     hcell = htbl.cell(0, 0)
     _set_cell_shading(hcell, "FDF8F5")
-    _set_cell_margins(hcell, top=150, bottom=140, left=190, right=180)
-    _set_cell_borders(hcell, top=(C_ACCENT, 24), left=(C_RULE, 4), right=(C_RULE, 4), bottom=(C_RULE, 4))
+    _set_cell_margins(hcell, top=165 if standalone else 150, bottom=150 if standalone else 140, left=200 if standalone else 190, right=190 if standalone else 180)
+    _set_cell_borders(hcell, top=(C_ACCENT, 28 if standalone else 24), left=(C_RULE, 4), right=(C_RULE, 4), bottom=(C_RULE, 4))
     hp0 = hcell.paragraphs[0]
     hp0.text = ""
     hp0.paragraph_format.space_after = Pt(4)
-    _set_run_font(hp0.add_run(kicker), size_pt=8.8, bold=True, color_hex=C_ACCENT)
+    _set_run_font(hp0.add_run(kicker), size_pt=9.0 if standalone else 8.8, bold=True, color_hex=C_ACCENT)
     hp1 = hcell.add_paragraph()
     hp1.paragraph_format.space_after = Pt(4 if subtitle else 6)
     hp1.paragraph_format.line_spacing = 1.28
-    _set_run_font(hp1.add_run(title), size_pt=14.5, bold=True, color_hex=C_INK)
+    _set_run_font(hp1.add_run(title), size_pt=17.0 if standalone else 14.5, bold=True, color_hex=C_INK)
     if subtitle:
         hp2 = hcell.add_paragraph()
         hp2.paragraph_format.space_after = Pt(6)
         hp2.paragraph_format.line_spacing = 1.35
         _set_run_font(hp2.add_run(subtitle), east_asia=FONT_QUOTE_EA, ascii_font=FONT_QUOTE_LATIN,
-                      size_pt=10.5, italic=True, color_hex=C_INK2)
+                      size_pt=11.0 if standalone else 10.5, italic=True, color_hex=C_INK2)
     if meta_bits:
         hp3 = hcell.add_paragraph()
-        hp3.paragraph_format.space_before = Pt(2)
+        hp3.paragraph_format.space_before = Pt(3)
         hp3.paragraph_format.space_after = Pt(0)
+        hp3.paragraph_format.line_spacing = 1.35
         _set_p_border(hp3, top=(C_RULE2, 4), space=4)
-        _set_run_font(hp3.add_run("   ｜   ".join(meta_bits)), size_pt=8.6, color_hex=C_INK3)
+        _set_run_font(hp3.add_run("   ｜   ".join(meta_bits)), size_pt=8.7, color_hex=C_INK3)
     hsp = doc.add_paragraph()
-    hsp.paragraph_format.space_after = Pt(5)
+    hsp.paragraph_format.space_after = Pt(6 if standalone else 5)
     hsp.paragraph_format.line_spacing = 1.0
 
     if res.get("transcendence_thesis"):
@@ -1355,16 +1373,17 @@ def _render_rewrite_block(doc: Document, rw: dict, *, orig_title: str, multi_mod
         _add_callout(doc, title="摘要", body=[p.strip() for p in str(res["abstract"]).split("\n\n") if p.strip()],
                      accent_hex=C_INK2, fill_hex=C_CARD, width_cm=width_cm)
 
-    # 观念结构
+    # 观念结构（可选附表区）
     arch = res.get("conceptual_architecture")
-    if isinstance(arch, dict) and arch:
-        _add_heading(doc, "观念结构与升维骨架", level=2, color_hex=C_ACCENT)
+    if include_appendix and isinstance(arch, dict) and arch:
+        _add_heading(doc, "观念结构与升维骨架", level=h_sec, color_hex=C_ACCENT,
+                     underline_hex=C_ACCENT if standalone else None)
         if arch.get("reframed_question"):
             _add_callout(doc, title="重框后的核心问题", body=str(arch["reframed_question"]),
                          accent_hex=ORDER_COLORS[1], fill_hex=ORDER_TINTS[1], width_cm=width_cm)
         shifts = [x for x in (arch.get("core_invariants_shifted") or []) if isinstance(x, dict)]
         if shifts:
-            _add_heading(doc, "不变量上移对照", level=3, color_hex=C_INK)
+            _add_heading(doc, "不变量上移对照", level=h_sub, color_hex=C_INK)
             _add_styled_table(
                 doc,
                 ["维度", "原文框架与局限", "升维新框架", "认知增量"],
@@ -1376,7 +1395,7 @@ def _render_rewrite_block(doc: Document, rw: dict, *, orig_title: str, multi_mod
             )
         concepts = [x for x in (arch.get("reconstructed_concepts") or []) if isinstance(x, dict)]
         if concepts:
-            _add_heading(doc, "重构概念体系", level=3, color_hex=C_INK)
+            _add_heading(doc, "重构概念体系", level=h_sub, color_hex=C_INK)
             _add_styled_table(
                 doc,
                 ["核心概念", "原文用法与局限", "重构定义与边界"],
@@ -1391,11 +1410,12 @@ def _render_rewrite_block(doc: Document, rw: dict, *, orig_title: str, multi_mod
     # 重构论文正文（出版级学术段落排版）
     secs = [x for x in (res.get("sections") or []) if isinstance(x, dict)]
     if secs:
-        _add_heading(doc, "重构论文正文", level=2, color_hex=C_ACCENT)
+        _add_heading(doc, "重构论文正文", level=h_sec, color_hex=C_ACCENT,
+                     underline_hex=C_ACCENT if standalone else None)
         for sec in secs:
             hd = _s(sec.get("heading") or "未命名章节").strip()
             role = _s(sec.get("role") or "").strip()
-            p_hd = _add_heading(doc, hd, level=3, color_hex=C_INK)
+            p_hd = _add_heading(doc, hd, level=h_sub, color_hex=C_INK)
             if role:
                 r_role = p_hd.add_run(f"   【{role}】")
                 _set_run_font(r_role, size_pt=9.0, bold=False, color_hex=C_INK3)
@@ -1405,10 +1425,14 @@ def _render_rewrite_block(doc: Document, rw: dict, *, orig_title: str, multi_mod
                 if para:
                     _add_rich_para(doc, para, size_pt=10.5, line_spacing=1.6, space_after=8, justify=True)
 
+    if not include_appendix:
+        return
+
     # 多模型共识与分歧辩证整合
     reconc = [x for x in (res.get("multi_model_reconciliation") or []) if isinstance(x, dict)]
     if reconc:
-        _add_heading(doc, "多模型共识与分歧的辩证整合", level=2, color_hex=C_ACCENT)
+        _add_heading(doc, "多模型共识与分歧的辩证整合", level=h_sec, color_hex=C_ACCENT,
+                     underline_hex=C_ACCENT if standalone else None)
         colors: dict[tuple[int, int], str] = {}
         fills: dict[tuple[int, int], str] = {}
         rows = []
@@ -1431,7 +1455,8 @@ def _render_rewrite_block(doc: Document, rw: dict, *, orig_title: str, multi_mod
     # 审计批判回应映射
     trans = [x for x in (res.get("audit_transformations") or []) if isinstance(x, dict)]
     if trans:
-        _add_heading(doc, "审计批判回应映射", level=2, color_hex=C_ACCENT)
+        _add_heading(doc, "审计批判回应映射", level=h_sec, color_hex=C_ACCENT,
+                     underline_hex=C_ACCENT if standalone else None)
         _add_styled_table(
             doc,
             ["来源阶次/视角", "审计发现", "改写重构处理", "落脚章节"],
@@ -1445,7 +1470,8 @@ def _render_rewrite_block(doc: Document, rw: dict, *, orig_title: str, multi_mod
     # 可检验性与推演边界
     fals = [x for x in (res.get("falsifiability_and_open_frontiers") or []) if isinstance(x, dict)]
     if fals:
-        _add_heading(doc, "可检验性与推演边界", level=2, color_hex=C_ACCENT)
+        _add_heading(doc, "可检验性与推演边界", level=h_sec, color_hex=C_ACCENT,
+                     underline_hex=C_ACCENT if standalone else None)
         emp_styles = {
             "原文已有证据支撑": ("255733", "E7F4EC"),
             "基于原文的理论推演": ("80521A", "FBF1DC"),
@@ -1468,7 +1494,8 @@ def _render_rewrite_block(doc: Document, rw: dict, *, orig_title: str, multi_mod
     # 四阶反身审视
     sc = res.get("reflexive_self_critique")
     if isinstance(sc, dict) and sc:
-        _add_heading(doc, "对本改写稿的四阶反身审视", level=2, color_hex=ORDER_COLORS[4])
+        _add_heading(doc, "对本改写稿的四阶反身审视", level=h_sec, color_hex=ORDER_COLORS[4],
+                     underline_hex=ORDER_COLORS[4] if standalone else None)
         if sc.get("observer_position"):
             _add_callout(doc, title="改写者观察位置与边界", body=str(sc["observer_position"]),
                          accent_hex=ORDER_COLORS[4], fill_hex=ORDER_TINTS[4], width_cm=width_cm)
@@ -1620,10 +1647,12 @@ def job_to_docx(
 
     # 5. 五阶反身深度改写
     rw = job.get("rewrite")
-    if include_rewrite and isinstance(rw, dict) and rw.get("status") == "done" and isinstance(rw.get("result"), dict):
+    rw_snap, rw_ver, rw_total = resolve_rewrite_version(rw) if include_rewrite else (None, 0, 0)
+    if rw_snap:
         _add_heading(doc, "五阶反身深度改写", level=1,
                      color_hex=C_ACCENT, underline_hex=C_ACCENT, page_break=True)
-        _render_rewrite_block(doc, rw, orig_title=title, multi_model=False, width_cm=width_cm)
+        ver_lbl = f"v{rw_ver}（最新 · 共 {rw_total} 版）" if rw_total > 1 else ""
+        _render_rewrite_block(doc, rw_snap, orig_title=title, multi_model=False, width_cm=width_cm, version_label=ver_lbl)
 
     # 6. 原文与日志
     _render_source_and_events(
@@ -1863,7 +1892,8 @@ def compare_to_docx(
                       font_pt=8.6 if use_landscape else 9.0, bold_cols={0})
 
     # 若之前切了横向节，后续深度改写 / 完整模型详情 / 原文切回 A4 纵向
-    has_rw = include_rewrite and isinstance(compare_rewrite, dict) and compare_rewrite.get("status") == "done" and isinstance(compare_rewrite.get("result"), dict)
+    rw_snap, rw_ver, rw_total = resolve_rewrite_version(compare_rewrite) if include_rewrite else (None, 0, 0)
+    has_rw = rw_snap is not None
     if use_landscape and (has_rw or include_details or source_text is not None):
         sec_port = doc.add_section(WD_SECTION.NEW_PAGE)
         width_cm = _configure_section(sec_port, title=f"{title} · 多模型对比报告", landscape=False, first_page_blank=False)
@@ -1872,7 +1902,8 @@ def compare_to_docx(
     if has_rw:
         _add_heading(doc, "跨模型辩证深度改写", level=1,
                      color_hex=C_ACCENT, underline_hex=C_ACCENT, page_break=not use_landscape)
-        _render_rewrite_block(doc, compare_rewrite, orig_title=title, multi_model=True, width_cm=width_cm)
+        ver_lbl = f"v{rw_ver}（最新 · 共 {rw_total} 版）" if rw_total > 1 else ""
+        _render_rewrite_block(doc, rw_snap, orig_title=title, multi_model=True, width_cm=width_cm, version_label=ver_lbl)
 
     # 9. 可选：各模型完整剖析详情
     if include_details:
@@ -1890,6 +1921,68 @@ def compare_to_docx(
     # 10. 可选：原文
     _render_source_and_events(doc, source_text=source_text, events=None,
                               char_count=int(d.get("char_count") or 0), width_cm=width_cm)
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+# ---------------------------------------------------------------- 公开入口 3：独立深度改写稿 → Word (.docx)
+def rewrite_to_docx(
+    rw: dict | None,
+    *,
+    orig_title: str = "",
+    multi_model: bool = False,
+    version: int | None = None,
+    include_appendix: bool = True,
+    source_text: str | None = None,
+    source_char_count: int = 0,
+) -> bytes:
+    """将单模型或跨模型深度改写稿（支持指定版本）精排导出为独立 A4 出版级 Word (.docx) 字节流。"""
+    snap, ver_num, total = resolve_rewrite_version(rw, version=version)
+    if not snap or not isinstance(snap.get("result"), dict):
+        raise ValueError(f"未找到可导出的改写版本{f' v{version}' if version is not None else ''}。")
+
+    res = snap["result"]
+    rw_title = _s(res.get("rewritten_title") or orig_title or "深度反身改写稿").strip()
+    kind_lbl = "跨模型辩证深度改写" if multi_model else "五阶反身深度改写"
+    ver_tag = "最新" if snap.get("latest") else "历史版本"
+    version_label = f"v{ver_num}（{ver_tag} · 共 {total} 版）" if total > 1 else f"v{ver_num}"
+    running_title = f"{rw_title} · {kind_lbl}" + (f" v{ver_num}" if total > 1 else "")
+
+    doc, width_cm = _new_document(running_title)
+
+    _render_rewrite_block(
+        doc,
+        snap,
+        orig_title=orig_title,
+        multi_model=multi_model,
+        width_cm=width_cm,
+        standalone=True,
+        include_appendix=include_appendix,
+        version_label=version_label,
+    )
+
+    if source_text is not None:
+        _render_source_and_events(
+            doc,
+            source_text=source_text,
+            events=None,
+            char_count=source_char_count or len(source_text),
+            width_cm=width_cm,
+        )
+
+    # 版权与排版注脚
+    colophon = doc.add_paragraph()
+    colophon.paragraph_format.space_before = Pt(16)
+    colophon.paragraph_format.space_after = Pt(0)
+    _set_p_border(colophon, top=(C_RULE, 6), space=6)
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+    _set_run_font(
+        colophon.add_run(f"由 五阶反身阅读器 导出 · {kind_lbl} · {version_label} · 导出时间 {now_str} · 纯本地程序排版"),
+        size_pt=8.4,
+        color_hex=C_INK3,
+    )
 
     buf = io.BytesIO()
     doc.save(buf)

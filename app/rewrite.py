@@ -23,8 +23,11 @@ from .store import now as store_now, store
 
 # 明确排除的书籍/文学媒介（不提供改写）
 BOOK_MEDIA = frozenset({"书籍", "教材", "小说/叙事", "诗歌/戏剧"})
+STRICT_NON_PAPER_MEDIA = frozenset({"教材", "小说/叙事", "诗歌/戏剧"})
 NON_PAPER_ADLER = frozenset({"想象文学"})
 BOOK_MEDIA_TYPES = frozenset({"epub"})
+# 非 EPUB、非文学且篇幅在论文上限内的以下格式，避免因零阶将带分章结构的长论文标成「书籍」而误杀
+PAPER_OVERRIDE_MEDIA_TYPES = frozenset({"docx", "markdown", "md", "pdf"})
 BOOK_PDF_MAX_PAGES = 80
 PAPER_PDF_MAX_PAGES = 100
 
@@ -126,6 +129,15 @@ REWRITE_SYSTEM_PRIMER = """\
 
 
 # ---------------------------------------------------------------- 论文 vs 书籍准入判定
+def _allow_mislabeled_book_paper(media_type: str, char_count: int, pages: int) -> bool:
+    """非 EPUB、非文学且篇幅在论文上限内的 docx/markdown/pdf，允许放行（避免带章节结构的长论文被零阶误标为书籍）。"""
+    return (
+        media_type in PAPER_OVERRIDE_MEDIA_TYPES
+        and 0 < char_count <= int(settings.rewrite_max_chars)
+        and pages <= BOOK_PDF_MAX_PAGES
+    )
+
+
 def check_rewrite_eligibility(job: dict | None, *, has_source: bool | None = None) -> dict:
     """判定单条剖析记录是否适合「深度改写」（仅针对论文/文章等，书籍/教材/文学/EPUB/超长书稿自动排除）。"""
     if not isinstance(job, dict):
@@ -141,10 +153,10 @@ def check_rewrite_eligibility(job: dict | None, *, has_source: bool | None = Non
     # 1. 先判定是否为书籍 / 文学体裁（即便未完成，也标记 is_book 以便 UI 干净隐藏）
     if media_type in BOOK_MEDIA_TYPES:
         return {"eligible": False, "is_book": True, "reason": "EPUB 属于电子书媒介，改写功能仅面向论文与论证性文章，书籍无需改写。"}
-    if medium in BOOK_MEDIA:
-        return {"eligible": False, "is_book": True, "reason": f"该文本被识别为「{medium}」（非论文/文章类），无需提供改写。"}
     if adler_kind in NON_PAPER_ADLER:
         return {"eligible": False, "is_book": True, "reason": "该文本属于「想象文学」，改写功能仅面向论文与论证性文章。"}
+    if medium in STRICT_NON_PAPER_MEDIA:
+        return {"eligible": False, "is_book": True, "reason": f"该文本被识别为「{medium}」（非论文/文章类），无需提供改写。"}
     char_limit = max(int(settings.rewrite_max_chars), 120_000) if medium == "学术论文" else int(settings.rewrite_max_chars)
     if char_count > char_limit:
         return {
@@ -159,6 +171,8 @@ def check_rewrite_eligibility(job: dict | None, *, has_source: bool | None = Non
             "is_book": True,
             "reason": f"PDF 共 {pages} 页（超过论文页数阈值 {page_limit} 页，属于书籍体量），无需提供改写。",
         }
+    if medium == "书籍" and not _allow_mislabeled_book_paper(media_type, char_count, pages):
+        return {"eligible": False, "is_book": True, "reason": "该文本被识别为「书籍」（非论文/文章类），无需提供改写。"}
 
     # 2. 任务完成度与原文可用性检查
     if job.get("example"):
@@ -181,7 +195,7 @@ def check_compare_rewrite_eligibility(jobs: list[dict], *, has_source: bool | No
     if not same_doc:
         return {"eligible": False, "is_book": False, "reason": "所选记录不是同一份原文，不能合并做跨模型改写。"}
 
-    # 检查媒介与长度（任一硬性书稿信号，或已完成模型中半数以上判为书籍/文学 → 按书籍排除）
+    # 检查媒介与长度（硬性书稿信号直接排除；≤8 万字非 EPUB 的 docx/markdown/pdf 不因零阶误标「书籍」而误杀）
     media_type = str(first_doc.get("media_type") or "").strip().lower()
     char_count = int(first_doc.get("char_count") or 0)
     pages = int((first_doc.get("meta") or {}).get("pages") or 0)
@@ -191,12 +205,15 @@ def check_compare_rewrite_eligibility(jobs: list[dict], *, has_source: bool | No
     done_jobs = [j for j in jobs if j.get("status") == "done" and j.get("synthesis")]
     media_votes = [str(((j.get("orders") or {}).get("0") or {}).get("current", {}).get("medium") or "").strip() for j in done_jobs]
     adler_votes = [str(((j.get("orders") or {}).get("0") or {}).get("current", {}).get("adler_kind") or "").strip() for j in done_jobs]
+    strict_non_paper_votes = sum(
+        1 for m, a in zip(media_votes, adler_votes) if m in STRICT_NON_PAPER_MEDIA or a in NON_PAPER_ADLER
+    )
     book_votes = sum(1 for m, a in zip(media_votes, adler_votes) if m in BOOK_MEDIA or a in NON_PAPER_ADLER)
     paper_votes = sum(1 for m in media_votes if m == "学术论文")
 
-    if done_jobs and book_votes * 2 >= len(done_jobs):
-        top_book = next((m for m in media_votes if m in BOOK_MEDIA), "书籍")
-        return {"eligible": False, "is_book": True, "reason": f"对比模型判定该文本为「{top_book}」（非论文/文章类），无需提供改写。"}
+    if done_jobs and strict_non_paper_votes * 2 >= len(done_jobs):
+        top_non = next((m for m in media_votes if m in STRICT_NON_PAPER_MEDIA), "想象文学")
+        return {"eligible": False, "is_book": True, "reason": f"对比模型判定该文本为「{top_non}」（非论文/文章类），无需提供改写。"}
 
     is_academic_paper = bool(done_jobs) and paper_votes * 2 >= len(done_jobs)
     char_limit = max(int(settings.rewrite_max_chars), 120_000) if is_academic_paper else int(settings.rewrite_max_chars)
@@ -213,6 +230,9 @@ def check_compare_rewrite_eligibility(jobs: list[dict], *, has_source: bool | No
             "is_book": True,
             "reason": f"PDF 共 {pages} 页（超过论文页数阈值 {page_limit} 页，属于书籍体量），无需提供改写。",
         }
+    if done_jobs and book_votes * 2 >= len(done_jobs) and not _allow_mislabeled_book_paper(media_type, char_count, pages):
+        top_book = next((m for m in media_votes if m in BOOK_MEDIA), "书籍")
+        return {"eligible": False, "is_book": True, "reason": f"对比模型判定该文本为「{top_book}」（非论文/文章类），无需提供改写。"}
 
     if len(done_jobs) < 2:
         return {"eligible": False, "is_book": False, "reason": "至少需要 2 个已完成全部分析的模型才能进行跨模型综合改写。"}

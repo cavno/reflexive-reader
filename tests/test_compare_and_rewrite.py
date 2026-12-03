@@ -148,12 +148,20 @@ def test_rewrite_schema_strict_and_sanitized():
         ({"medium": "文章/随笔", "char_count": 20_000, "media_type": "markdown", "pages": 0}, True, False),
         ({"medium": "报告/白皮书", "char_count": 35_000, "pages": 40}, True, False),
         ({"medium": "评论/观点", "char_count": 5_000, "media_type": "text", "pages": 0}, True, False),
-        # 书籍 / 教材 / 文学 / EPUB / 超长书稿 / 超页数 PDF → 按书籍拒绝
-        ({"medium": "书籍", "char_count": 20_000, "pages": 25}, False, True),
+        # 非 EPUB、非文学且 ≤80K 的 docx/markdown/pdf：不因零阶误标为「书籍」而被一刀切拦截
+        ({"medium": "书籍", "media_type": "docx", "char_count": 40_880, "adler_kind": "理论性"}, True, False),
+        ({"medium": "书籍", "media_type": "markdown", "char_count": 25_000, "adler_kind": "论说性"}, True, False),
+        ({"medium": "书籍", "media_type": "pdf", "char_count": 20_000, "pages": 25}, True, False),
+        # 真正书籍 / 教材 / 文学 / EPUB / 超长书稿 / 超页数 PDF → 严格按书籍拒绝
+        ({"medium": "书籍", "media_type": "epub", "char_count": 20_000}, False, True),
+        ({"medium": "书籍", "media_type": "docx", "char_count": 90_000}, False, True),
+        ({"medium": "书籍", "media_type": "pdf", "char_count": 40_000, "pages": 85}, False, True),
+        ({"medium": "书籍", "media_type": "text", "char_count": 20_000}, False, True),
         ({"medium": "教材", "char_count": 20_000, "pages": 25}, False, True),
         ({"medium": "小说/叙事", "char_count": 10_000, "pages": 15}, False, True),
         ({"medium": "诗歌/戏剧", "char_count": 3_000, "pages": 5}, False, True),
         ({"medium": "文章/随笔", "adler_kind": "想象文学", "char_count": 8_000}, False, True),
+        ({"medium": "书籍", "media_type": "docx", "adler_kind": "想象文学", "char_count": 15_000}, False, True),
         ({"medium": "学术论文", "media_type": "epub", "char_count": 15_000}, False, True),
         ({"medium": "文章/随笔", "char_count": 90_000, "media_type": "txt"}, False, True),
         ({"medium": "学术论文", "char_count": 130_000, "media_type": "pdf", "pages": 50}, False, True),
@@ -192,11 +200,23 @@ def test_compare_rewrite_eligibility_rules():
     other = _make_job("20260101-000000-cmp003", source_text="完全不同的另一篇文章。" * 50)
     assert check_compare_rewrite_eligibility([a, other], has_source=True)["eligible"] is False
 
-    # 对比组判定为书籍（半数及以上模型判为书籍）
-    book_a = _make_job("20260101-000000-cmp004", medium="书籍")
-    book_b = _make_job("20260101-000000-cmp005", medium="书籍")
+    # 4 万字 docx 长论文被零阶标为「书籍」：对比组仍应放行
+    long_paper_a = _make_job("20260101-000000-cmp004", medium="书籍", media_type="docx", char_count=40_880)
+    long_paper_b = _make_job("20260101-000000-cmp005", medium="书籍", media_type="docx", char_count=40_880)
+    res_lp = check_compare_rewrite_eligibility([long_paper_a, long_paper_b], has_source=True)
+    assert res_lp["eligible"] is True and res_lp["is_book"] is False
+
+    # 真正的 EPUB 书籍或超长书稿：严格拒绝
+    book_a = _make_job("20260101-000000-cmp006", medium="书籍", media_type="epub", char_count=200_000)
+    book_b = _make_job("20260101-000000-cmp007", medium="书籍", media_type="epub", char_count=200_000)
     res_book = check_compare_rewrite_eligibility([book_a, book_b], has_source=True)
     assert res_book["eligible"] is False and res_book["is_book"] is True
+
+    # 教材 / 文学体裁：即便 docx 短文也严格拒绝
+    lit_a = _make_job("20260101-000000-cmp008", medium="小说/叙事", media_type="docx", char_count=12_000)
+    lit_b = _make_job("20260101-000000-cmp009", medium="小说/叙事", media_type="docx", char_count=12_000)
+    res_lit = check_compare_rewrite_eligibility([lit_a, lit_b], has_source=True)
+    assert res_lit["eligible"] is False and res_lit["is_book"] is True
 
 
 # ---------------------------------------------------------------- 3. 多模型对比导出（MD / JSON）+ 权限
@@ -259,7 +279,7 @@ def test_compare_markdown_and_json_export_and_guest_visibility(isolated_env):
 def test_single_job_rewrite_e2e_and_book_rejection(isolated_env):
     s = isolated_env
     paper = _make_job("20260102-000001-paper1", model="fake-b", medium="学术论文")
-    book = _make_job("20260102-000002-book01", model="fake", medium="书籍")
+    book = _make_job("20260102-000002-book01", model="fake", medium="书籍", media_type="epub", char_count=200_000)
     s.import_items([(paper, PAPER_TEXT), (book, PAPER_TEXT)])
 
     admin_c = TestClient(main.app, client=LOCAL)
@@ -336,8 +356,8 @@ def test_compare_rewrite_e2e_and_book_rejection(isolated_env):
     s = isolated_env
     j1 = _make_job("20260103-000001-cmpaa1", model="fake", o2_presence="显性", o2_score=0.88, created_at=100)
     j2 = _make_job("20260103-000002-cmpbb2", model="fake-b", o2_presence="隐性", o2_score=0.30, created_at=200)
-    b1 = _make_job("20260103-000003-booka1", model="fake", medium="书籍", created_at=100)
-    b2 = _make_job("20260103-000004-bookb2", model="fake-b", medium="书籍", created_at=200)
+    b1 = _make_job("20260103-000003-booka1", model="fake", medium="书籍", media_type="epub", char_count=200_000, created_at=100)
+    b2 = _make_job("20260103-000004-bookb2", model="fake-b", medium="书籍", media_type="epub", char_count=200_000, created_at=200)
     s.import_items([(j1, PAPER_TEXT), (j2, PAPER_TEXT), (b1, PAPER_TEXT), (b2, PAPER_TEXT)])
 
     admin_c = TestClient(main.app, client=LOCAL)
@@ -442,3 +462,14 @@ def test_failed_regen_restores_previous_metadata():
     assert rw["model"] == "old-model"
     assert rw["focus"] == "旧侧重"
     assert "_prev_meta" not in rw
+
+
+def test_static_and_index_cache_control_headers(isolated_env):
+    c = TestClient(main.app, client=REMOTE)
+    for path in ("/", "/static/app.js", "/static/style.css"):
+        r = c.get(path)
+        assert r.status_code == 200
+        assert r.headers.get("cache-control") == "no-cache", (path, r.headers)
+    r_api = c.get("/api/config")
+    assert r_api.status_code == 200
+    assert r_api.headers.get("cache-control") == "no-store"

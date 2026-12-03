@@ -536,6 +536,7 @@ class JobStore:
                     "finished_at": rw.get("finished_at") or rw.get("updated_at") or now(),
                     "provider": rw.get("provider") or "",
                     "model": rw.get("model") or "",
+                    "language": rw.get("language") or "",
                     "focus": rw.get("focus") or "",
                     "usage": copy.deepcopy(rw.get("usage") or {}),
                 }
@@ -634,6 +635,7 @@ class JobStore:
                     "finished_at": rw.get("finished_at") or rw.get("updated_at") or now(),
                     "provider": rw.get("provider") or "",
                     "model": rw.get("model") or "",
+                    "language": rw.get("language") or "",
                     "focus": rw.get("focus") or "",
                     "source_models": copy.deepcopy(rw.get("source_models") or []),
                     "usage": copy.deepcopy(rw.get("usage") or {}),

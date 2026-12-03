@@ -30,6 +30,7 @@ BOOK_MEDIA_TYPES = frozenset({"epub"})
 PAPER_OVERRIDE_MEDIA_TYPES = frozenset({"docx", "markdown", "md", "pdf"})
 BOOK_PDF_MAX_PAGES = 80
 PAPER_PDF_MAX_PAGES = 100
+MAX_REWRITE_VERSIONS = 20
 
 REWRITE_TOOL_NAME = "reflexive_rewrite"
 REWRITE_TOOL_DESC = (
@@ -388,15 +389,22 @@ def _record_usage(client: Any) -> dict:
     return dict(u) if isinstance(u, dict) else {}
 
 
-def run_job_rewrite(job_id: str, *, focus: str = "") -> None:
-    """在后台线程执行单条剖析记录的深度改写（严格使用该剖析任务原本的 provider + model）。"""
+def run_job_rewrite(job_id: str, *, provider: str = "", model: str = "", focus: str = "") -> None:
+    """在后台线程执行单条剖析记录的深度改写（默认使用该剖析任务原本的 provider + model，也支持重新改写时切换执笔模型）。"""
     cancel_key = f"job:{job_id}"
     job = store.get(job_id)
     if not job:
         return
     opts = job.get("options") or {}
-    provider = str(opts.get("provider") or settings.provider)
-    model = str(opts.get("model") or "") or None
+    orig_provider = str(opts.get("provider") or settings.provider)
+    orig_model = str(opts.get("model") or "")
+    eff_provider = (provider or "").strip() or orig_provider
+    if (model or "").strip():
+        eff_model: str | None = (model or "").strip()
+    elif eff_provider == orig_provider and orig_model:
+        eff_model = orig_model
+    else:
+        eff_model = settings.model_for(eff_provider) or None
     language = str(opts.get("language") or settings.output_language)
     text = store.read_text(job_id)
     if not text:
@@ -407,7 +415,7 @@ def run_job_rewrite(job_id: str, *, focus: str = "") -> None:
     try:
         if store.is_rewrite_cancelled(cancel_key):
             raise Cancelled()
-        client = make_client(model, provider)
+        client = make_client(eff_model, eff_provider)
         client.cancel_check = lambda: store.is_rewrite_cancelled(cancel_key)
         system = REWRITE_SYSTEM_PRIMER.format(language=language)
         doc_block = _build_doc_block(job.get("document") or {}, text)
@@ -424,28 +432,31 @@ def run_job_rewrite(job_id: str, *, focus: str = "") -> None:
         if store.is_rewrite_cancelled(cancel_key):
             raise Cancelled()
         usage = _record_usage(client)
-        actual_model = getattr(client, "model", "") or (model or "default")
+        actual_model = getattr(client, "model", "") or (eff_model or "default")
 
         def _finish(j: dict) -> None:
             rw = j.setdefault("rewrite", {})
             prev = rw.get("result")
             pm = rw.pop("_prev_meta", None) or rw
+            hist = list(rw.get("versions") or [])
             if isinstance(prev, dict) and prev.get("sections"):
-                hist = list(rw.get("versions") or [])
+                next_ver = max((int(v.get("version") or 0) for v in hist if isinstance(v, dict)), default=0) + 1
                 hist.append({
-                    "version": len(hist) + 1,
+                    "version": next_ver,
                     "finished_at": pm.get("finished_at") or rw.get("finished_at") or rw.get("updated_at") or store_now(),
-                    "provider": pm.get("provider") or provider,
+                    "provider": pm.get("provider") or eff_provider,
                     "model": pm.get("model") or actual_model,
+                    "language": pm.get("language") or language,
                     "focus": pm.get("focus") or "",
                     "usage": pm.get("usage") or {},
                     "result": prev,
                 })
-                rw["versions"] = hist[-8:]
+                rw["versions"] = hist[-MAX_REWRITE_VERSIONS:]
+            cur_ver = max((int(v.get("version") or 0) for v in (rw.get("versions") or []) if isinstance(v, dict)), default=0) + 1
             rw.update(
                 status="done",
                 stage="深度改写已完成",
-                provider=provider,
+                provider=eff_provider,
                 model=actual_model,
                 language=language,
                 focus=(focus or "").strip(),
@@ -459,7 +470,7 @@ def run_job_rewrite(job_id: str, *, focus: str = "") -> None:
             )
             j.setdefault("events", []).append({
                 "t": store_now(),
-                "msg": f"已完成五阶反身深度改写（{provider} · {actual_model}，共 {len(result.get('sections') or [])} 章）。",
+                "msg": f"已完成五阶反身深度改写 v{cur_ver}（{eff_provider} · {actual_model}，共 {len(result.get('sections') or [])} 章）。",
                 "level": "info",
             })
 
@@ -541,19 +552,21 @@ def run_compare_rewrite(cmp_key: str, job_ids: list[str], *, provider: str, mode
         def _finish(rw: dict) -> None:
             prev = rw.get("result")
             pm = rw.pop("_prev_meta", None) or rw
+            hist = list(rw.get("versions") or [])
             if isinstance(prev, dict) and prev.get("sections"):
-                hist = list(rw.get("versions") or [])
+                next_ver = max((int(v.get("version") or 0) for v in hist if isinstance(v, dict)), default=0) + 1
                 hist.append({
-                    "version": len(hist) + 1,
+                    "version": next_ver,
                     "finished_at": pm.get("finished_at") or rw.get("finished_at") or rw.get("updated_at") or store_now(),
                     "provider": pm.get("provider") or provider,
                     "model": pm.get("model") or actual_model,
+                    "language": pm.get("language") or language,
                     "focus": pm.get("focus") or "",
                     "source_models": pm.get("source_models") or source_models,
                     "usage": pm.get("usage") or {},
                     "result": prev,
                 })
-                rw["versions"] = hist[-8:]
+                rw["versions"] = hist[-MAX_REWRITE_VERSIONS:]
             rw.update(
                 status="done",
                 stage="跨模型深度改写已完成",
@@ -608,7 +621,7 @@ def _mark_rw_running(rw: dict, stage: str) -> None:
 def _fail_rw(rw: dict, msg: str, *, kind: str = "error", detail: str = "") -> None:
     pm = rw.pop("_prev_meta", None)
     if isinstance(pm, dict) and isinstance(rw.get("result"), dict):
-        for k in ("finished_at", "provider", "model", "focus", "source_models", "usage"):
+        for k in ("finished_at", "provider", "model", "language", "focus", "source_models", "usage"):
             if k in pm:
                 rw[k] = pm[k]
     rw["status"] = "error"
@@ -620,14 +633,144 @@ def _fail_rw(rw: dict, msg: str, *, kind: str = "error", detail: str = "") -> No
     rw["updated_at"] = store_now()
 
 
+# ---------------------------------------------------------------- 改写版本解析与结构化导出
+def rewrite_versions(rw: dict | None) -> list[dict]:
+    """将 rewrite 对象归一化为按时间递增的完整版本列表（v1..vN，最后一项为当前最新已完成版本）。"""
+    if not isinstance(rw, dict):
+        return []
+    out: list[dict] = []
+    hist = rw.get("versions") if isinstance(rw.get("versions"), list) else []
+    for idx, item in enumerate(hist):
+        if not isinstance(item, dict):
+            continue
+        res = item.get("result")
+        if not isinstance(res, dict) or not res:
+            continue
+        raw_v = item.get("version")
+        try:
+            ver_num = int(raw_v) if raw_v else (idx + 1)
+        except (TypeError, ValueError):
+            ver_num = idx + 1
+        out.append({
+            "version": ver_num,
+            "finished_at": item.get("finished_at"),
+            "provider": item.get("provider") or "",
+            "model": item.get("model") or "",
+            "language": item.get("language") or rw.get("language") or "",
+            "focus": item.get("focus") or "",
+            "source_models": item.get("source_models") or [],
+            "usage": item.get("usage") or {},
+            "result": res,
+            "latest": False,
+        })
+    res_cur = rw.get("result")
+    if isinstance(res_cur, dict) and res_cur:
+        # 若新版本正在排队/运行中，旧已完成版本的元数据保存在 _prev_meta 中，避免被新模型名污染
+        use_prev = rw.get("status") in ("queued", "running") and isinstance(rw.get("_prev_meta"), dict)
+        meta = rw["_prev_meta"] if use_prev else rw
+        next_ver = max((v["version"] for v in out), default=0) + 1
+        out.append({
+            "version": next_ver,
+            "finished_at": meta.get("finished_at") or rw.get("finished_at") or rw.get("updated_at"),
+            "provider": meta.get("provider") or "",
+            "model": meta.get("model") or "",
+            "language": meta.get("language") or rw.get("language") or "",
+            "focus": meta.get("focus") or "",
+            "source_models": meta.get("source_models") if "source_models" in meta else (rw.get("source_models") or []),
+            "usage": meta.get("usage") or {},
+            "result": res_cur,
+            "latest": True,
+        })
+    elif out:
+        out[-1]["latest"] = True
+    return out
+
+
+def resolve_rewrite_version(rw: dict | None, version: int | None = None) -> tuple[dict | None, int, int]:
+    """按版本号提取指定改写版本快照；version=None 默认取最新已完成版本。返回 (snapshot, ver_num, total)。"""
+    vers = rewrite_versions(rw)
+    if not vers:
+        return None, 0, 0
+    if version is None:
+        chosen = vers[-1]
+    else:
+        chosen = next((v for v in vers if v["version"] == int(version)), None)
+        if not chosen:
+            return None, 0, len(vers)
+    snap = dict(chosen)
+    snap["total_versions"] = len(vers)
+    return snap, int(chosen["version"]), len(vers)
+
+
+def rewrite_export_payload(
+    rw: dict | None,
+    *,
+    version: int | None = None,
+    orig_title: str = "",
+    multi_model: bool = False,
+    job_id: str = "",
+    compare_key: str = "",
+    job_ids: list[str] | None = None,
+) -> tuple[dict | None, int, int]:
+    """构造独立改写稿的标准结构化 JSON 导出载荷（支持指定历史版本）。"""
+    all_vers = rewrite_versions(rw)
+    snap, ver_num, total = resolve_rewrite_version(rw, version=version)
+    if not snap:
+        return None, 0, total
+    payload: dict[str, Any] = {
+        "kind": "reflexive-reader-compare-rewrite" if multi_model else "reflexive-reader-rewrite",
+        "exported_at": store_now(),
+        "orig_title": orig_title,
+        "version": ver_num,
+        "total_versions": total,
+        "is_latest": bool(snap.get("latest")),
+        "provider": snap.get("provider") or "",
+        "model": snap.get("model") or "",
+        "language": snap.get("language") or "",
+        "focus": snap.get("focus") or "",
+        "finished_at": snap.get("finished_at"),
+        "source_models": snap.get("source_models") or [],
+        "usage": snap.get("usage") or {},
+        "result": snap.get("result") or {},
+        "versions_summary": [
+            {
+                "version": v["version"],
+                "is_latest": bool(v.get("latest")),
+                "provider": v.get("provider") or "",
+                "model": v.get("model") or "",
+                "focus": v.get("focus") or "",
+                "finished_at": v.get("finished_at"),
+                "rewritten_title": str((v.get("result") or {}).get("rewritten_title") or ""),
+            }
+            for v in all_vers
+        ],
+    }
+    if multi_model:
+        payload["compare_key"] = compare_key
+        payload["job_ids"] = list(job_ids or [])
+    else:
+        payload["job_id"] = job_id
+    return payload, ver_num, total
+
+
 # ---------------------------------------------------------------- 改写稿 Markdown 导出
 def _md_esc_cell(v: Any) -> str:
     return str(v or "").replace("\n", " ").replace("|", "\\|").strip()
 
 
-def rewrite_to_markdown(rw: dict, *, orig_title: str = "", base_level: int = 1, multi_model: bool = False) -> str:
-    """将已完成的深度改写结果渲染为结构清晰的 Markdown 论文文档（既可独立导出，也可嵌入总报告）。"""
-    res = (rw or {}).get("result")
+def rewrite_to_markdown(
+    rw: dict,
+    *,
+    orig_title: str = "",
+    base_level: int = 1,
+    multi_model: bool = False,
+    version: int | None = None,
+) -> str:
+    """将已完成的深度改写结果渲染为结构清晰的 Markdown 论文文档（既可独立导出，也可嵌入总报告，支持指定版本）。"""
+    snap, ver_num, total = resolve_rewrite_version(rw, version=version)
+    if not snap:
+        return ""
+    res = snap.get("result")
     if not isinstance(res, dict) or not res:
         return ""
     h1 = "#" * max(1, min(4, base_level))
@@ -649,16 +792,19 @@ def rewrite_to_markdown(rw: dict, *, orig_title: str = "", base_level: int = 1, 
     meta_lines = []
     if orig_title:
         meta_lines.append(f"- 原文：《{orig_title}》")
-    prov = rw.get("provider") or ""
-    mod = rw.get("model") or "default"
+    if total > 1 or version is not None:
+        tag = "最新" if snap.get("latest") else "历史版本"
+        meta_lines.append(f"- 改写版本：v{ver_num}（{tag}，共 {total} 版）")
+    prov = snap.get("provider") or ""
+    mod = snap.get("model") or "default"
     if prov or mod:
         meta_lines.append(f"- 执笔模型：{prov} {mod}".strip())
-    src_models = rw.get("source_models") or []
+    src_models = snap.get("source_models") or []
     if src_models:
         names = "、".join(f"{m.get('provider', '')} {m.get('model', 'default')}".strip() for m in src_models)
         meta_lines.append(f"- 综合审计来源（{len(src_models)} 个模型）：{names}")
-    if rw.get("focus"):
-        meta_lines.append(f"- 改写侧重：{rw['focus']}")
+    if snap.get("focus"):
+        meta_lines.append(f"- 改写侧重：{snap['focus']}")
     if meta_lines:
         out.append("\n".join(meta_lines) + "\n")
 

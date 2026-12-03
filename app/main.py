@@ -16,13 +16,19 @@ from starlette.concurrency import run_in_threadpool
 
 from .config import CLI_PROVIDERS, ROOT, _normalize_provider, settings
 from . import auth, export_pdf, health, runtime
-from .export_docx import compare_to_docx, job_to_docx
+from .export_docx import compare_to_docx, job_to_docx, rewrite_to_docx
 from .ingest import Document, IngestError, parse_file, parse_pasted, parse_url
 from .labels import LABELS
 from .library import FORMAT_LABELS, LibraryError, doc_hash, markdown_data_block, parse_import
 from .pipeline import framework_public, summarize_checkpoint
 from .report_md import compare_to_markdown, compute_compare_findings, job_to_markdown
-from .rewrite import check_compare_rewrite_eligibility, check_rewrite_eligibility, rewrite_to_markdown
+from .rewrite import (
+    check_compare_rewrite_eligibility,
+    check_rewrite_eligibility,
+    resolve_rewrite_version,
+    rewrite_export_payload,
+    rewrite_to_markdown,
+)
 from .runner import submit, submit_compare_rewrite, submit_job_rewrite
 from .store import store
 
@@ -426,10 +432,17 @@ def _disposition(filename: str, ascii_fallback: str) -> str:
 
 
 def _sanitize_rewrite_for_guest(rw: dict | None) -> dict | None:
-    """访客只能看到已完成的改写结果，且不暴露内部错误详情与提示词细节。"""
-    if not isinstance(rw, dict) or rw.get("status") != "done" or not isinstance(rw.get("result"), dict):
+    """访客只能看到已完成的改写结果，且不暴露内部错误详情与运行中状态（管理员生成新版本时仍保留旧已完成版本可见）。"""
+    if not isinstance(rw, dict) or not isinstance(rw.get("result"), dict) or not rw["result"]:
         return None
     out = {k: v for k, v in rw.items() if k not in ("error", "error_kind", "error_detail") and not str(k).startswith("_")}
+    if rw.get("status") != "done":
+        pm = rw.get("_prev_meta") if isinstance(rw.get("_prev_meta"), dict) else {}
+        for k in ("finished_at", "provider", "model", "language", "focus", "source_models", "usage"):
+            if k in pm:
+                out[k] = pm[k]
+        out["status"] = "done"
+        out["stage"] = "深度改写已完成"
     return out
 
 
@@ -694,12 +707,39 @@ def job_text(request: Request, job_id: str) -> PlainTextResponse:
 
 # ---------------------------------------------------------------- 论文深度反身改写（单模型）
 class RewriteRequest(BaseModel):
+    provider: str = ""
+    model: str = ""
     focus: str = ""
+
+
+class RewriteDocxRequest(BaseModel):
+    version: int | None = None
+    appendix: bool = True
+    source: bool = False
+
+
+def _resolve_rw_or_404(rw: dict | None, version: int | None, empty_msg: str) -> tuple[dict, int, int]:
+    snap, ver_num, total = resolve_rewrite_version(rw, version=version)
+    if not snap:
+        if version is not None and total > 0:
+            raise HTTPException(404, f"未找到改写版本 v{version}（当前共有 {total} 个版本）。")
+        raise HTTPException(404, empty_msg)
+    return snap, ver_num, total
+
+
+def _rw_ver_suffix(ver: int, total: int, explicit: int | None) -> str:
+    return f"-v{ver}" if (total > 1 or explicit is not None) else ""
+
+
+def _job_orig_title(job: dict, job_id: str) -> str:
+    d = job.get("document") or {}
+    o0 = ((job.get("orders") or {}).get("0") or {}).get("current") or {}
+    return str((job.get("library") or {}).get("title") or o0.get("title") or d.get("title") or job_id)
 
 
 @app.post("/api/jobs/{job_id}/rewrite")
 def start_job_rewrite(job_id: str, req: RewriteRequest | None = None) -> dict:
-    """在剖析任务全部完成后，使用该任务原本的剖析模型基于五阶审计结论深度改写原论文（书籍等自动拒绝）。"""
+    """在剖析任务全部完成后，基于五阶审计结论深度改写原论文（默认沿用原剖析模型，也支持重新改写时切换执笔模型；书籍等自动拒绝）。"""
     req = req or RewriteRequest()
     job = store.get(job_id)
     if not job:
@@ -708,18 +748,24 @@ def start_job_rewrite(job_id: str, req: RewriteRequest | None = None) -> dict:
     if not elig["eligible"]:
         raise HTTPException(400, elig["reason"] or "该记录不满足深度改写条件。")
     opts = job.get("options") or {}
-    provider = _normalize_provider(str(opts.get("provider") or "")) or settings.provider
-    model = str(opts.get("model") or "").strip() or settings.model_for(provider)
-    cfg_err = settings.config_error_for(provider)
-    if cfg_err:
-        raise HTTPException(400, f"原剖析模型所属服务商未就绪：{cfg_err}")
+    orig_provider = _normalize_provider(str(opts.get("provider") or "")) or settings.provider
+    orig_model = str(opts.get("model") or "").strip() or settings.model_for(orig_provider)
+    if (req.provider or "").strip():
+        provider = _pick_provider(req.provider)
+        model = (req.model or "").strip() or settings.model_for(provider)
+    else:
+        provider = orig_provider
+        model = (req.model or "").strip() or orig_model
+        cfg_err = settings.config_error_for(provider)
+        if cfg_err:
+            raise HTTPException(400, f"原剖析模型所属服务商未就绪：{cfg_err}")
     language = str(opts.get("language") or settings.output_language)
     rw, err_msg, code = store.prepare_job_rewrite(
         job_id, provider=provider, model=model, language=language, focus=(req.focus or "")[:1500],
     )
     if not rw:
         raise HTTPException(code, err_msg)
-    submit_job_rewrite(job_id, provider, focus=(req.focus or "")[:1500])
+    submit_job_rewrite(job_id, provider, model=model, focus=(req.focus or "")[:1500])
     return {"ok": True, "job_id": job_id, "provider": provider, "model": model, "rewrite": rw}
 
 
@@ -730,20 +776,98 @@ def cancel_job_rewrite(job_id: str) -> dict:
 
 
 @app.get("/api/jobs/{job_id}/rewrite/markdown")
-def job_rewrite_markdown(request: Request, job_id: str) -> PlainTextResponse:
-    """单独导出该记录的深度改写论文（干净 Markdown）。"""
+def job_rewrite_markdown(request: Request, job_id: str, version: int | None = None) -> PlainTextResponse:
+    """单独导出该记录的深度改写论文（干净 Markdown，支持指定历史版本，零模型调用）。"""
     job = _job_for(request, job_id, effective=False)
     rw = job.get("rewrite")
-    if not isinstance(rw, dict) or rw.get("status") != "done" or not isinstance(rw.get("result"), dict):
-        raise HTTPException(404, "该记录尚未生成已完成的深度改写稿。")
-    d = job.get("document") or {}
-    o0 = ((job.get("orders") or {}).get("0") or {}).get("current") or {}
-    orig_title = (job.get("library") or {}).get("title") or o0.get("title") or d.get("title") or job_id
-    md = rewrite_to_markdown(rw, orig_title=str(orig_title), base_level=1, multi_model=False)
-    rw_title = str((rw.get("result") or {}).get("rewritten_title") or orig_title)
-    fname = _safe_dl_name(rw_title, "-深度改写.md", "rewrite")
+    snap, ver_num, total = _resolve_rw_or_404(rw, version, "该记录尚未生成已完成的深度改写稿。")
+    orig_title = _job_orig_title(job, job_id)
+    md = rewrite_to_markdown(rw, orig_title=orig_title, base_level=1, multi_model=False, version=ver_num)
+    rw_title = str((snap.get("result") or {}).get("rewritten_title") or orig_title)
+    vtag = _rw_ver_suffix(ver_num, total, version)
+    fname = _safe_dl_name(rw_title, f"-深度改写{vtag}.md", "rewrite")
     return PlainTextResponse(md, media_type="text/markdown; charset=utf-8",
-                             headers={"Content-Disposition": _disposition(fname, "rewrite.md")})
+                             headers={"Content-Disposition": _disposition(fname, f"rewrite{vtag}.md")})
+
+
+@app.get("/api/jobs/{job_id}/rewrite/json")
+def job_rewrite_json(request: Request, job_id: str, version: int | None = None) -> Response:
+    """单独导出该记录的结构化深度改写 JSON（支持指定历史版本，零模型调用）。"""
+    job = _job_for(request, job_id, effective=False)
+    rw = job.get("rewrite")
+    orig_title = _job_orig_title(job, job_id)
+    payload, ver_num, total = rewrite_export_payload(
+        rw, version=version, orig_title=orig_title, multi_model=False, job_id=job_id,
+    )
+    if not payload:
+        if version is not None and total > 0:
+            raise HTTPException(404, f"未找到改写版本 v{version}（当前共有 {total} 个版本）。")
+        raise HTTPException(404, "该记录尚未生成已完成的深度改写稿。")
+    rw_title = str((payload.get("result") or {}).get("rewritten_title") or orig_title)
+    vtag = _rw_ver_suffix(ver_num, total, version)
+    fname = _safe_dl_name(rw_title, f"-深度改写{vtag}.json", "rewrite")
+    return Response(
+        content=json.dumps(payload, ensure_ascii=False, indent=2),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": _disposition(fname, f"rewrite{vtag}.json")},
+    )
+
+
+async def _render_job_rewrite_docx_response(
+    request: Request,
+    job_id: str,
+    *,
+    version: int | None,
+    include_appendix: bool,
+    include_source: bool,
+) -> Response:
+    job = _job_for(request, job_id, effective=False)
+    rw = job.get("rewrite")
+    snap, ver_num, total = _resolve_rw_or_404(rw, version, "该记录尚未生成已完成的深度改写稿。")
+    orig_title = _job_orig_title(job, job_id)
+    src = _source_for(request, job_id) if include_source else None
+    char_count = int((job.get("document") or {}).get("char_count") or 0)
+    data = await run_in_threadpool(
+        rewrite_to_docx,
+        rw,
+        orig_title=orig_title,
+        multi_model=False,
+        version=ver_num,
+        include_appendix=include_appendix,
+        source_text=src,
+        source_char_count=char_count,
+    )
+    rw_title = str((snap.get("result") or {}).get("rewritten_title") or orig_title)
+    vtag = _rw_ver_suffix(ver_num, total, version)
+    fname = _safe_dl_name(rw_title, f"-深度改写{vtag}.docx", "rewrite")
+    return Response(
+        content=data,
+        media_type=_DOCX_MIME,
+        headers={"Content-Disposition": _disposition(fname, f"rewrite{vtag}.docx")},
+    )
+
+
+@app.get("/api/jobs/{job_id}/rewrite/docx")
+async def job_rewrite_docx_get(
+    request: Request,
+    job_id: str,
+    version: int | None = None,
+    appendix: int = 1,
+    source: int = 0,
+) -> Response:
+    """将单篇深度改写稿精排导出为 Word (.docx)（支持指定版本，纯本地程序排版，不消耗额度）。"""
+    return await _render_job_rewrite_docx_response(
+        request, job_id, version=version, include_appendix=bool(appendix), include_source=bool(source),
+    )
+
+
+@app.post("/api/jobs/{job_id}/rewrite/docx")
+async def job_rewrite_docx_post(request: Request, job_id: str, req: RewriteDocxRequest | None = None) -> Response:
+    """网页端导出单篇深度改写 Word (.docx)（支持指定版本与版块勾选项）。"""
+    req = req or RewriteDocxRequest()
+    return await _render_job_rewrite_docx_response(
+        request, job_id, version=req.version, include_appendix=req.appendix, include_source=req.source,
+    )
 
 
 # ---------------------------------------------------------------- 多模型对比导出 & 跨模型辩证改写
@@ -994,22 +1118,119 @@ def cancel_compare_rewrite(req: CompareCancelRequest) -> dict:
     return {"ok": True}
 
 
+class CompareRewriteDocxRequest(BaseModel):
+    ids: list[str]
+    version: int | None = None
+    appendix: bool = True
+    source: bool = False
+
+
 @app.get("/api/compare/rewrite/markdown")
-def compare_rewrite_markdown(request: Request, ids: str = "") -> PlainTextResponse:
-    """单独导出多模型对比的跨模型深度改写论文（干净 Markdown）。"""
+def compare_rewrite_markdown(request: Request, ids: str = "", version: int | None = None) -> PlainTextResponse:
+    """单独导出多模型对比的跨模型深度改写论文（干净 Markdown，支持指定历史版本，零模型调用）。"""
     jobs = _load_compare_jobs(request, ids, effective=False)
     cmp_key = store.compare_key([j["id"] for j in jobs])
     rw = store.get_compare_rewrite(cmp_key)
     if not auth.is_admin(request):
         rw = _sanitize_rewrite_for_guest(rw)
-    if not isinstance(rw, dict) or rw.get("status") != "done" or not isinstance(rw.get("result"), dict):
-        raise HTTPException(404, "该对比组尚未生成已完成的跨模型深度改写稿。")
+    snap, ver_num, total = _resolve_rw_or_404(rw, version, "该对比组尚未生成已完成的跨模型深度改写稿。")
     orig_title = _compare_title(jobs)
-    md = rewrite_to_markdown(rw, orig_title=orig_title, base_level=1, multi_model=True)
-    rw_title = str((rw.get("result") or {}).get("rewritten_title") or orig_title)
-    fname = _safe_dl_name(rw_title, "-跨模型深度改写.md", "compare-rewrite")
+    md = rewrite_to_markdown(rw, orig_title=orig_title, base_level=1, multi_model=True, version=ver_num)
+    rw_title = str((snap.get("result") or {}).get("rewritten_title") or orig_title)
+    vtag = _rw_ver_suffix(ver_num, total, version)
+    fname = _safe_dl_name(rw_title, f"-跨模型深度改写{vtag}.md", "compare-rewrite")
     return PlainTextResponse(md, media_type="text/markdown; charset=utf-8",
-                             headers={"Content-Disposition": _disposition(fname, "compare-rewrite.md")})
+                             headers={"Content-Disposition": _disposition(fname, f"compare-rewrite{vtag}.md")})
+
+
+@app.get("/api/compare/rewrite/json")
+def compare_rewrite_json(request: Request, ids: str = "", version: int | None = None) -> Response:
+    """单独导出多模型对比的跨模型深度改写结构化 JSON（支持指定历史版本，零模型调用）。"""
+    jobs = _load_compare_jobs(request, ids, effective=False)
+    cmp_key = store.compare_key([j["id"] for j in jobs])
+    rw = store.get_compare_rewrite(cmp_key)
+    if not auth.is_admin(request):
+        rw = _sanitize_rewrite_for_guest(rw)
+    orig_title = _compare_title(jobs)
+    payload, ver_num, total = rewrite_export_payload(
+        rw,
+        version=version,
+        orig_title=orig_title,
+        multi_model=True,
+        compare_key=cmp_key,
+        job_ids=[j["id"] for j in jobs],
+    )
+    if not payload:
+        if version is not None and total > 0:
+            raise HTTPException(404, f"未找到改写版本 v{version}（当前共有 {total} 个版本）。")
+        raise HTTPException(404, "该对比组尚未生成已完成的跨模型深度改写稿。")
+    rw_title = str((payload.get("result") or {}).get("rewritten_title") or orig_title)
+    vtag = _rw_ver_suffix(ver_num, total, version)
+    fname = _safe_dl_name(rw_title, f"-跨模型深度改写{vtag}.json", "compare-rewrite")
+    return Response(
+        content=json.dumps(payload, ensure_ascii=False, indent=2),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": _disposition(fname, f"compare-rewrite{vtag}.json")},
+    )
+
+
+async def _render_compare_rewrite_docx_response(
+    request: Request,
+    raw_ids: str | list[str],
+    *,
+    version: int | None,
+    include_appendix: bool,
+    include_source: bool,
+) -> Response:
+    jobs = _load_compare_jobs(request, raw_ids, effective=False)
+    cmp_key = store.compare_key([j["id"] for j in jobs])
+    rw = store.get_compare_rewrite(cmp_key)
+    if not auth.is_admin(request):
+        rw = _sanitize_rewrite_for_guest(rw)
+    snap, ver_num, total = _resolve_rw_or_404(rw, version, "该对比组尚未生成已完成的跨模型深度改写稿。")
+    orig_title = _compare_title(jobs)
+    src = _compare_source(request, jobs) if include_source else None
+    char_count = int((jobs[0].get("document") or {}).get("char_count") or 0) if jobs else 0
+    data = await run_in_threadpool(
+        rewrite_to_docx,
+        rw,
+        orig_title=orig_title,
+        multi_model=True,
+        version=ver_num,
+        include_appendix=include_appendix,
+        source_text=src,
+        source_char_count=char_count,
+    )
+    rw_title = str((snap.get("result") or {}).get("rewritten_title") or orig_title)
+    vtag = _rw_ver_suffix(ver_num, total, version)
+    fname = _safe_dl_name(rw_title, f"-跨模型深度改写{vtag}.docx", "compare-rewrite")
+    return Response(
+        content=data,
+        media_type=_DOCX_MIME,
+        headers={"Content-Disposition": _disposition(fname, f"compare-rewrite{vtag}.docx")},
+    )
+
+
+@app.get("/api/compare/rewrite/docx")
+async def compare_rewrite_docx_get(
+    request: Request,
+    ids: str = "",
+    version: int | None = None,
+    appendix: int = 1,
+    source: int = 0,
+) -> Response:
+    """将跨模型辩证深度改写稿精排导出为 Word (.docx)（支持指定版本，纯本地程序排版，不消耗额度）。"""
+    return await _render_compare_rewrite_docx_response(
+        request, ids, version=version, include_appendix=bool(appendix), include_source=bool(source),
+    )
+
+
+@app.post("/api/compare/rewrite/docx")
+async def compare_rewrite_docx_post(request: Request, req: CompareRewriteDocxRequest) -> Response:
+    """网页端导出跨模型辩证深度改写 Word (.docx)（支持指定版本与版块勾选项）。"""
+    return await _render_compare_rewrite_docx_response(
+        request, req.ids, version=req.version, include_appendix=req.appendix, include_source=req.source,
+    )
 
 
 # ---------------------------------------------------------------- 资料库

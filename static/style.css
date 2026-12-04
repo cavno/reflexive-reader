@@ -160,6 +160,7 @@ input[type=range] { width: 100%; accent-color: var(--ink); }
   border: 1px solid var(--rule-2);
 }
 .chip.w { background: hsl(210 30% 92%); }
+.chip.ok { background: hsl(145 30% 93%); border-color: hsl(145 22% 81%); color: hsl(145 38% 24%); }
 .thesis { font-family: var(--serif); font-size: 16.5px; line-height: 1.75; color: var(--ink); margin: 12px 0 0; border-left: 3px solid var(--ink); padding-left: 14px; }
 .toolbar { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
 

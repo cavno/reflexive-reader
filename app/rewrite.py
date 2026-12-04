@@ -22,6 +22,16 @@ from .config import settings
 from .ingest import truncate_utf8, utf8_len
 from .library import doc_hash
 from .llm import Cancelled, LLMError, make_client
+from .longtext import (
+    FullTextIndex,
+    effective_direct_token_limit,
+    effective_rewrite_token_limit,
+    effective_session_token_limit,
+    estimate_tokens_from_meta,
+    fits_direct_lossless,
+    fits_session_lossless,
+    text_token_profile,
+)
 from .orders import ORDER_BY_LEVEL, A, I, O, S
 from .report_md import compute_compare_findings
 from .store import now as store_now, store
@@ -133,6 +143,8 @@ BLUEPRINT_SCHEMA = O({
         "heading": REWRITE_SCHEMA["properties"]["sections"]["items"]["properties"]["heading"],
         "role": REWRITE_SCHEMA["properties"]["sections"]["items"]["properties"]["role"],
         "source_coverage": S("本章必须完整承接、对话与升维重铸的原文章节、核心概念、思想家脉络、具体案例与论点清单（严禁空泛，必须具名列出）"),
+        "source_span_ids": A(S(), "超窗模式下对应本章的原文编号片段列表（如 S001, S014，来自目录地图；非超窗全文模式可留空数组）"),
+        "retrieval_queries": A(S(), "精写本章时可用于从本地 100% 原文库精准回查的 2-5 个核心术语、思想家、公式或案例关键词"),
         "audit_constraints": S("本章必须在幕后暗中消化并兑现的具体审计批判、逻辑漏洞、反馈反噬、学习盲区、视角偏见或多模型分歧"),
         "core_tension": S("本章的核心认知落差、推演轴线与能量走势设计"),
         "key_moves": A(S(), "本章纵深展开的 4-6 个具体论述层次（确保后续精写有足够深度与肌理，绝不沦为短评提纲）"),
@@ -210,18 +222,30 @@ REWRITE_SYSTEM_PRIMER = """\
 """
 
 
-# ---------------------------------------------------------------- 论文 vs 书籍准入判定
-def _allow_mislabeled_book_paper(media_type: str, char_count: int, pages: int) -> bool:
-    """非 EPUB、非文学且篇幅在论文上限内的 docx/markdown/pdf，允许放行（避免带章节结构的长论文被零阶误标为书籍）。"""
+# ---------------------------------------------------------------- 论文 vs 书籍准入判定（Token 感知）
+def _allow_mislabeled_book_paper(media_type: str, char_count: int, pages: int, *, est_tokens: int = 0) -> bool:
+    """非 EPUB、非文学且篇幅在论文 Token 上限内的 docx/markdown/pdf，允许放行（避免带章节结构的长论文或英文长文被零阶误标为书籍）。"""
+    tok_limit = effective_rewrite_token_limit("")
+    within_len = (est_tokens <= tok_limit) if est_tokens > 0 else (char_count <= int(settings.rewrite_max_chars))
     return (
         media_type in PAPER_OVERRIDE_MEDIA_TYPES
-        and 0 < char_count <= int(settings.rewrite_max_chars)
+        and char_count > 0
+        and within_len
         and pages <= BOOK_PDF_MAX_PAGES
     )
 
 
+def _doc_est_tokens(doc: dict, job: dict | None = None) -> int:
+    fid = (job.get("fidelity") or {}) if isinstance(job, dict) else {}
+    if isinstance(fid, dict) and int(fid.get("est_tokens") or 0) > 0:
+        return int(fid["est_tokens"])
+    char_count = int(doc.get("char_count") or 0)
+    excerpt = str(doc.get("excerpt") or "")
+    return estimate_tokens_from_meta(char_count, excerpt)
+
+
 def check_rewrite_eligibility(job: dict | None, *, has_source: bool | None = None) -> dict:
-    """判定单条剖析记录是否适合「深度改写」（仅针对论文/文章等，书籍/教材/文学/EPUB/超长书稿自动排除）。"""
+    """判定单条剖析记录是否适合「深度改写」（仅针对论文/文章等，书籍/教材/文学/EPUB/超长书稿自动排除；按真实 Token 感知中英文体量）。"""
     if not isinstance(job, dict):
         return {"eligible": False, "is_book": False, "reason": "记录不存在。"}
     doc = job.get("document") or {}
@@ -231,6 +255,7 @@ def check_rewrite_eligibility(job: dict | None, *, has_source: bool | None = Non
     media_type = str(doc.get("media_type") or "").strip().lower()
     char_count = int(doc.get("char_count") or 0)
     pages = int((doc.get("meta") or {}).get("pages") or 0)
+    est_tokens = _doc_est_tokens(doc, job)
 
     # 1. 先判定是否为书籍 / 文学体裁（即便未完成，也标记 is_book 以便 UI 干净隐藏）
     if media_type in BOOK_MEDIA_TYPES:
@@ -239,12 +264,12 @@ def check_rewrite_eligibility(job: dict | None, *, has_source: bool | None = Non
         return {"eligible": False, "is_book": True, "reason": "该文本属于「想象文学」，改写功能仅面向论文与论证性文章。"}
     if medium in STRICT_NON_PAPER_MEDIA:
         return {"eligible": False, "is_book": True, "reason": f"该文本被识别为「{medium}」（非论文/文章类），无需提供改写。"}
-    char_limit = max(int(settings.rewrite_max_chars), 120_000) if medium == "学术论文" else int(settings.rewrite_max_chars)
-    if char_count > char_limit:
+    tok_limit = effective_rewrite_token_limit(medium)
+    if est_tokens > tok_limit:
         return {
             "eligible": False,
             "is_book": True,
-            "reason": f"原文篇幅达 {char_count:,} 字符（超过论文改写上限 {char_limit:,} 字符，属于书籍/专著体量），无需提供改写。",
+            "reason": f"原文篇幅达 {char_count:,} 字符（估算约 {est_tokens:,} tokens，超过论文改写上限 {tok_limit:,} tokens，属于书籍/专著体量），无需提供改写。",
         }
     page_limit = PAPER_PDF_MAX_PAGES if medium == "学术论文" else BOOK_PDF_MAX_PAGES
     if pages > page_limit:
@@ -253,7 +278,7 @@ def check_rewrite_eligibility(job: dict | None, *, has_source: bool | None = Non
             "is_book": True,
             "reason": f"PDF 共 {pages} 页（超过论文页数阈值 {page_limit} 页，属于书籍体量），无需提供改写。",
         }
-    if medium == "书籍" and not _allow_mislabeled_book_paper(media_type, char_count, pages):
+    if medium == "书籍" and not _allow_mislabeled_book_paper(media_type, char_count, pages, est_tokens=est_tokens):
         return {"eligible": False, "is_book": True, "reason": "该文本被识别为「书籍」（非论文/文章类），无需提供改写。"}
 
     # 2. 任务完成度与原文可用性检查
@@ -268,7 +293,7 @@ def check_rewrite_eligibility(job: dict | None, *, has_source: bool | None = Non
 
 
 def check_compare_rewrite_eligibility(jobs: list[dict], *, has_source: bool | None = None) -> dict:
-    """判定多模型对比组是否适合「跨模型综合深度改写」。"""
+    """判定多模型对比组是否适合「跨模型综合深度改写」（Token 感知中英文体量，书籍等自动排除）。"""
     if not jobs:
         return {"eligible": False, "is_book": False, "reason": "没有可对比的记录。"}
     first_doc = jobs[0].get("document") or {}
@@ -277,10 +302,11 @@ def check_compare_rewrite_eligibility(jobs: list[dict], *, has_source: bool | No
     if not same_doc:
         return {"eligible": False, "is_book": False, "reason": "所选记录不是同一份原文，不能合并做跨模型改写。"}
 
-    # 检查媒介与长度（硬性书稿信号直接排除；≤8 万字非 EPUB 的 docx/markdown/pdf 不因零阶误标「书籍」而误杀）
+    # 检查媒介与长度（硬性书稿信号直接排除；英文论文/报告按真实 Token 换算不误杀）
     media_type = str(first_doc.get("media_type") or "").strip().lower()
     char_count = int(first_doc.get("char_count") or 0)
     pages = int((first_doc.get("meta") or {}).get("pages") or 0)
+    est_tokens = _doc_est_tokens(first_doc, jobs[0])
     if media_type in BOOK_MEDIA_TYPES:
         return {"eligible": False, "is_book": True, "reason": "EPUB 属于电子书媒介，书籍无需改写。"}
 
@@ -298,12 +324,12 @@ def check_compare_rewrite_eligibility(jobs: list[dict], *, has_source: bool | No
         return {"eligible": False, "is_book": True, "reason": f"对比模型判定该文本为「{top_non}」（非论文/文章类），无需提供改写。"}
 
     is_academic_paper = bool(done_jobs) and paper_votes * 2 >= len(done_jobs)
-    char_limit = max(int(settings.rewrite_max_chars), 120_000) if is_academic_paper else int(settings.rewrite_max_chars)
-    if char_count > char_limit:
+    tok_limit = effective_rewrite_token_limit("学术论文" if is_academic_paper else "")
+    if est_tokens > tok_limit:
         return {
             "eligible": False,
             "is_book": True,
-            "reason": f"原文篇幅达 {char_count:,} 字符（超过论文改写上限 {char_limit:,} 字符，属于书籍体量），无需提供改写。",
+            "reason": f"原文篇幅达 {char_count:,} 字符（估算约 {est_tokens:,} tokens，超过论文改写上限 {tok_limit:,} tokens，属于书籍体量），无需提供改写。",
         }
     page_limit = PAPER_PDF_MAX_PAGES if is_academic_paper else BOOK_PDF_MAX_PAGES
     if pages > page_limit:
@@ -312,7 +338,7 @@ def check_compare_rewrite_eligibility(jobs: list[dict], *, has_source: bool | No
             "is_book": True,
             "reason": f"PDF 共 {pages} 页（超过论文页数阈值 {page_limit} 页，属于书籍体量），无需提供改写。",
         }
-    if done_jobs and book_votes * 2 >= len(done_jobs) and not _allow_mislabeled_book_paper(media_type, char_count, pages):
+    if done_jobs and book_votes * 2 >= len(done_jobs) and not _allow_mislabeled_book_paper(media_type, char_count, pages, est_tokens=est_tokens):
         top_book = next((m for m in media_votes if m in BOOK_MEDIA), "书籍")
         return {"eligible": False, "is_book": True, "reason": f"对比模型判定该文本为「{top_book}」（非论文/文章类），无需提供改写。"}
 
@@ -428,9 +454,14 @@ def _genre_writing_guide(o0: dict | None) -> str:
     )
 
 
-def _compute_rewrite_scale(char_count: int) -> dict[str, Any]:
-    """根据原文体量自适应计算目标章节数与单章纵深篇幅，避免长文被压缩成几千字的局部缩写。"""
-    n = max(0, int(char_count or 0))
+def _compute_rewrite_scale(char_count: int, *, est_tokens: int = 0) -> dict[str, Any]:
+    """根据原文体量（支持 Token 感知换算）自适应计算目标章节数与单章纵深篇幅，避免长文被压缩成几千字的局部缩写。"""
+    raw_n = max(0, int(char_count or 0))
+    if est_tokens > 0 and raw_n > 0:
+        # 英文长文按 token 等效中文体量校准（1 个中文字符 ≈ 0.92 token），避免 10 万英文字符被误按 10 万中文字过度膨胀
+        n = min(raw_n, max(1_500, int(round(est_tokens / 0.92))))
+    else:
+        n = raw_n
     if n < 3_000:
         return {
             "tier": "短篇精论",
@@ -498,9 +529,13 @@ def _compute_rewrite_scale(char_count: int) -> dict[str, Any]:
     }
 
 
-def _format_scale_directive(char_count: int) -> str:
-    sc = _compute_rewrite_scale(char_count)
-    n_desc = f"约 {char_count:,} 字符" if char_count > 0 else "完整篇幅"
+def _format_scale_directive(char_count: int, *, est_tokens: int = 0, lang_hint: str = "") -> str:
+    sc = _compute_rewrite_scale(char_count, est_tokens=est_tokens)
+    if char_count > 0:
+        tok_part = f"（估算约 {est_tokens:,} tokens{f'，{lang_hint}' if lang_hint else ''}）" if est_tokens > 0 else ""
+        n_desc = f"约 {char_count:,} 字符{tok_part}"
+    else:
+        n_desc = "完整篇幅"
     return (
         "【全量覆盖与篇幅纵深尺度（严禁局部缩写）】\n"
         f"- 原文体量：{n_desc}（归类：{sc['tier']}）。\n"
@@ -546,14 +581,34 @@ def _pack_compare_audit_dossier(done_jobs: list[dict], findings: dict, *, byte_b
     return dossier_str
 
 
-def build_single_rewrite_prompt(job: dict, *, focus: str = "", byte_budget: int = 0, char_count: int = 0) -> str:
-    """构建单模型深度改写【阶段一：全量上下文架构规划与篇章蓝图】提示词（始终保留 100% 完整原文）。"""
+_SUPER_WINDOW_BLUEPRINT_NOTE = (
+    "\n【超窗口原文回查锚点要求（极其重要）】\n"
+    "由于原文体量超出单次上下文窗口上限，上方 `<document_source_map>` 提供了带精确编号（`S001..SNNN`）的完整全篇目录与分卷档案/结构锚点。\n"
+    "请务必在 `chapter_plan` 的**每一章**中精确填写：\n"
+    "- `source_span_ids`：本章对应的 2–6 个原文片段编号（例如 `[\"S003\", \"S004\", \"S012\"]`）；\n"
+    "- `retrieval_queries`：2–5 个原文关键术语、专有名词、概念或公式词组。\n"
+    "系统将在阶段二写每一章前，据此自动从本地全文索引调取 **100% 逐字保真的原始正文**供该章独享精写！"
+)
+
+
+def build_single_rewrite_prompt(
+    job: dict,
+    *,
+    focus: str = "",
+    byte_budget: int = 0,
+    char_count: int = 0,
+    est_tokens: int = 0,
+    lang_hint: str = "",
+    super_window: bool = False,
+) -> str:
+    """构建单模型深度改写【阶段一：全量上下文架构规划与篇章蓝图】提示词（默认保留 100% 完整原文；超窗时配合编号索引与逐章原文回查）。"""
     dossier_str = _pack_single_audit_dossier(job, byte_budget=byte_budget)
     o0 = ((job.get("orders") or {}).get("0") or {}).get("current") or {}
     eff_chars = int(char_count or (job.get("document") or {}).get("char_count") or 0)
     genre_block = _genre_writing_guide(o0)
-    scale_block = _format_scale_directive(eff_chars)
+    scale_block = _format_scale_directive(eff_chars, est_tokens=est_tokens, lang_hint=lang_hint)
     focus_block = f"\n\n【用户特别指定的改写侧重 / 补充约束】\n{focus.strip()}\n" if (focus or "").strip() else ""
+    sw_note = f"\n{_SUPER_WINDOW_BLUEPRINT_NOTE}\n" if super_window else ""
     return (
         "以下是针对完整原文已经完成的【五阶反身剖析与审计档案】（包含零至四阶最终判定、Adler 四种批评、"
         "动态反馈与时滞盲区、学习护栏缺口、隐含目标/利益相关者/观察者效应/框架盲区及跨阶综合）：\n\n"
@@ -561,6 +616,7 @@ def build_single_rewrite_prompt(job: dict, *, focus: str = "", byte_budget: int 
         "## 改写阶段：一、全量上下文架构规划与篇章蓝图\n\n"
         f"{genre_block}\n\n"
         f"{scale_block}"
+        f"{sw_note}"
         f"{focus_block}\n"
         "【核心任务：基于全量原文与全部审计硬约束，规划一篇独立、全覆盖、高势能新作的完整架构与逐章蓝图（不是审计回应书，更不是五阶八股文）】\n"
         "1. **全量清点、绝不遗漏广度**：先在 `source_inventory` 中通盘清点原文从开头到结尾的全部核心板块、概念谱系、思想家对话、案例与主干论证，"
@@ -575,7 +631,15 @@ def build_single_rewrite_prompt(job: dict, *, focus: str = "", byte_budget: int 
 
 
 def build_compare_rewrite_prompt(
-    jobs: list[dict], *, findings: dict, focus: str = "", byte_budget: int = 0, char_count: int = 0
+    jobs: list[dict],
+    *,
+    findings: dict,
+    focus: str = "",
+    byte_budget: int = 0,
+    char_count: int = 0,
+    est_tokens: int = 0,
+    lang_hint: str = "",
+    super_window: bool = False,
 ) -> str:
     """构建多模型对比辩证深度改写【阶段一：全量上下文架构规划与篇章蓝图】提示词。"""
     done_jobs = [j for j in jobs if j.get("status") == "done" and j.get("synthesis")]
@@ -583,8 +647,9 @@ def build_compare_rewrite_prompt(
     o0 = ((done_jobs[0].get("orders") or {}).get("0") or {}).get("current") or {} if done_jobs else {}
     eff_chars = int(char_count or ((done_jobs[0].get("document") or {}).get("char_count") if done_jobs else 0) or 0)
     genre_block = _genre_writing_guide(o0)
-    scale_block = _format_scale_directive(eff_chars)
+    scale_block = _format_scale_directive(eff_chars, est_tokens=est_tokens, lang_hint=lang_hint)
     focus_block = f"\n\n【用户特别指定的改写侧重 / 补充约束】\n{focus.strip()}\n" if (focus or "").strip() else ""
+    sw_note = f"\n{_SUPER_WINDOW_BLUEPRINT_NOTE}\n" if super_window else ""
     return (
         f"以下是 {len(done_jobs)} 个独立模型对同一份完整原文分别完成的【多模型五阶反身对比审计档案】"
         "（含跨模型共识、跨模型分歧以及各模型的零至四阶完整审计与综合）：\n\n"
@@ -592,6 +657,7 @@ def build_compare_rewrite_prompt(
         "## 改写阶段：一、全量上下文跨模型架构规划与篇章蓝图\n\n"
         f"{genre_block}\n\n"
         f"{scale_block}"
+        f"{sw_note}"
         f"{focus_block}\n"
         "【核心任务：熔铸多模型共识与分歧，规划一篇全量覆盖、超越一切单一视角的高势能独立新作蓝图】\n"
         "1. **先裁决分歧、再设计骨架**：在 `multi_model_reconciliation` 中逐一核验原文，锚定全部跨模型共识、辩证升维化解全部跨模型分歧（不做平庸折中），"
@@ -605,7 +671,7 @@ def build_compare_rewrite_prompt(
 
 
 def _normalize_chapter_plan(blueprint: dict, scale: dict[str, Any]) -> list[dict]:
-    """清洗并校准阶段一输出的逐章蓝图：保底章节完整性与每章目标篇幅，防止模型低估字数或生成过多零碎小节。"""
+    """清洗并校准阶段一输出的逐章蓝图：保底章节完整性、每章目标篇幅以及超窗原文回查锚点。"""
     raw_plan = [x for x in (blueprint.get("chapter_plan") or []) if isinstance(x, dict)]
     max_cap = max(10, int(scale["max_chapters"]) + 2)
     cleaned: list[dict] = []
@@ -622,11 +688,15 @@ def _normalize_chapter_plan(blueprint: dict, scale: dict[str, Any]) -> list[dict
             tc = int(scale["ch_target"])
         tc = min(int(scale["ch_max"]), max(int(scale["ch_min"]), tc))
         moves = [str(m).strip() for m in (ch.get("key_moves") or []) if str(m).strip()]
+        span_ids = [str(s).strip() for s in (ch.get("source_span_ids") or []) if str(s).strip()][:8]
+        ret_queries = [str(q).strip() for q in (ch.get("retrieval_queries") or []) if str(q).strip()][:6]
         cleaned.append({
             "chapter_index": idx,
             "heading": heading,
             "role": role,
             "source_coverage": str(ch.get("source_coverage") or "").strip(),
+            "source_span_ids": span_ids,
+            "retrieval_queries": ret_queries,
             "audit_constraints": str(ch.get("audit_constraints") or "").strip(),
             "core_tension": str(ch.get("core_tension") or "").strip(),
             "key_moves": moves,
@@ -641,6 +711,8 @@ def _normalize_chapter_plan(blueprint: dict, scale: dict[str, Any]) -> list[dict
                 "heading": "一、问题裂口与隐蔽前提",
                 "role": "破题蓄势",
                 "source_coverage": "原文前半部分核心论题、基础概念与经验切入点",
+                "source_span_ids": [],
+                "retrieval_queries": [],
                 "audit_constraints": "消除概念滑移与隐含前提预设",
                 "core_tension": rq,
                 "key_moves": ["直击核心裂口", "剥离表层归因", "确立重框坐标"],
@@ -651,6 +723,8 @@ def _normalize_chapter_plan(blueprint: dict, scale: dict[str, Any]) -> list[dict
                 "heading": "二、结构反噬与深层机制",
                 "role": "机制深挖",
                 "source_coverage": "原文中段核心论证、思想脉络、机制剖析与关键案例",
+                "source_span_ids": [],
+                "retrieval_queries": [],
                 "audit_constraints": "补全动态反馈、时滞反噬与可修正性护栏",
                 "core_tension": "单向静态推演在现实反馈中的自我瓦解与重构路径",
                 "key_moves": ["揭示反作用力机制", "剖析时滞与异化", "建立动态修正路径"],
@@ -661,6 +735,8 @@ def _normalize_chapter_plan(blueprint: dict, scale: dict[str, Any]) -> list[dict
                 "heading": "三、坐标重塑与敞开边界",
                 "role": "破局敞开",
                 "source_coverage": "原文后段核心结论、价值取向与实践指向",
+                "source_span_ids": [],
+                "retrieval_queries": [],
                 "audit_constraints": "纳入被遮蔽利益相关者、观察者位置与开放张力",
                 "core_tension": "在更高维视野下完成结构转向并保持反身克制",
                 "key_moves": ["上位视野破局", "界定适用边界", "留出克制锋利的敞开余韵"],
@@ -682,6 +758,7 @@ def _build_chapter_prompt(
     scale: dict[str, Any],
     multi_model: bool,
     audit_block: str = "",
+    verbatim_sources_block: str = "",
 ) -> str:
     """构建【阶段二：逐章深度精写】提示词，让执笔模型独享整次输出预算深写指定一章。"""
     ch_no = int(chapter_spec["chapter_index"])
@@ -717,6 +794,7 @@ def _build_chapter_prompt(
     moves_str = "\n".join(f"  {i}. {m}" for i, m in enumerate(moves, 1)) if moves else "  （依核心张力纵深展开 4–6 个饱满层次）"
     focus_block = f"\n【用户特别指定的改写侧重】\n{focus.strip()}\n" if (focus or "").strip() else ""
     prefix = f"{audit_block}\n\n" if audit_block else ""
+    verbatim_sec = f"\n{verbatim_sources_block}\n" if verbatim_sources_block else ""
     next_hint = (
         f"本章之后还有第 {ch_no + 1} 章《{plan[ch_no]['heading']}》，结尾要自然蓄势、把张力递交给下一章，切忌提前收尾总结全文。"
         if ch_no < total
@@ -728,6 +806,7 @@ def _build_chapter_prompt(
         f"【全篇统一观念架构与设计蓝图】\n<rewrite_blueprint>\n{arch_digest}\n</rewrite_blueprint>\n\n"
         f"【全篇章节边界总览（严格遵守各章分工，不抢写别章、不丢弃本章）】\n{outline_str}\n"
         f"{prior_block}"
+        f"{verbatim_sec}"
         f"\n## 改写阶段：二、深度精写第 {ch_no}/{total} 章《{chapter_spec['heading']}》\n\n"
         f"{genre_block}"
         f"{focus_block}\n"
@@ -844,19 +923,160 @@ def _record_usage(client: Any) -> dict:
     return dict(u) if isinstance(u, dict) else {}
 
 
-def _can_use_lossless_session(client: Any, provider: str, text_len: int) -> bool:
-    """判定当前客户端是否支持无损持久会话（agy_cli / codex_cli 或测试桩），避免每章重复传输全文与巨量审计材料。"""
-    if not (
+def _has_session_api(client: Any) -> bool:
+    return bool(
         callable(getattr(client, "split_document_segments", None))
         and callable(getattr(client, "ingest_session_segments", None))
         and callable(getattr(client, "call_tool_in_session", None))
-    ):
-        return False
+    )
+
+
+def _session_mode_enabled(provider: str) -> bool:
     if provider == "agy_cli":
-        return bool(settings.agy_session_mode) and text_len <= int(settings.agy_session_max_chars)
+        return bool(settings.agy_session_mode)
     if provider == "codex_cli":
-        return bool(settings.codex_session_mode) and text_len <= int(settings.codex_session_max_chars)
+        return bool(settings.codex_session_mode)
     return True
+
+
+def _can_use_lossless_session(client: Any, provider: str, text_or_len: str | int) -> bool:
+    """判定当前客户端是否可在单次无损持久会话内完整装入原文（第一层 Token 感知准入，兼容旧字符上限）。"""
+    if not _has_session_api(client) or not _session_mode_enabled(provider):
+        return False
+    model = str(getattr(client, "model", "") or "")
+    if isinstance(text_or_len, str):
+        fits, _, _ = fits_session_lossless(text_or_len, provider, model)
+        return fits
+    # 兼容仅传字符长度的调用
+    n = int(text_or_len or 0)
+    if provider == "agy_cli":
+        return n <= int(settings.agy_session_max_chars)
+    if provider == "codex_cli":
+        return n <= int(settings.codex_session_max_chars)
+    return True
+
+
+def _extract_saved_volume_dossiers(source_jobs: list[dict] | None) -> list[str]:
+    """若前置五阶剖析已在第二层分卷无损模式产出分卷档案，直接零成本复用，免去重复分卷通读。"""
+    for j in (source_jobs or []):
+        cp = j.get("checkpoint") if isinstance(j, dict) else None
+        if not isinstance(cp, dict):
+            continue
+        vols = cp.get("volumes")
+        if not isinstance(vols, dict):
+            continue
+        raw = vols.get("dossiers")
+        if isinstance(raw, dict):
+            def _k_sort(kv: tuple[Any, Any]) -> tuple[int, str]:
+                try:
+                    return (int(kv[0]), str(kv[0]))
+                except (TypeError, ValueError):
+                    return (999_999, str(kv[0]))
+            items = [str(v).strip() for _, v in sorted(raw.items(), key=_k_sort) if str(v).strip()]
+            if items:
+                return items
+        elif isinstance(raw, list):
+            items = [str(x).strip() for x in raw if str(x).strip()]
+            if items:
+                return items
+    return []
+
+
+def _build_super_window_source_map(
+    doc_meta: dict,
+    ft_index: FullTextIndex,
+    *,
+    source_jobs: list[dict] | None = None,
+    max_bytes: int = 120_000,
+    compact_toc_only: bool = False,
+) -> tuple[str, int]:
+    """为超窗口改写构建紧凑但覆盖全篇首尾的 <document_source_map>（带精确 S001..SNNN 编号目录 + 复用分卷档案或全篇锚点）。"""
+    title = doc_meta.get("title") or ""
+    source = doc_meta.get("source") or ""
+    media = doc_meta.get("media_type") or "text"
+    prof = ft_index.profile
+    header = (
+        f'<document_source_map title="{title}" source="{source}" media="{media}" '
+        f'chars="{prof["chars"]}" est_tokens="{prof["est_tokens"]}" lang="{prof["lang_hint"]}" '
+        f'volumes="{len(ft_index.volumes)}" spans="{len(ft_index.spans)}">'
+    )
+    toc = ft_index.toc_map(max_entries=64 if compact_toc_only else 120)
+    parts = [header, f"<table_of_contents>\n{toc}\n</table_of_contents>"]
+    reused_count = 0
+
+    if not compact_toc_only:
+        dossiers = _extract_saved_volume_dossiers(source_jobs)
+        if dossiers:
+            reused_count = len(dossiers)
+            body = "\n\n".join(dossiers)
+            rem = max(8_000, max_bytes - utf8_len("\n".join(parts)) - 600)
+            if utf8_len(body) > rem:
+                body = truncate_utf8(body, rem, prefer_boundary=True)
+            parts.append(f'<volume_dossiers reused="true" count="{reused_count}">\n{body}\n</volume_dossiers>')
+        elif ft_index.spans:
+            # 无现成分卷档案时：均匀抽取覆盖全篇首/中/尾各段的原文结构锚点，确保蓝图不偏废中后段
+            total_sp = len(ft_index.spans)
+            sample_n = min(total_sp, 24)
+            if sample_n == total_sp:
+                picked = ft_index.spans
+            else:
+                step = (total_sp - 1) / max(1, sample_n - 1)
+                idxs = sorted({int(round(i * step)) for i in range(sample_n)})
+                picked = [ft_index.spans[i] for i in idxs if i < total_sp]
+            rem = max(6_000, max_bytes - utf8_len("\n".join(parts)) - 600)
+            per_sp_bytes = max(350, min(1_800, rem // max(1, len(picked))))
+            anchor_lines = []
+            for sp in picked:
+                excerpt = truncate_utf8(sp.text, per_sp_bytes, prefer_boundary=True)
+                anchor_lines.append(f"[{sp.span_id} | 卷{sp.volume_index} | {sp.title}]\n{excerpt}")
+            parts.append("<structural_anchors>\n" + "\n\n".join(anchor_lines) + "\n</structural_anchors>")
+
+    parts.append("</document_source_map>")
+    out = "\n".join(parts)
+    if max_bytes > 0 and utf8_len(out) > max_bytes:
+        out = truncate_utf8(out, max(4_000, max_bytes - 40), prefer_boundary=True) + "\n</document_source_map>"
+    return out, reused_count
+
+
+def _retrieve_chapter_verbatim_spans(
+    ft_index: FullTextIndex,
+    spec: dict,
+    ch_no: int,
+    total_ch: int,
+    *,
+    max_tokens: int,
+    max_bytes: int,
+) -> list[TextSpan]:
+    """在超窗口改写阶段二为当前章按需回查 100% 原始 verbatim 正文（显式 span_id + 双语 BM25 + 章节位置兜底）。"""
+    queries: list[str] = []
+    for q in (spec.get("retrieval_queries") or []):
+        qs = str(q or "").strip()
+        if qs and qs not in queries:
+            queries.append(qs)
+    for field in (spec.get("heading"), str(spec.get("source_coverage") or "")[:160], str(spec.get("core_tension") or "")[:140]):
+        fs = str(field or "").strip()
+        if fs and fs not in queries:
+            queries.append(fs)
+    span_ids = [str(s).strip() for s in (spec.get("source_span_ids") or []) if str(s).strip()]
+
+    spans = ft_index.retrieve(
+        queries=queries,
+        span_ids=span_ids,
+        top_k=8,
+        max_tokens=max_tokens,
+        max_bytes=max_bytes,
+    )
+    if spans or not ft_index.spans:
+        return spans
+
+    # 若关键词与编号均未命中（极少见），按本章在全书中的相对区位兜底抽取 100% 原文片段
+    n = len(ft_index.spans)
+    lo = int(round((ch_no - 1) / max(1, total_ch) * n))
+    hi = max(lo + 1, int(round(ch_no / max(1, total_ch) * n)))
+    lo = max(0, min(n - 1, lo))
+    hi = max(lo + 1, min(n, hi))
+    fallback_ids = [ft_index.spans[i].span_id for i in range(lo, min(hi, lo + 3))]
+    return ft_index.retrieve(span_ids=fallback_ids, top_k=3, max_tokens=max_tokens, max_bytes=max_bytes)
 
 
 def _pace_cli_turn(provider: str, cancel_check: Callable[[], bool]) -> None:
@@ -874,11 +1094,12 @@ def _pace_cli_turn(provider: str, cancel_check: Callable[[], bool]) -> None:
 
 
 class _RewriteSessionRunner:
-    """统一封装三阶段改写的会话调用与无状态回退：
-    - agy_cli / codex_cli 启用无损会话时：阶段 0 一次性无损灌入 100% 原文，阶段 1 灌入 100% 审计档案并输出蓝图，
-      阶段 2 逐章复用上下文与 KV 缓存深度精写，阶段 3 通览全稿完成幕后审计与四阶自审；
-    - 若 CLI 不支持 resume 或中途会话过期，自动无缝降级为无状态全量直读（绝不中断已有进度）；
-    - 直连 API 客户端（Anthropic / OpenAI / Gemini / OpenRouter）走无状态调用，利用 `system + document` 自动命中 Prompt Cache。
+    """统一封装三阶段改写的第一层无损会话 / 直读 与 第二层超窗口分卷回查：
+    - 第一层（Token 感知无损）：agy_cli / codex_cli 在 Token 预算内时一次性无损灌入 100% 原文并复用 KV 缓存；
+      直连 API / 无状态 CLI 在直读 Token 与字节预算内时 100% 原文直读；
+    - 第二层（超窗口原文回查）：当原文真正超出单窗口 Token 或字节预算时，自动切换为「全篇编号地图 + 逐章 100% 原文回查」，
+      复用前置剖析分卷档案（若有），并在写每一章前实时从本地全文索引调取该章专属的 100% 原始 verbatim 段落；
+    - 若持久会话中途过期或 CLI 不支持 resume，自动无缝降级保住已写章节，绝不中断已有进度。
     """
 
     def __init__(
@@ -889,48 +1110,139 @@ class _RewriteSessionRunner:
         system: str,
         doc_meta: dict,
         text: str,
+        source_jobs: list[dict] | None,
         cancel_check: Callable[[], bool],
         on_stage: Callable[[str], None],
     ) -> None:
         self.client = client
         self.provider = provider
+        self.model = str(getattr(client, "model", "") or "")
         self.system = system
         self.doc_meta = doc_meta
         self.text = text
+        self.source_jobs = source_jobs or []
+        self.profile = text_token_profile(text)
         self.doc_header = _build_doc_header(doc_meta, text)
-        self.doc_block = _build_doc_block(doc_meta, text)
+        self.full_doc_block = _build_doc_block(doc_meta, text)
+        self.doc_block = self.full_doc_block
+        self.compact_map_block = ""
         self.cancel_check = cancel_check
         self.on_stage = on_stage
         self.conv_id: str = ""
         self.all_turns_in_session: bool = False
+        self.super_window: bool = False
+        self.ft_index: FullTextIndex | None = None
+        self.reused_dossiers_count: int = 0
+        self.context_mode: str = "full_direct"
+        self.context_label: str = "全文无损直读"
+
+        # 评估单窗口无损能力（第一层 Token 感知准入）
+        self._has_session = _has_session_api(client) and _session_mode_enabled(provider)
+        self._fits_session, _, self._sess_tok_limit = fits_session_lossless(text, provider, self.model)
+        self._fits_direct, _, self._dir_tok_limit = fits_direct_lossless(text, provider, self.model)
+        self._prompt_budget_bytes = int(getattr(client, "prompt_budget_bytes", 0) or 0)
+
+    def _activate_super_window(self) -> None:
+        """进入第二层超窗口改写模式：建立本地 FullTextIndex 与紧凑全篇编号地图。"""
+        if self.super_window and self.ft_index is not None:
+            return
+        self.super_window = True
+        self.conv_id = ""
+        self.all_turns_in_session = False
+        base_tok = self._sess_tok_limit if self._has_session else self._dir_tok_limit
+        vol_target = max(4_000, min(int(base_tok * 0.72), 360_000))
+        self.ft_index = FullTextIndex(self.text, max_volume_tokens=vol_target)
+        map_budget = (
+            max(8_000, int(self._prompt_budget_bytes * 0.32))
+            if self._prompt_budget_bytes > 0
+            else 120_000
+        )
+        toc_budget = (
+            max(4_000, int(self._prompt_budget_bytes * 0.16))
+            if self._prompt_budget_bytes > 0
+            else 32_000
+        )
+        self.doc_block, self.reused_dossiers_count = _build_super_window_source_map(
+            self.doc_meta,
+            self.ft_index,
+            source_jobs=self.source_jobs,
+            max_bytes=map_budget,
+            compact_toc_only=False,
+        )
+        self.compact_map_block, _ = _build_super_window_source_map(
+            self.doc_meta,
+            self.ft_index,
+            source_jobs=None,
+            max_bytes=toc_budget,
+            compact_toc_only=True,
+        )
+        self.context_mode = "super_window_retrieval"
+        self.context_label = "超窗分卷地图 + 逐章原文回查"
+
+    def _exceeds_stateless_window(self) -> bool:
+        if not self._fits_direct:
+            return True
+        if self._prompt_budget_bytes > 0 and utf8_len(self.full_doc_block) > int(self._prompt_budget_bytes * 0.58):
+            return True
+        return False
 
     def prepare_session(self) -> bool:
-        if not _can_use_lossless_session(self.client, self.provider, len(self.text)):
-            return False
-        from .cli_llm import ResumeUnsupportedError
+        # 1) 支持无损持久会话的客户端：在 Token 上限内优先走 100% 无损持久会话；超窗则直接进第二层超窗逐章原文回查
+        if self._has_session:
+            if not self._fits_session:
+                self.on_stage(
+                    f"阶段 0/3：原文约 {self.profile['est_tokens']:,} tokens（{self.profile['lang_hint']}）超出单窗无损上限，"
+                    "自动进入超窗口分卷地图 + 逐章原文回查模式…"
+                )
+                self._activate_super_window()
+                return False
 
-        if self.cancel_check():
-            raise Cancelled()
-        self.on_stage("阶段 0/3：正在将完整原文无损灌入持久上下文（零摘要、零截断）…")
-        segments = self.client.split_document_segments(self.text, system=self.system)
-        batch_size = 3 if self.provider == "agy_cli" else 1
-        title = str(self.doc_meta.get("title") or "原文")
-        try:
-            self.conv_id = self.client.ingest_session_segments(
-                system=self.system,
-                doc_title=title,
-                doc_header=self.doc_header,
-                segments=segments,
-                start_index=0,
-                conversation_id="",
-                batch_size=batch_size,
+            from .cli_llm import ResumeUnsupportedError
+
+            if self.cancel_check():
+                raise Cancelled()
+            self.on_stage(
+                f"阶段 0/3：正在将完整原文（约 {self.profile['est_tokens']:,} tokens，{self.profile['lang_hint']}）"
+                "无损灌入持久上下文（零摘要、零截断）…"
             )
-            self.all_turns_in_session = bool(self.conv_id)
-            return self.all_turns_in_session
-        except ResumeUnsupportedError:
-            self.conv_id = ""
-            self.all_turns_in_session = False
+            segments = self.client.split_document_segments(self.text, system=self.system)
+            batch_size = 3 if self.provider == "agy_cli" else 1
+            title = str(self.doc_meta.get("title") or "原文")
+            try:
+                self.conv_id = self.client.ingest_session_segments(
+                    system=self.system,
+                    doc_title=title,
+                    doc_header=self.doc_header,
+                    segments=segments,
+                    start_index=0,
+                    conversation_id="",
+                    batch_size=batch_size,
+                )
+                self.all_turns_in_session = bool(self.conv_id)
+                if self.all_turns_in_session:
+                    if self.provider == "codex_cli":
+                        self.context_mode = "full_thread"
+                        self.context_label = "全量无损会话（Codex）"
+                    else:
+                        self.context_mode = "full_session"
+                        self.context_label = "全量无损会话"
+                    return True
+            except ResumeUnsupportedError:
+                self.conv_id = ""
+                self.all_turns_in_session = False
+
+        # 2) 无状态客户端或持久会话不可用时：判定是否可直读，否则自动切入第二层超窗口逐章原文回查
+        if self._exceeds_stateless_window():
+            self.on_stage(
+                f"阶段 0/3：原文约 {self.profile['est_tokens']:,} tokens（{self.profile['lang_hint']}）超出单次直读上限，"
+                "自动建立全文编号索引，采用「全篇地图 + 逐章 100% 原文回查」精写…"
+            )
+            self._activate_super_window()
             return False
+
+        self.context_mode = "full_direct"
+        self.context_label = "全文无损直读"
+        return False
 
     def call(
         self,
@@ -940,6 +1252,8 @@ class _RewriteSessionRunner:
         schema: dict,
         session_prompt: str,
         stateless_prompt_fn: Callable[[int], str],
+        document_override: str = "",
+        extra_prompt_bytes: int = 0,
     ) -> dict:
         from .cli_llm import ResumeUnsupportedError, SessionExpiredError
 
@@ -958,15 +1272,23 @@ class _RewriteSessionRunner:
                 _pace_cli_turn(self.provider, self.cancel_check)
                 return out
             except (SessionExpiredError, ResumeUnsupportedError):
-                # 会话过期或不支持续接时无缝退回无状态全量直读，保住已写章节绝不重头来过
+                # 会话过期或不支持续接时无缝降级：能直读就直读，超窗就切到第二层索引回查，绝不丢已写章节
                 self.conv_id = ""
                 self.all_turns_in_session = False
+                if self._exceeds_stateless_window():
+                    self._activate_super_window()
+                else:
+                    self.context_mode = "full_direct"
+                    self.context_label = "全文无损直读（会话降级）"
 
-        budget = _calc_audit_budget(self.client, self.doc_block, self.system)
+        doc_to_send = document_override or self.doc_block
+        budget = _calc_audit_budget(self.client, doc_to_send, self.system)
+        if budget > 0 and extra_prompt_bytes > 0:
+            budget = max(8_000, budget - extra_prompt_bytes)
         prompt = stateless_prompt_fn(budget)
         out = self.client.call_tool(
             system=self.system,
-            document=self.doc_block,
+            document=doc_to_send,
             prompt=prompt,
             tool_name=tool_name,
             tool_description=tool_description,
@@ -988,13 +1310,13 @@ def _execute_multistage_rewrite(
     focus: str,
     cancel_check: Callable[[], bool],
     on_stage: Callable[[str], None],
-    blueprint_prompt_fn: Callable[[int], str],
+    blueprint_prompt_fn: Callable[..., str],
     audit_dossier_fn: Callable[[int], str],
-) -> dict:
-    """三阶段全量上下文精写主流水线（单模型与跨模型共享，最终组装为 100% 兼容 REWRITE_SCHEMA 的完整结果）。"""
+    source_jobs: list[dict] | None = None,
+) -> tuple[dict, dict]:
+    """三阶段全量上下文精写主流水线（支持第一层 Token 感知无损会话 + 第二层超窗分卷地图与逐章原文回查）。"""
     system = REWRITE_SYSTEM_PRIMER.format(language=language)
     genre_block = _genre_writing_guide(o0)
-    scale = _compute_rewrite_scale(len(text))
     audit_tag = "multi_model_audit" if multi_model else "audit_report"
 
     runner = _RewriteSessionRunner(
@@ -1003,23 +1325,37 @@ def _execute_multistage_rewrite(
         system=system,
         doc_meta=doc_meta,
         text=text,
+        source_jobs=source_jobs,
         cancel_check=cancel_check,
         on_stage=on_stage,
     )
     runner.prepare_session()
+    prof = runner.profile
+    scale = _compute_rewrite_scale(len(text), est_tokens=int(prof["est_tokens"]))
 
     # ---- 阶段 1/3：全量上下文架构规划与零遗漏篇章蓝图
-    on_stage(
-        "阶段 1/3：正在全量通读原文与全部多模型审计档案，规划全覆盖篇章蓝图…"
-        if multi_model
-        else "阶段 1/3：正在全量通读原文与全部五阶审计批判，规划全覆盖篇章蓝图…"
-    )
+    if runner.super_window:
+        on_stage(
+            "阶段 1/3：正在基于全篇分卷编号地图与多模型审计规划全覆盖篇章蓝图（每章绑定原文回查锚点）…"
+            if multi_model
+            else "阶段 1/3：正在基于全篇分卷编号地图与五阶审计规划全覆盖篇章蓝图（每章绑定原文回查锚点）…"
+        )
+    else:
+        on_stage(
+            "阶段 1/3：正在全量通读原文与全部多模型审计档案，规划全覆盖篇章蓝图…"
+            if multi_model
+            else "阶段 1/3：正在全量通读原文与全部五阶审计批判，规划全覆盖篇章蓝图…"
+        )
     blueprint = runner.call(
         tool_name=BLUEPRINT_TOOL_NAME,
         tool_description=BLUEPRINT_TOOL_DESC,
         schema=BLUEPRINT_SCHEMA,
-        session_prompt=blueprint_prompt_fn(0),
-        stateless_prompt_fn=blueprint_prompt_fn,
+        session_prompt=blueprint_prompt_fn(
+            0, est_tokens=int(prof["est_tokens"]), lang_hint=str(prof["lang_hint"]), super_window=runner.super_window,
+        ),
+        stateless_prompt_fn=lambda b: blueprint_prompt_fn(
+            b, est_tokens=int(prof["est_tokens"]), lang_hint=str(prof["lang_hint"]), super_window=runner.super_window,
+        ),
     )
     if cancel_check():
         raise Cancelled()
@@ -1029,7 +1365,7 @@ def _execute_multistage_rewrite(
 
     def _stateless_audit_block(budget: int, ratio: float = 0.45) -> str:
         if budget > 0:
-            cap = max(10_000, int(budget * ratio))
+            cap = max(8_000, int(budget * ratio))
         else:
             # 无硬字节限制的直连 API：若完整审计档案超过 85 KB，阶段 2/3 自动用高密 lean 档案保持响应敏捷且零遗漏核心批判
             raw = audit_dossier_fn(0)
@@ -1038,11 +1374,12 @@ def _execute_multistage_rewrite(
             cap = 85_000
         return f"<{audit_tag}>\n{audit_dossier_fn(cap)}\n</{audit_tag}>"
 
-    # ---- 阶段 2/3：逐章满额深度精写
+    # ---- 阶段 2/3：逐章满额深度精写（超窗模式下每章精写前实时回查 100% 原始 verbatim 段落）
     sections: list[dict] = []
     prior_chapters: list[tuple[str, str]] = []
     prev_tail = ""
     written_chars = 0
+    verified_span_ids: set[str] = set()
 
     for spec in plan:
         if cancel_check():
@@ -1050,7 +1387,35 @@ def _execute_multistage_rewrite(
         ch_no = int(spec["chapter_index"])
         short_hd = spec["heading"][:28]
         progress_suffix = f"（已成文 {written_chars:,} 字）" if written_chars > 0 else ""
-        on_stage(f"阶段 2/3：正在深度精写第 {ch_no}/{total_ch} 章《{short_hd}》{progress_suffix}…")
+
+        verbatim_block = ""
+        doc_override = ""
+        extra_bytes = 0
+        if runner.super_window and runner.ft_index is not None:
+            base_tok = runner._sess_tok_limit if runner._has_session else runner._dir_tok_limit
+            ret_max_tok = min(48_000, max(4_000, int(base_tok * 0.30)))
+            ret_max_bytes = (
+                max(6_000, int(runner._prompt_budget_bytes * 0.36))
+                if runner._prompt_budget_bytes > 0
+                else 180_000
+            )
+            spans = _retrieve_chapter_verbatim_spans(
+                runner.ft_index, spec, ch_no, total_ch, max_tokens=ret_max_tok, max_bytes=ret_max_bytes,
+            )
+            if spans:
+                for sp in spans:
+                    verified_span_ids.add(sp.span_id)
+                verbatim_block = runner.ft_index.format_verbatim_block(
+                    spans,
+                    tag="chapter_verbatim_sources",
+                    intro=f"【第 {ch_no}/{total_ch} 章专属回查的 100% 原始核验正文（逐字保真、未经压缩，请直接据以深写本章）】",
+                )
+                extra_bytes = utf8_len(verbatim_block)
+            doc_override = runner.compact_map_block or runner.doc_block
+            span_hint = f" · 回查原文 {len(spans)} 段" if spans else ""
+            on_stage(f"阶段 2/3：正在深度精写第 {ch_no}/{total_ch} 章《{short_hd}》{span_hint}{progress_suffix}…")
+        else:
+            on_stage(f"阶段 2/3：正在深度精写第 {ch_no}/{total_ch} 章《{short_hd}》{progress_suffix}…")
 
         ch_out = runner.call(
             tool_name=CHAPTER_TOOL_NAME,
@@ -1067,8 +1432,9 @@ def _execute_multistage_rewrite(
                 scale=scale,
                 multi_model=multi_model,
                 audit_block="",
+                verbatim_sources_block=verbatim_block,
             ),
-            stateless_prompt_fn=lambda b, _s=spec, _p=list(prior_chapters), _t=prev_tail: _build_chapter_prompt(
+            stateless_prompt_fn=lambda b, _s=spec, _p=list(prior_chapters), _t=prev_tail, _vb=verbatim_block: _build_chapter_prompt(
                 blueprint=blueprint,
                 plan=plan,
                 chapter_spec=_s,
@@ -1079,7 +1445,10 @@ def _execute_multistage_rewrite(
                 scale=scale,
                 multi_model=multi_model,
                 audit_block=_stateless_audit_block(b, ratio=0.45),
+                verbatim_sources_block=_vb,
             ),
+            document_override=doc_override,
+            extra_prompt_bytes=extra_bytes,
         )
         if cancel_check():
             raise Cancelled()
@@ -1124,7 +1493,7 @@ def _execute_multistage_rewrite(
         raise Cancelled()
 
     reconc = blueprint.get("multi_model_reconciliation") or []
-    return {
+    result = {
         "rewritten_title": str(blueprint.get("rewritten_title") or "").strip(),
         "rewritten_subtitle": str(blueprint.get("rewritten_subtitle") or "").strip(),
         "abstract": str(review.get("abstract") or "").strip(),
@@ -1137,6 +1506,19 @@ def _execute_multistage_rewrite(
         "reflexive_self_critique": review.get("reflexive_self_critique") or {},
         "epistemic_constraints_check": str(review.get("epistemic_constraints_check") or "").strip(),
     }
+    rw_fidelity = {
+        "context_mode": runner.context_mode,
+        "context_label": runner.context_label,
+        "lossless": not runner.super_window,
+        "quasi_lossless": bool(runner.super_window and len(verified_span_ids) > 0),
+        "chars": int(prof["chars"]),
+        "est_tokens": int(prof["est_tokens"]),
+        "lang_hint": str(prof["lang_hint"]),
+        "volumes_count": len(runner.ft_index.volumes) if runner.ft_index else 0,
+        "verified_spans": len(verified_span_ids),
+        "reused_volume_dossiers": runner.reused_dossiers_count,
+    }
+    return result, rw_fidelity
 
 
 def run_job_rewrite(job_id: str, *, provider: str = "", model: str = "", focus: str = "") -> None:
@@ -1173,7 +1555,7 @@ def run_job_rewrite(job_id: str, *, provider: str = "", model: str = "", focus: 
         def _on_stage(msg: str) -> None:
             store.mutate(job_id, lambda j: _update_rw_stage(j.setdefault("rewrite", {}), msg))
 
-        result = _execute_multistage_rewrite(
+        result, rw_fidelity = _execute_multistage_rewrite(
             client=client,
             provider=eff_provider,
             language=language,
@@ -1184,8 +1566,11 @@ def run_job_rewrite(job_id: str, *, provider: str = "", model: str = "", focus: 
             focus=focus,
             cancel_check=cancel_check,
             on_stage=_on_stage,
-            blueprint_prompt_fn=lambda b: build_single_rewrite_prompt(job, focus=focus, byte_budget=b, char_count=len(text)),
+            blueprint_prompt_fn=lambda b, **kw: build_single_rewrite_prompt(
+                job, focus=focus, byte_budget=b, char_count=len(text), **kw,
+            ),
             audit_dossier_fn=lambda b: _pack_single_audit_dossier(job, byte_budget=b),
+            source_jobs=[job],
         )
         if cancel_check():
             raise Cancelled()
@@ -1210,6 +1595,7 @@ def run_job_rewrite(job_id: str, *, provider: str = "", model: str = "", focus: 
                     "language": pm.get("language") or language,
                     "focus": pm.get("focus") or "",
                     "usage": pm.get("usage") or {},
+                    "fidelity": pm.get("fidelity") or {},
                     "result": prev,
                 })
                 rw["versions"] = hist[-MAX_REWRITE_VERSIONS:]
@@ -1224,15 +1610,19 @@ def run_job_rewrite(job_id: str, *, provider: str = "", model: str = "", focus: 
                 focus=(focus or "").strip(),
                 result=result,
                 usage=usage,
+                fidelity=rw_fidelity,
                 error=None,
                 error_kind=None,
                 error_detail=None,
                 finished_at=store_now(),
                 updated_at=store_now(),
             )
+            fid_note = f"，{rw_fidelity['context_label']}" + (
+                f" · 回查原文 {rw_fidelity['verified_spans']} 段" if rw_fidelity.get("verified_spans") else ""
+            )
             j.setdefault("events", []).append({
                 "t": store_now(),
-                "msg": f"已完成五阶反身全量深度改写 v{cur_ver}（{eff_provider} · {actual_model}，共 {len(result.get('sections') or [])} 章 / 约 {body_chars:,} 字）。",
+                "msg": f"已完成五阶反身全量深度改写 v{cur_ver}（{eff_provider} · {actual_model}，共 {len(result.get('sections') or [])} 章 / 约 {body_chars:,} 字{fid_note}）。",
                 "level": "info",
             })
 
@@ -1292,7 +1682,7 @@ def run_compare_rewrite(cmp_key: str, job_ids: list[str], *, provider: str, mode
         def _on_stage(msg: str) -> None:
             store.update_compare_rewrite(cmp_key, lambda rw: _update_rw_stage(rw, msg))
 
-        result = _execute_multistage_rewrite(
+        result, rw_fidelity = _execute_multistage_rewrite(
             client=client,
             provider=provider,
             language=language,
@@ -1303,10 +1693,11 @@ def run_compare_rewrite(cmp_key: str, job_ids: list[str], *, provider: str, mode
             focus=focus,
             cancel_check=cancel_check,
             on_stage=_on_stage,
-            blueprint_prompt_fn=lambda b: build_compare_rewrite_prompt(
-                done_jobs, findings=findings, focus=focus, byte_budget=b, char_count=len(text)
+            blueprint_prompt_fn=lambda b, **kw: build_compare_rewrite_prompt(
+                done_jobs, findings=findings, focus=focus, byte_budget=b, char_count=len(text), **kw,
             ),
             audit_dossier_fn=lambda b: _pack_compare_audit_dossier(done_jobs, findings, byte_budget=b),
+            source_jobs=done_jobs,
         )
         if cancel_check():
             raise Cancelled()
@@ -1338,6 +1729,7 @@ def run_compare_rewrite(cmp_key: str, job_ids: list[str], *, provider: str, mode
                     "focus": pm.get("focus") or "",
                     "source_models": pm.get("source_models") or source_models,
                     "usage": pm.get("usage") or {},
+                    "fidelity": pm.get("fidelity") or {},
                     "result": prev,
                 })
                 rw["versions"] = hist[-MAX_REWRITE_VERSIONS:]
@@ -1355,6 +1747,7 @@ def run_compare_rewrite(cmp_key: str, job_ids: list[str], *, provider: str, mode
                 source_models=source_models,
                 result=result,
                 usage=usage,
+                fidelity=rw_fidelity,
                 error=None,
                 error_kind=None,
                 error_detail=None,
@@ -1404,7 +1797,7 @@ def _update_rw_stage(rw: dict, stage: str) -> None:
 def _fail_rw(rw: dict, msg: str, *, kind: str = "error", detail: str = "") -> None:
     pm = rw.pop("_prev_meta", None)
     if isinstance(pm, dict) and isinstance(rw.get("result"), dict):
-        for k in ("version", "finished_at", "provider", "model", "language", "focus", "source_models", "usage"):
+        for k in ("version", "finished_at", "provider", "model", "language", "focus", "source_models", "usage", "fidelity"):
             if k in pm:
                 rw[k] = pm[k]
     rw["status"] = "error"
@@ -1443,6 +1836,7 @@ def rewrite_versions(rw: dict | None) -> list[dict]:
             "focus": item.get("focus") or "",
             "source_models": item.get("source_models") or [],
             "usage": item.get("usage") or {},
+            "fidelity": item.get("fidelity") or {},
             "result": res,
             "latest": False,
         })
@@ -1466,6 +1860,7 @@ def rewrite_versions(rw: dict | None) -> list[dict]:
             "focus": meta.get("focus") or "",
             "source_models": meta.get("source_models") if "source_models" in meta else (rw.get("source_models") or []),
             "usage": meta.get("usage") or {},
+            "fidelity": meta.get("fidelity") if "fidelity" in meta else (rw.get("fidelity") or {}),
             "result": res_cur,
             "latest": True,
         })
@@ -1519,6 +1914,7 @@ def rewrite_export_payload(
         "finished_at": snap.get("finished_at"),
         "source_models": snap.get("source_models") or [],
         "usage": snap.get("usage") or {},
+        "fidelity": snap.get("fidelity") or {},
         "result": snap.get("result") or {},
         "versions_summary": [
             {
@@ -1544,6 +1940,21 @@ def rewrite_export_payload(
 # ---------------------------------------------------------------- 改写稿 Markdown 导出
 def _md_esc_cell(v: Any) -> str:
     return str(v or "").replace("\n", " ").replace("|", "\\|").strip()
+
+
+def format_rewrite_fidelity(fid: dict | None) -> str:
+    """将改写上下文保真度信息格式化为人类可读的一行摘要。"""
+    if not isinstance(fid, dict) or not fid.get("context_label"):
+        return ""
+    bits = [str(fid["context_label"])]
+    if fid.get("est_tokens"):
+        lang = f"，{fid['lang_hint']}" if fid.get("lang_hint") else ""
+        bits.append(f"约 {int(fid['est_tokens']):,} tokens{lang}")
+    if fid.get("volumes_count") and int(fid["volumes_count"]) > 1:
+        bits.append(f"分 {int(fid['volumes_count'])} 卷")
+    if fid.get("verified_spans"):
+        bits.append(f"逐章回查原文 {int(fid['verified_spans'])} 段")
+    return " · ".join(bits)
 
 
 def rewrite_to_markdown(
@@ -1591,6 +2002,9 @@ def rewrite_to_markdown(
     if src_models:
         names = "、".join(f"{m.get('provider', '')} {m.get('model', 'default')}".strip() for m in src_models)
         meta_lines.append(f"- 综合审计来源（{len(src_models)} 个模型）：{names}")
+    fid_line = format_rewrite_fidelity(snap.get("fidelity"))
+    if fid_line:
+        meta_lines.append(f"- 上下文模式：{fid_line}")
     if snap.get("focus"):
         meta_lines.append(f"- 改写侧重：{snap['focus']}")
     if meta_lines:

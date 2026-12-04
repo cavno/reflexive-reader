@@ -28,7 +28,25 @@ from .config import SUBSCRIPTION_CLI_PROVIDERS, settings
 from .ingest import Document, chunk_text, truncate_utf8, utf8_len
 from .library import doc_hash
 from .llm import Cancelled, LLMError, is_error_payload, make_client, schema_instruction
-from .orders import DIGEST, FRAMEWORK_PRIMER, ORDER_BY_LEVEL, ORDERS, PRESENCE_LEVELS, SYNTHESIS, Order
+from .longtext import (
+    FullTextIndex,
+    effective_direct_token_limit,
+    effective_session_token_limit,
+    fits_direct_lossless,
+    fits_session_lossless,
+    text_token_profile,
+)
+from .orders import (
+    DIGEST,
+    EVIDENCE_QUERY,
+    FRAMEWORK_PRIMER,
+    ORDER_BY_LEVEL,
+    ORDERS,
+    PRESENCE_LEVELS,
+    SYNTHESIS,
+    VOLUME_AUDIT,
+    Order,
+)
 from .store import now as store_now, store
 
 FIDELITY_DOC_LABELS = {
@@ -36,6 +54,8 @@ FIDELITY_DOC_LABELS = {
     "full_thread": "全量原文无损直读（持久会话）",
     "full_direct": "全量原文直读",
     "full_multiturn": "全量原文无损直读（多轮流式）",
+    "volume_lossless_verify": "分卷全量无损直读 + 原文按需回查",
+    "chunked_retrieval": "超窗分块摘要 + 原文按需回查",
     "chunked_digest": "超窗口分块摘要",
     "chunked_pyramid": "超窗口多级金字塔摘要",
 }
@@ -554,6 +574,7 @@ def summarize_checkpoint(job: dict | None) -> dict:
     cp = job.get("checkpoint") if isinstance(job.get("checkpoint"), dict) else {}
     digest = cp.get("digest") if isinstance(cp.get("digest"), dict) else {}
     session = cp.get("session") if isinstance(cp.get("session"), dict) else {}
+    volumes = cp.get("volumes") if isinstance(cp.get("volumes"), dict) else {}
     orders = job.get("orders") if isinstance(job.get("orders"), dict) else {}
     rounds = job.get("rounds") if isinstance(job.get("rounds"), list) else []
     refl = cp.get("reflexive") if isinstance(cp.get("reflexive"), dict) else {}
@@ -562,8 +583,19 @@ def summarize_checkpoint(job: dict | None) -> dict:
     completed: list[str] = []
     next_step = ""
 
-    # 1. 全量无损持久会话灌入（agy_cli / codex_cli） / 长文摘要与多级金字塔进度
-    if session.get("mode") in ("agy_stream", "codex_thread"):
+    # 1. 全量无损持久会话灌入 / 分卷无损剖析 / 长文摘要与多级金字塔进度
+    if volumes.get("total_volumes"):
+        v_total = int(volumes.get("total_volumes") or 0)
+        v_done = len(volumes.get("dossiers") or {})
+        if v_total > 0:
+            if volumes.get("done"):
+                completed.append(f"分卷无损剖析 {v_total}/{v_total} 卷")
+            elif v_done > 0:
+                completed.append(f"分卷无损剖析 {v_done}/{v_total} 卷")
+                next_step = f"分卷无损剖析第 {min(v_done + 1, v_total)}/{v_total} 卷"
+            else:
+                next_step = f"分卷无损剖析第 1/{v_total} 卷"
+    elif session.get("mode") in ("agy_stream", "codex_thread"):
         s_total = int(session.get("total_segments") or 0)
         s_done = int(session.get("ingested_segments") or 0)
         if s_total > 0:
@@ -704,6 +736,11 @@ class Pipeline:
         self._checkpoint: dict[str, Any] = {"version": 1}
         self._existing_synthesis: dict | None = None
         self._existing_orders: dict[str, dict] = {}
+        # 混合语言 Token 画像与第二层超窗全文检索态
+        self._token_profile: dict[str, Any] = text_token_profile(doc.text)
+        self._ft_index: FullTextIndex | None = None
+        self._super_window_mode: str = ""  # "" | "volume_lossless_verify" | "chunked_retrieval"
+        self._verified_span_ids: set[str] = set()
         # 上下文保真透明元数据（绝不暗中降质）
         self._fidelity: dict[str, Any] = {
             "document_mode": "full_direct",
@@ -711,6 +748,10 @@ class Pipeline:
             "prior_mode": "lossless",
             "prior_label": FIDELITY_PRIOR_LABELS["lossless"],
             "lossless": True,
+            "quasi_lossless": False,
+            "est_tokens": int(self._token_profile["est_tokens"]),
+            "lang_hint": str(self._token_profile["lang_hint"]),
+            "chars_per_token": float(self._token_profile["chars_per_token"]),
         }
         # 大书稳定性运行态：自适应字节预算收紧 + 订阅 CLI 重型调用节流
         self._budget_override: int = 0
@@ -858,8 +899,16 @@ class Pipeline:
         self._checkpoint["phase"] = phase
         store.update(self.job_id, stage=stage, usage=self._total_usage())
 
-    def _set_fidelity(self, *, document_mode: str | None = None, prior_mode: str | None = None) -> None:
-        """如实记录并持久化本次剖析的上下文保真状态（全文直读/会话/分块 与 100%无损/压缩前序），绝不暗中降质。"""
+    def _set_fidelity(
+        self,
+        *,
+        document_mode: str | None = None,
+        prior_mode: str | None = None,
+        token_limit: int | None = None,
+        volumes_count: int | None = None,
+        verified_spans: int | None = None,
+    ) -> None:
+        """如实记录并持久化本次剖析的上下文保真状态（全文无损/分卷无损+原文回查/分块摘要 与 前序保真度），绝不暗中降质。"""
         if document_mode and document_mode in FIDELITY_DOC_LABELS:
             self._fidelity["document_mode"] = document_mode
             self._fidelity["document_label"] = FIDELITY_DOC_LABELS[document_mode]
@@ -870,9 +919,18 @@ class Pipeline:
             if rank.get(prior_mode, 0) >= rank.get(cur, 0):
                 self._fidelity["prior_mode"] = prior_mode
                 self._fidelity["prior_label"] = FIDELITY_PRIOR_LABELS[prior_mode]
+        if token_limit is not None and token_limit > 0:
+            self._fidelity["token_limit"] = int(token_limit)
+        if volumes_count is not None and volumes_count > 0:
+            self._fidelity["volumes_count"] = int(volumes_count)
+        if verified_spans is not None and verified_spans >= 0:
+            self._fidelity["verified_spans"] = int(verified_spans)
         doc_ok = self._fidelity.get("document_mode") in ("full_direct", "full_session", "full_thread", "full_multiturn")
         prior_ok = self._fidelity.get("prior_mode") == "lossless"
         self._fidelity["lossless"] = bool(doc_ok and prior_ok)
+        self._fidelity["quasi_lossless"] = bool(
+            self._fidelity.get("document_mode") == "volume_lossless_verify" and prior_ok
+        )
         store.update(self.job_id, fidelity=dict(self._fidelity))
 
     def record_interruption(self, *, reason: str, error_kind: str | None = None) -> None:
@@ -912,6 +970,10 @@ class Pipeline:
         if self.provider == "codex_cli":
             return int(settings.codex_session_max_chars)
         return int(settings.agy_session_max_chars)
+
+    def _session_max_tokens(self) -> int:
+        cur_model = getattr(self.client, "model", "") or (self.model or "")
+        return effective_session_token_limit(self.provider, cur_model)
 
     def _session_batch_size(self) -> int:
         return 1 if self.provider == "codex_cli" else 3
@@ -1436,6 +1498,176 @@ class Pipeline:
             schema=DIGEST["schema"], prompt_builder=_chunk_prompt, use_doc=False,
         )
 
+    def _volume_cache_key(self, total_volumes: int, vol_target_tokens: int) -> str:
+        raw = f"vol1|{doc_hash(self.doc.text)}|{self.provider}|{self.language}|{total_volumes}|{vol_target_tokens}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+    def _prepare_volume_lossless(self, header: str, tok_limit: int) -> None:
+        """第二层超窗架构（2A）：将突破单窗物理上限的超长巨著沿自然章/节边界切分为若干卷，
+        每一卷在 100% 原文无损状态下完成深度五阶剖析（每卷持久化断点与本地缓存），随后交由全局五阶综合与原文按需回查闭环。
+        """
+        from .cli_llm import ResumeUnsupportedError, SessionExpiredError
+
+        d = self.doc
+        prof = self._token_profile
+        saved_vol = self._checkpoint.get("volumes") if isinstance(self._checkpoint.get("volumes"), dict) else {}
+        vol_target = int(saved_vol.get("vol_target_tokens") or max(4_000, int(tok_limit * 0.72)))
+        ft_idx = FullTextIndex(d.text, max_volume_tokens=vol_target)
+        volumes = ft_idx.volumes
+        if len(volumes) < 2 and prof["est_tokens"] > 2_000:
+            vol_target = max(1_500, int(prof["est_tokens"] * 0.55))
+            ft_idx = FullTextIndex(d.text, max_volume_tokens=vol_target)
+            volumes = ft_idx.volumes
+        self._ft_index = ft_idx
+        total_v = len(volumes)
+        self._steps_total += total_v
+
+        same_split = saved_vol.get("total_volumes") == total_v
+        saved_dossiers: dict[str, str] = (
+            dict(saved_vol.get("dossiers") or {}) if same_split and isinstance(saved_vol.get("dossiers"), dict) else {}
+        )
+        cache_key = self._volume_cache_key(total_v, vol_target) if self._digest_cache_enabled() else ""
+        cache_hits = 0
+        if cache_key:
+            cached = store.load_digest_cache(cache_key)
+            if cached.get("total_volumes") == total_v:
+                c_notes = cached.get("notes") if isinstance(cached.get("notes"), dict) else {}
+                for k, v in c_notes.items():
+                    if k not in saved_dossiers and isinstance(v, str) and v.strip():
+                        saved_dossiers[k] = v
+                        cache_hits += 1
+
+        vol_cp: dict[str, Any] = {
+            "mode": "volume_lossless_verify",
+            "total_volumes": total_v,
+            "vol_target_tokens": vol_target,
+            "token_limit": tok_limit,
+            "dossiers": saved_dossiers,
+            "done": False,
+        }
+        self._checkpoint["volumes"] = vol_cp
+        self._checkpoint.pop("session", None)
+        self._checkpoint["digest"] = {"mode": "volume_lossless_verify", "total_volumes": total_v, "done": False}
+        self._save_checkpoint()
+
+        done_cnt = sum(1 for i in range(1, total_v + 1) if str(i) in saved_dossiers)
+        if cache_hits > 0:
+            self.log(f"命中分卷无损剖析缓存：直接复用 {cache_hits}/{total_v} 卷无损五阶档案（免重复调用）。")
+        if done_cnt == total_v:
+            if not cache_hits:
+                self.log(f"续跑：复用已完成的 {total_v}/{total_v} 卷无损五阶档案，直接进入全书总成与原文按需回查。")
+        else:
+            self.log(
+                f"启用超窗「分卷全量无损直读 + 原文按需回查」模式：原文 {d.char_count:,} 字符"
+                f"（{prof['lang_hint']}，估算约 {prof['est_tokens']:,} tokens，超出单窗无损上限 {tok_limit:,} tokens），"
+                f"已沿自然章节切分为 {total_v} 卷（每卷均 100% 原始正文无损直读，共 {len(ft_idx.spans)} 个可回查原文片段）。"
+            )
+
+        use_sess = self._can_use_lossless_session()
+        vol_xmls: list[str] = []
+        for vol in volumes:
+            v_no = vol.volume_index
+            v_key = str(v_no)
+            if v_key in saved_dossiers:
+                vol_xmls.append(saved_dossiers[v_key])
+                self._steps_done += 1
+                continue
+            self._set_stage("volumes", f"分卷无损剖析 {v_no}/{total_v}")
+            self.log(f"正在以 100% 原文无损直读剖析第 {v_no}/{total_v} 卷：{vol.title}（约 {vol.est_tokens:,} tokens）…")
+            vol_header = (
+                f'<document title="{d.title} · {vol.title}" source="{d.source}" '
+                f'media="{d.media_type}" volume="{v_no}/{total_v}" chars="{vol.char_count}">\n'
+            )
+            vol_prompt = (
+                f"你正在对超长原著《{d.title}》的**第 {v_no}/{total_v} 卷（{vol.title}）**执行 100% 原文无损五阶精读。\n"
+                f"本卷包含原文编号片段 {vol.span_ids[0]} 至 {vol.span_ids[-1]}（共 {len(vol.span_ids)} 个片段，每段以 `[SNNN | 标题]` 标出）。\n"
+                "请在不遗漏核心推导、公式边界、因果反馈回路、误差修正机制与隐含前提的前提下，按工具结构输出本卷高保真五阶档案，"
+                "并在所有要点与原文短引中准确标注对应的 `span_id`（如 S014），以便后续跨卷综合与原文按需逐字回查。"
+            )
+            self._pace_before_call()
+            out: dict | None = None
+            if use_sess:
+                try:
+                    segs = self.client.split_document_segments(vol.text, system=self.system)
+                    vol_cid = self.client.ingest_session_segments(
+                        system=self.system,
+                        doc_title=f"{d.title} · 第{v_no}卷",
+                        doc_header=vol_header,
+                        segments=segs,
+                        start_index=0,
+                        conversation_id="",
+                        batch_size=self._session_batch_size(),
+                    )
+                    out = self.client.call_tool_in_session(
+                        conversation_id=vol_cid,
+                        prompt=vol_prompt,
+                        tool_name=VOLUME_AUDIT["tool_name"],
+                        tool_description=VOLUME_AUDIT["tool_description"],
+                        schema=VOLUME_AUDIT["schema"],
+                    )
+                except (ResumeUnsupportedError, SessionExpiredError):
+                    out = None
+            if out is None:
+                vol_doc_block = f"{vol_header}{vol.text}\n</document>"
+                out = self.call(
+                    tool_name=VOLUME_AUDIT["tool_name"],
+                    tool_description=VOLUME_AUDIT["tool_description"],
+                    schema=VOLUME_AUDIT["schema"],
+                    prompt=vol_prompt,
+                    document=vol_doc_block,
+                )
+            self._pace_after_call(max(32_000, utf8_len(vol.text)))
+            span_rng = f"{vol.span_ids[0]}-{vol.span_ids[-1]}" if len(vol.span_ids) > 1 else vol.span_ids[0]
+            vol_xml = (
+                f'<volume index="{v_no}" of="{total_v}" title="{vol.title}" '
+                f'spans="{span_rng}" est_tokens="{vol.est_tokens}">\n{_jc(out)}\n</volume>'
+            )
+            vol_xmls.append(vol_xml)
+            saved_dossiers[v_key] = vol_xml
+            vol_cp["dossiers"] = saved_dossiers
+            self._checkpoint["volumes"] = vol_cp
+            self._save_checkpoint()
+            if cache_key:
+                store.save_digest_cache(cache_key, {
+                    "total_volumes": total_v,
+                    "vol_target_tokens": vol_target,
+                    "notes": {v_key: vol_xml},
+                })
+            self.step(f"分卷无损剖析 {v_no}/{total_v} 完成")
+            self.log(f"完成第 {v_no}/{total_v} 卷无损五阶剖析（{span_rng}，已保存断点与缓存）。")
+
+        vol_cp["done"] = True
+        self._checkpoint["volumes"] = vol_cp
+        self._checkpoint["digest"] = {"mode": "volume_lossless_verify", "total_volumes": total_v, "done": True}
+        self._save_checkpoint()
+
+        toc = ft_idx.toc_map(max_entries=140)
+        self.doc_block = (
+            header.replace("<document", "<document_volumes")
+            + f"【说明】原文总计 {d.char_count:,} 字符（{prof['lang_hint']}，估算约 {prof['est_tokens']:,} tokens），"
+            + f"已按自然章节切分为 {total_v} 卷分别完成 100% 原文无损五阶剖析；以下包含全书精确编号目录与全部 {total_v} 卷无损剖析档案。"
+            + "在进入各阶审计前，系统还将按需从本地 100% 原文库实时调取关键段落的逐字正文供直接核验。\n\n"
+            + f'<table_of_contents spans="{len(ft_idx.spans)}" volumes="{total_v}">\n{toc}\n</table_of_contents>\n\n'
+            + "\n\n".join(vol_xmls)
+            + "\n</document_volumes>"
+        )
+        byte_budget = self._input_byte_budget()
+        if byte_budget > 0:
+            doc_budget = max(24_000, int(byte_budget * 0.48))
+            if utf8_len(self.doc_block) > doc_budget:
+                self.doc_block = _compact_doc_block(self.doc_block, doc_budget)
+        self._super_window_mode = "volume_lossless_verify"
+        self._set_fidelity(
+            document_mode="volume_lossless_verify",
+            token_limit=tok_limit,
+            volumes_count=total_v,
+            verified_spans=0,
+        )
+        self.log(
+            f"全部 {total_v} 卷无损五阶档案就绪（汇总上下文 {len(self.doc_block):,} 字符 / {utf8_len(self.doc_block) // 1024} KB UTF-8），"
+            "即将进入全局五阶审计与原文按需逐字回查。"
+        )
+
     def prepare_document(self) -> None:
         d = self.doc
         header = (f"<document title=\"{d.title}\" source=\"{d.source}\" media=\"{d.media_type}\" "
@@ -1443,22 +1675,31 @@ class Pipeline:
         self._doc_header = header
         saved_digest = self._checkpoint.get("digest") if isinstance(self._checkpoint.get("digest"), dict) else {}
         saved_session = self._checkpoint.get("session") if isinstance(self._checkpoint.get("session"), dict) else {}
+        saved_volumes = self._checkpoint.get("volumes") if isinstance(self._checkpoint.get("volumes"), dict) else {}
 
         # 续跑时优先沿用当初切块参数，保证分块边界完全一致
         max_direct = int(saved_digest.get("max_direct_chars") or settings.max_direct_chars)
         chunk_size = int(saved_digest.get("chunk_chars") or settings.chunk_chars)
         byte_budget = self._input_byte_budget()
         text_bytes = utf8_len(d.text)
+        cur_model = getattr(self.client, "model", "") or (self.model or "")
+        ultra_mode = (getattr(settings, "ultra_long_mode", "auto") or "auto").strip().lower()
 
-        # 无损全量持久会话模式（agy_cli / codex_cli：窗口内 100% 原文直读 + 100% 完整前序，零摘要、零语义卡片）
+        # 若是从已有的分卷无损断点续跑，直接延续分卷无损路径
+        if self.resume and saved_volumes.get("total_volumes"):
+            vol_tok_limit = int(saved_volumes.get("token_limit") or self._session_max_tokens())
+            self._prepare_volume_lossless(header, vol_tok_limit)
+            return
+
+        # 第一层：Token 感知无损全量持久会话模式（agy_cli / codex_cli：窗口内 100% 原文直读 + 100% 完整前序，英文自动释放 ~3.5 倍字符容量）
         legacy_chunked = (
             self.resume
             and saved_digest.get("mode") == "chunked"
             and (bool(saved_digest.get("notes")) or bool(self.outputs))
         )
         if self._can_use_lossless_session() and not legacy_chunked:
-            sess_max_chars = self._session_max_chars()
-            if d.char_count <= sess_max_chars:
+            fits_sess, prof, sess_tok_limit = fits_session_lossless(d.text, self.provider, cur_model)
+            if fits_sess:
                 self.doc_block = header + d.text + "\n</document>"
                 small_direct_limit = (
                     int(settings.agy_max_input_bytes * 0.35)
@@ -1466,35 +1707,55 @@ class Pipeline:
                     else 30_000
                 )
                 if text_bytes <= small_direct_limit and not saved_session:
-                    self._checkpoint["digest"] = {"mode": "direct", "max_direct_chars": sess_max_chars, "done": True}
+                    self._checkpoint["digest"] = {"mode": "direct", "max_direct_chars": self._session_max_chars(), "done": True}
                     self._save_checkpoint()
-                    self._set_fidelity(document_mode="full_direct")
-                    self.log(f"原文 {d.char_count:,} 字符（{text_bytes // 1024} KB UTF-8），整篇无损直读。")
+                    self._set_fidelity(document_mode="full_direct", token_limit=sess_tok_limit)
+                    self.log(
+                        f"原文 {d.char_count:,} 字符（{prof['lang_hint']}，估算约 {prof['est_tokens']:,} tokens，"
+                        f"{text_bytes // 1024} KB UTF-8），整篇无损直读。"
+                    )
                     return
+                self._set_fidelity(token_limit=sess_tok_limit)
+                self.log(
+                    f"Token 感知准入：原文 {d.char_count:,} 字符（{prof['lang_hint']}，估算约 {prof['est_tokens']:,} tokens / "
+                    f"上限 {sess_tok_limit:,} tokens），进入 {self._session_label()} 100% 全量原文无损会话。"
+                )
                 self._prepare_lossless_session(header)
                 return
+            # 真正超过单窗物理 Token 上限：按配置进入第二层「分卷无损直读 + 原文按需回查」或分块摘要
+            if ultra_mode in ("auto", "volumes"):
+                self._prepare_volume_lossless(header, sess_tok_limit)
+                return
             self.log(
-                f"原文 {d.char_count:,} 字符，超过 {self._session_label()} 无损会话安全直读上限（{sess_max_chars:,} 字），"
-                "进入超窗口分块摘要模式（各阶前序分析仍 100% 完整保留）。",
+                f"原文 {d.char_count:,} 字符（{prof['lang_hint']}，估算约 {prof['est_tokens']:,} tokens），"
+                f"超过 {self._session_label()} 无损会话安全上限（{sess_tok_limit:,} tokens），进入超窗口分块摘要模式。",
                 "warn",
             )
 
         direct_byte_limit = int(byte_budget * 0.48) if byte_budget > 0 else 0
         fits_direct_bytes = (direct_byte_limit <= 0) or (text_bytes <= direct_byte_limit)
+        fits_dir_tok, prof, dir_tok_limit = fits_direct_lossless(
+            d.text, self.provider, cur_model, max_direct_chars_override=max_direct,
+        )
 
         want_direct = (
             (saved_digest.get("mode") == "direct" and fits_direct_bytes)
-            or (not saved_digest and d.char_count <= max_direct and fits_direct_bytes)
+            or (not saved_digest and fits_dir_tok and fits_direct_bytes)
         )
         if want_direct:
             self.doc_block = header + d.text + "\n</document>"
             self._checkpoint["digest"] = {"mode": "direct", "max_direct_chars": max_direct, "done": True}
             self._save_checkpoint()
-            self._set_fidelity(document_mode="full_direct")
+            self._set_fidelity(document_mode="full_direct", token_limit=dir_tok_limit)
             if self.resume:
-                self.log(f"续跑：原文 {d.char_count:,} 字符，沿用整篇直读模式。")
+                self.log(f"续跑：原文 {d.char_count:,} 字符（估算约 {prof['est_tokens']:,} tokens），沿用整篇直读模式。")
             else:
-                self.log(f"原文 {d.char_count:,} 字符，整篇送入分析（启用缓存）。")
+                self.log(f"原文 {d.char_count:,} 字符（{prof['lang_hint']}，估算约 {prof['est_tokens']:,} tokens），整篇无损送入分析（启用缓存）。")
+            return
+
+        # 若用户显式选择 ULTRA_LONG_MODE=volumes，即使在无状态 API 后端也执行分卷无损剖析
+        if ultra_mode == "volumes" and not legacy_chunked and fits_direct_bytes is not False:
+            self._prepare_volume_lossless(header, dir_tok_limit)
             return
 
         if saved_digest.get("mode") == "direct" and not fits_direct_bytes:
@@ -1704,14 +1965,140 @@ class Pipeline:
             raw_doc_block = _compact_doc_block(raw_doc_block, doc_budget)
         self.doc_block = raw_doc_block
         used_pyramid = any(bool(v) for v in (digest_cp.get("pyramid") or {}).values())
-        self._set_fidelity(document_mode="chunked_pyramid" if used_pyramid else "chunked_digest")
+        ultra_mode = (getattr(settings, "ultra_long_mode", "auto") or "auto").strip().lower()
+        if getattr(settings, "evidence_retrieval", True) and ultra_mode != "digest":
+            self._ft_index = FullTextIndex(d.text)
+            if ultra_mode == "retrieval":
+                self._super_window_mode = "chunked_retrieval"
+                toc = self._ft_index.toc_map(max_entries=120)
+                if toc and (doc_budget <= 0 or utf8_len(self.doc_block) + utf8_len(toc) + 200 <= doc_budget):
+                    self.doc_block = self.doc_block.replace(
+                        "</document_digest>",
+                        f'\n\n<table_of_contents spans="{len(self._ft_index.spans)}">\n{toc}\n</table_of_contents>\n</document_digest>',
+                    )
+        doc_mode = (
+            "chunked_retrieval" if self._super_window_mode == "chunked_retrieval"
+            else ("chunked_pyramid" if used_pyramid else "chunked_digest")
+        )
+        self._set_fidelity(document_mode=doc_mode, token_limit=dir_tok_limit)
         self.log(f"长文摘要就绪：最终上下文 {len(self.doc_block):,} 字符（{utf8_len(self.doc_block) // 1024} KB UTF-8）。")
+
+    # ------------------------------------------------------------ Tier-2B: 原文按需回查核验
+    def _deterministic_order_queries(self, order: Order, directives: list[dict] | None) -> list[str]:
+        """无额外模型调用的确定性检索词提取（用于无状态分块摘要模式下的零成本原文回查增强）。"""
+        qs: list[str] = []
+        for d in (directives or []):
+            if isinstance(d, dict) and d.get("directive"):
+                qs.append(str(d["directive"])[:120])
+        o0 = self.outputs.get(0) or {}
+        for t in (o0.get("key_terms") or [])[:6]:
+            if isinstance(t, str) and t.strip():
+                qs.append(t.strip())
+        if o0.get("central_question"):
+            qs.append(str(o0["central_question"])[:100])
+        plan = o0.get("analysis_plan") or []
+        for p in plan:
+            if isinstance(p, dict) and p.get("order") == order.level and p.get("focus"):
+                qs.append(str(p["focus"])[:100])
+        for lvl in order.depends_on:
+            prev = self.outputs.get(lvl) or {}
+            for g in (prev.get("gaps") or [])[:3]:
+                if isinstance(g, str) and g.strip():
+                    qs.append(g.strip()[:100])
+        if not qs:
+            qs.append(order.question[:100])
+        return list(dict.fromkeys(q for q in qs if q))[:6]
+
+    def _retrieve_evidence_for_order(
+        self,
+        order: Order,
+        *,
+        directives: list[dict] | None = None,
+        previous: dict | None = None,
+        round_no: int = 0,
+    ) -> str:
+        """第二层超窗架构（2B）：在 1–4 阶及反身修订前，从本地 100% 原文全文索引实时调取需要核验的逐字原段。"""
+        if (
+            order.level == 0
+            or self._ft_index is None
+            or self._session_active()
+            or not getattr(settings, "evidence_retrieval", True)
+        ):
+            return ""
+
+        byte_budget = self._input_byte_budget()
+        active_agentic = self._super_window_mode in ("volume_lossless_verify", "chunked_retrieval")
+        if not active_agentic and byte_budget > 0 and byte_budget < 90_000:
+            # 紧凑预算的无状态 CLI（例如 38KB 单条预算）跳过零额外回查，严守单次输入安全红线
+            return ""
+
+        max_ev_bytes = max(0, int(byte_budget * 0.25)) if byte_budget > 0 else 0
+        if byte_budget > 0 and max_ev_bytes < 6_000:
+            return ""
+        max_ev_tokens = 22_000 if active_agentic else 10_000
+
+        span_ids: list[str] = []
+        queries: list[str] = []
+        if active_agentic:
+            toc = self._ft_index.toc_map(max_entries=120)
+            o0_brief = _distill_order(0, self.outputs.get(0), 1)
+            dir_text = f"\n本轮第四阶修订指令：{_jc(directives)}" if directives else ""
+            q_prompt = (
+                f"我们即将对超长原著《{self.doc.title}》执行**{order.title}**"
+                + (f"（第 {round_no} 轮反身修订）" if round_no else "")
+                + f"。\n核心审计问题：{order.question}{dir_text}\n\n"
+                + (f"零阶定位概要：{_jc(o0_brief)}\n\n" if o0_brief else "")
+                + f"全书编号目录（可用于按 span_id 精确点名调取 100% 原始正文）：\n{toc}\n\n"
+                + "请点名最需要逐字核验原文的片段编号 `span_ids`（最多 6 个，如 S012）与关键词/公式/术语查询 `queries`（最多 5 条），"
+                + "系统将立刻从本地 100% 原文库调取这些原始段落交给你直接审读。"
+            )
+            try:
+                q_out = self._call_fitted(
+                    tool_name=EVIDENCE_QUERY["tool_name"],
+                    tool_description=EVIDENCE_QUERY["tool_description"],
+                    schema=EVIDENCE_QUERY["schema"],
+                    prompt_builder=lambda m, _p=q_prompt: _p,
+                    use_doc=False,
+                )
+                span_ids = [str(x).strip() for x in (q_out.get("span_ids") or []) if str(x).strip()][:6]
+                queries = [str(x).strip() for x in (q_out.get("queries") or []) if str(x).strip()][:5]
+            except (LLMError, Exception):  # noqa: BLE001
+                # 回查规划失败绝不中断主流程，退回确定性检索词
+                queries = self._deterministic_order_queries(order, directives)
+        else:
+            queries = self._deterministic_order_queries(order, directives)
+
+        if not span_ids and not queries:
+            return ""
+        spans = self._ft_index.retrieve(
+            queries=queries,
+            span_ids=span_ids,
+            top_k=6 if active_agentic else 4,
+            max_tokens=max_ev_tokens,
+            max_bytes=max_ev_bytes,
+        )
+        if not spans:
+            return ""
+        self._verified_span_ids.update(sp.span_id for sp in spans)
+        self._set_fidelity(verified_spans=len(self._verified_span_ids))
+        sp_names = ", ".join(sp.span_id for sp in spans)
+        sp_toks = sum(sp.est_tokens for sp in spans)
+        self.log(
+            f"原文按需回查（{order.title}）：实时调取 {len(spans)} 段 100% 原始 verbatim 正文"
+            f"（{sp_names}，约 {sp_toks:,} tokens）供直接逐字核验。"
+        )
+        return self._ft_index.format_verbatim_block(
+            spans,
+            tag="verbatim_evidence",
+            intro="## 实时调取的 100% 原始 verbatim 正文证据（请直接逐字核对以下原文推导、数据与边界后再下本阶判词）",
+        )
 
     # ------------------------------------------------------------ prompts
     def build_prompt(self, order: Order, *, directives: list[dict] | None = None,
                      previous: dict | None = None, upstream_changed: list[int] | None = None,
                      round_no: int = 0, distill_mode: int = 0,
-                     in_session: bool = False, unsynced_levels: list[int] | None = None) -> str:
+                     in_session: bool = False, unsynced_levels: list[int] | None = None,
+                     verbatim_block: str = "") -> str:
         parts: list[str] = []
         if in_session:
             unsynced_set = set(unsynced_levels or [])
@@ -1733,6 +2120,9 @@ class Pipeline:
             if deps:
                 label = "（高密度语义卡片）" if dep_mode >= 2 else ("（精简结构）" if dep_mode == 1 else "（当前最新版本）")
                 parts.append(f"## 已完成的前序阶次分析{label}\n" + _jc(deps))
+
+        if verbatim_block and not in_session and distill_mode < 2:
+            parts.append(verbatim_block)
 
         plan = (self.outputs.get(0) or {}).get("analysis_plan") or []
         focus = [p.get("focus") for p in plan if p.get("order") == order.level]
@@ -1867,6 +2257,9 @@ class Pipeline:
         stage = f"{order.title} · {verb}" + (f"（第 {round_no} 轮）" if round_no else "")
         self._set_stage("reflexive" if (level == 4 or round_no > 0) else "orders", stage)
         self.log(f"{order.title}：开始{verb}" + (f"（第 {round_no} 轮）" if round_no else "") + "。")
+        verbatim_block = self._retrieve_evidence_for_order(
+            order, directives=directives, previous=previous, round_no=round_no,
+        )
         dep_levels = list(order.depends_on) + ([level] if previous is not None else [])
         out = self._call_order_or_synth(
             tool_name=order.tool_name,
@@ -1881,6 +2274,7 @@ class Pipeline:
             stateless_prompt_builder=lambda mode: self.build_prompt(
                 order, directives=directives, previous=previous,
                 upstream_changed=upstream_changed, round_no=round_no, distill_mode=mode,
+                verbatim_block=verbatim_block,
             ),
             sync_target_level=level,
         )

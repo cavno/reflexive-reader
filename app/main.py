@@ -438,7 +438,7 @@ def _sanitize_rewrite_for_guest(rw: dict | None) -> dict | None:
     out = {k: v for k, v in rw.items() if k not in ("error", "error_kind", "error_detail") and not str(k).startswith("_")}
     if rw.get("status") != "done":
         pm = rw.get("_prev_meta") if isinstance(rw.get("_prev_meta"), dict) else {}
-        for k in ("version", "finished_at", "provider", "model", "language", "focus", "source_models", "usage"):
+        for k in ("version", "finished_at", "provider", "model", "language", "focus", "source_models", "usage", "fidelity"):
             if k in pm:
                 out[k] = pm[k]
         out["status"] = "done"

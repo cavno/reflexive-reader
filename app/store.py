@@ -540,6 +540,7 @@ class JobStore:
                     "language": rw.get("language") or "",
                     "focus": rw.get("focus") or "",
                     "usage": copy.deepcopy(rw.get("usage") or {}),
+                    "fidelity": copy.deepcopy(rw.get("fidelity") or {}),
                 }
             rw.update(
                 status="queued",
@@ -621,6 +622,7 @@ class JobStore:
             updated["language"] = prom.get("language") or updated.get("language") or ""
             updated["focus"] = prom.get("focus") or ""
             updated["usage"] = copy.deepcopy(prom.get("usage") or {})
+            updated["fidelity"] = copy.deepcopy(prom.get("fidelity") or {})
             updated["result"] = copy.deepcopy(prom["result"])
             if prom.get("source_models"):
                 updated["source_models"] = copy.deepcopy(prom["source_models"])
@@ -763,6 +765,7 @@ class JobStore:
                     "focus": rw.get("focus") or "",
                     "source_models": copy.deepcopy(rw.get("source_models") or []),
                     "usage": copy.deepcopy(rw.get("usage") or {}),
+                    "fidelity": copy.deepcopy(rw.get("fidelity") or {}),
                 }
             rw.update(
                 key=cmp_key,

@@ -1310,8 +1310,8 @@ def _render_rewrite_block(
     h_sec = 1 if standalone else 2
     h_sub = 2 if standalone else 3
 
-    # 赤陶色学术稿头（独立顶部赤陶彩条 + 标题 + 副标题 + 元信息条）
-    kicker = "跨模型辩证升维改写 · 多视角综合重构" if multi_model else "五阶反身升维改写 · 基于审计结果的观念重构"
+    # 赤陶色独立新作稿头
+    kicker = "跨模型辩证深度改写 · 独立重铸" if multi_model else "五阶内核深度改写 · 独立重铸"
     meta_bits = []
     if version_label:
         meta_bits.append(f"版本：{version_label}")
@@ -1365,17 +1365,42 @@ def _render_rewrite_block(
     hsp.paragraph_format.space_after = Pt(6 if standalone else 5)
     hsp.paragraph_format.line_spacing = 1.0
 
-    if res.get("transcendence_thesis"):
-        _add_callout(doc, title="核心认知跃迁 · 超越原文框架", body=str(res["transcendence_thesis"]),
-                     accent_hex=C_ACCENT, fill_hex="FBF0EB", width_cm=width_cm, quote_style=True)
-
+    # 1. 导语 / 摘要（直入独立新作）
     if res.get("abstract"):
-        _add_callout(doc, title="摘要", body=[p.strip() for p in str(res["abstract"]).split("\n\n") if p.strip()],
+        _add_callout(doc, title="导语 / 摘要", body=[p.strip() for p in str(res["abstract"]).split("\n\n") if p.strip()],
                      accent_hex=C_INK2, fill_hex=C_CARD, width_cm=width_cm)
 
-    # 观念结构（可选附表区）
+    # 2. 改写正文（体裁中性，出版级段落排版）
+    secs = [x for x in (res.get("sections") or []) if isinstance(x, dict)]
+    if secs:
+        _add_heading(doc, "改写正文", level=h_sec, color_hex=C_ACCENT,
+                     underline_hex=C_ACCENT if standalone else None)
+        for sec in secs:
+            hd = _s(sec.get("heading") or "未命名章节").strip()
+            role = _s(sec.get("role") or "").strip()
+            p_hd = _add_heading(doc, hd, level=h_sub, color_hex=C_INK)
+            if role:
+                r_role = p_hd.add_run(f"   【{role}】")
+                _set_run_font(r_role, size_pt=9.0, bold=False, color_hex=C_INK3)
+            body_text = _s(sec.get("content") or "").strip()
+            for para in re.split(r"\n{2,}", body_text):
+                para = para.strip()
+                if para:
+                    _add_rich_para(doc, para, size_pt=10.5, line_spacing=1.6, space_after=8, justify=True)
+
+    if not include_appendix:
+        return
+
+    # 3. 幕后创作手记与审计硬约束兑现（附表区）
+    if res.get("transcendence_thesis"):
+        _add_heading(doc, "创作手记：核心认知跃迁", level=h_sec, color_hex=C_ACCENT,
+                     underline_hex=C_ACCENT if standalone else None, page_break=standalone)
+        _add_callout(doc, title="核心认知跃迁 · 超越原稿框架", body=str(res["transcendence_thesis"]),
+                     accent_hex=C_ACCENT, fill_hex="FBF0EB", width_cm=width_cm, quote_style=True)
+
+    # 观念结构
     arch = res.get("conceptual_architecture")
-    if include_appendix and isinstance(arch, dict) and arch:
+    if isinstance(arch, dict) and arch:
         _add_heading(doc, "观念结构与升维骨架", level=h_sec, color_hex=C_ACCENT,
                      underline_hex=C_ACCENT if standalone else None)
         if arch.get("reframed_question"):
@@ -1404,29 +1429,8 @@ def _render_rewrite_block(
                 width_cm=width_cm, bold_cols={0},
             )
         if arch.get("generative_and_learning_backbone"):
-            _add_callout(doc, title="内嵌二阶动态生成与三阶学习护栏", body=str(arch["generative_and_learning_backbone"]),
+            _add_callout(doc, title="内嵌动态反馈与可修正护栏", body=str(arch["generative_and_learning_backbone"]),
                          accent_hex=ORDER_COLORS[2], fill_hex=ORDER_TINTS[2], width_cm=width_cm)
-
-    # 重构论文正文（出版级学术段落排版）
-    secs = [x for x in (res.get("sections") or []) if isinstance(x, dict)]
-    if secs:
-        _add_heading(doc, "重构论文正文", level=h_sec, color_hex=C_ACCENT,
-                     underline_hex=C_ACCENT if standalone else None)
-        for sec in secs:
-            hd = _s(sec.get("heading") or "未命名章节").strip()
-            role = _s(sec.get("role") or "").strip()
-            p_hd = _add_heading(doc, hd, level=h_sub, color_hex=C_INK)
-            if role:
-                r_role = p_hd.add_run(f"   【{role}】")
-                _set_run_font(r_role, size_pt=9.0, bold=False, color_hex=C_INK3)
-            body_text = _s(sec.get("content") or "").strip()
-            for para in re.split(r"\n{2,}", body_text):
-                para = para.strip()
-                if para:
-                    _add_rich_para(doc, para, size_pt=10.5, line_spacing=1.6, space_after=8, justify=True)
-
-    if not include_appendix:
-        return
 
     # 多模型共识与分歧辩证整合
     reconc = [x for x in (res.get("multi_model_reconciliation") or []) if isinstance(x, dict)]
@@ -1452,10 +1456,10 @@ def _render_rewrite_block(
             width_cm=width_cm, cell_colors=colors, cell_fills=fills, bold_cols={0},
         )
 
-    # 审计批判回应映射
+    # 审计约束兑现映射
     trans = [x for x in (res.get("audit_transformations") or []) if isinstance(x, dict)]
     if trans:
-        _add_heading(doc, "审计批判回应映射", level=h_sec, color_hex=C_ACCENT,
+        _add_heading(doc, "审计约束兑现映射", level=h_sec, color_hex=C_ACCENT,
                      underline_hex=C_ACCENT if standalone else None)
         _add_styled_table(
             doc,

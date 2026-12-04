@@ -723,6 +723,13 @@ body.private-locked .side > section, body.private-locked .side-lib { display: no
   background: var(--paper-2); border: 1px dashed var(--rule); line-height: 1.7;
 }
 .rw-check b { color: var(--ink); }
+.rw-notes-divider {
+  display: flex; align-items: center; gap: 12px; margin: 34px 0 18px;
+  color: var(--ink-3); font-size: 12px; letter-spacing: .12em; text-transform: uppercase; font-weight: 600;
+}
+.rw-notes-divider::before, .rw-notes-divider::after {
+  content: ""; flex: 1; height: 1px; background: var(--rule);
+}
 .cmp-rw-sec { margin-top: 38px; }
 
 /* 直接打印本页时：只留报告正文 */

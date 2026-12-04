@@ -739,7 +739,7 @@ def _job_orig_title(job: dict, job_id: str) -> str:
 
 @app.post("/api/jobs/{job_id}/rewrite")
 def start_job_rewrite(job_id: str, req: RewriteRequest | None = None) -> dict:
-    """在剖析任务全部完成后，基于五阶审计结论深度改写原论文（默认沿用原剖析模型，也支持重新改写时切换执笔模型；书籍等自动拒绝）。"""
+    """在剖析任务全部完成后，抓住五阶内核并以审计批判为硬约束深度重铸原文（默认沿用原剖析模型，也支持重新改写时切换执笔模型；书籍等自动拒绝）。"""
     req = req or RewriteRequest()
     job = store.get(job_id)
     if not job:

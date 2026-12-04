@@ -39,7 +39,7 @@ from .report_md import (
     _model_display,
     compute_compare_findings,
 )
-from .rewrite import resolve_rewrite_version
+from .rewrite import format_rewrite_fidelity, resolve_rewrite_version
 
 # ---------------------------------------------------------------- 视觉色板（与 static/style.css 保持一致）
 C_INK = "26211C"
@@ -1326,6 +1326,9 @@ def _render_rewrite_block(
         ms = " / ".join(f"{_LETTERS[i] if i < len(_LETTERS) else i + 1} {m.get('model') or 'default'}"
                         for i, m in enumerate(src_models) if isinstance(m, dict))
         meta_bits.append(f"综合 {len(src_models)} 个对比模型：{ms}")
+    fid_rw = format_rewrite_fidelity(rw.get("fidelity"))
+    if fid_rw:
+        meta_bits.append(f"上下文：{fid_rw}")
     if rw.get("finished_at"):
         meta_bits.append(f"完成于 {_fmt_ts(rw['finished_at'])}")
     if rw.get("focus"):
@@ -1585,7 +1588,17 @@ def job_to_docx(
     fid = job.get("fidelity") if isinstance(job.get("fidelity"), dict) else None
     fid_str = ""
     if fid and (fid.get("document_label") or fid.get("prior_label")):
-        fid_str = f"{fid.get('document_label', '')} ｜ {fid.get('prior_label', '')}（{'无损全量' if fid.get('lossless') else '含压缩/摘要'}）"
+        badge = "无损全量" if fid.get("lossless") else ("准无损·分卷+原文回查" if fid.get("quasi_lossless") else "含压缩/摘要")
+        extras = []
+        if fid.get("est_tokens"):
+            lh = f"，{fid['lang_hint']}" if fid.get("lang_hint") else ""
+            extras.append(f"约 {int(fid['est_tokens']):,} tokens{lh}")
+        if fid.get("volumes_count") and int(fid["volumes_count"]) > 1:
+            extras.append(f"分 {int(fid['volumes_count'])} 卷无损")
+        if fid.get("verified_spans"):
+            extras.append(f"回查原文 {int(fid['verified_spans'])} 段")
+        ext_s = f" · {' · '.join(extras)}" if extras else ""
+        fid_str = f"{fid.get('document_label', '')} ｜ {fid.get('prior_label', '')}（{badge}）{ext_s}"
     meta_pairs = [
         ("来源", d.get("source")),
         ("类型 / 篇幅", f"{d.get('media_type') or 'text'} · {int(d.get('char_count') or 0):,} 字符"),

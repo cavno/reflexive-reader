@@ -462,6 +462,57 @@ DIGEST = dict(
     schema=DIGEST_SCHEMA,
 )
 
+# 第二层超窗架构：分卷 100% 原文无损五阶剖析档案（每一卷在单窗无损直读状态下完成深度提取）
+VOLUME_AUDIT_SCHEMA = O({
+    "volume_summary": S("本卷在全书中的结构定位、核心主题与主干脉络概要（须忠实于本卷 100% 原文）"),
+    "section_highlights": A(O({
+        "span_id": S("对应原文片段编号（如 S001 / S014，来自本卷文本内的 [SNNN | ...] 标头）"),
+        "heading": S("该片段/章节主题"),
+        "key_points": S("该片段核心论点、公式/推导/案例与关键结论"),
+    }), "本卷各主要章节/片段的定位与高密度要点（附精确 span_id，供跨卷综合与原文按需回查）"),
+    "order1_proof": O({
+        "key_terms": A(S(), "本卷核心概念、定义及潜在概念滑移"),
+        "core_propositions": A(S(), "本卷关键命题、定理、公式或主干论证"),
+        "evidence_and_cracks": A(S(), "本卷主要经验/数学依据，以及原文中暴露的逻辑前提漏洞、边界假设或反例裂缝"),
+        "verbatim_quotes": A(O({"span_id": S("SNNN"), "quote": S("原文短引（≤100字）"), "note": S("支撑的判断")})),
+    }, desc="本卷一阶（证明）无损精读提取"),
+    "order2_generative": O({
+        "state_and_rules": A(S(), "本卷涉及的核心状态变量、演化机制与动态规则"),
+        "feedback_and_delays": A(S(), "本卷揭示或隐含的正负反馈回路、时滞效应、反噬或非预期后果"),
+        "verbatim_quotes": A(O({"span_id": S("SNNN"), "quote": S("原文短引（≤100字）"), "note": S("支撑的判断")})),
+    }, desc="本卷二阶（生成）无损精读提取"),
+    "order3_learning": O({
+        "uncertainties_and_updates": A(S(), "本卷对不确定性、参数校准、误差修正、模型更新规则或自适应策略的讨论"),
+        "learning_gaps": A(S(), "本卷在模型失配、极端尾部风险、防异化或可修正护栏上的盲区"),
+        "verbatim_quotes": A(O({"span_id": S("SNNN"), "quote": S("原文短引（≤100字）"), "note": S("支撑的判断")})),
+    }, desc="本卷三阶（学习）无损精读提取"),
+    "order4_reflexive": O({
+        "implicit_objectives_and_actors": A(S(), "本卷隐含目标函数、默认受益/受损群体、定义权与制度前提"),
+        "observer_and_blindspots": A(S(), "观察者效应/述行性风险、框架盲区与作者自省（或拒绝自省处）"),
+        "verbatim_quotes": A(O({"span_id": S("SNNN"), "quote": S("原文短引（≤100字）"), "note": S("支撑的判断")})),
+    }, desc="本卷四阶（反身）无损精读提取"),
+    "cross_volume_hooks": A(S(), "本卷留给前后卷呼应、对照或存在潜在矛盾张力的跨卷线索（概念、假设、模型演变）"),
+})
+
+VOLUME_AUDIT = dict(
+    tool_name="volume_five_order_audit",
+    tool_description="在 100% 无损原文上下文中，对超长巨著的当前单卷执行高保真五阶精读与原文定位提取。",
+    schema=VOLUME_AUDIT_SCHEMA,
+)
+
+# 第二层超窗架构：按阶/按轮主动向本地全文库发起 100% 原始 verbatim 原文回查
+EVIDENCE_QUERY_SCHEMA = O({
+    "span_ids": A(S(), "需要直接调取 100% 原始正文的精确片段编号（如 S005、S021，来自全书目录地图或分卷档案；最多 6 个）"),
+    "queries": A(S(), "需要按关键词/术语/公式/思想家/争议点在全书 100% 原文库中精准检索的查询词（最多 5 条）"),
+    "rationale": S("简要说明本阶（或本轮修订）需要直接回查这些原文段落的核验目标"),
+})
+
+EVIDENCE_QUERY = dict(
+    tool_name="retrieve_verbatim_evidence",
+    tool_description="在正式给出本阶（或本轮修订）判定前，向本地 100% 原文全文库点名调取需要逐字核验的原始章节与关键词段落。",
+    schema=EVIDENCE_QUERY_SCHEMA,
+)
+
 ORDERS: list[Order] = [ORDER_0, ORDER_1, ORDER_2, ORDER_3, ORDER_4]
 ORDER_BY_LEVEL = {o.level: o for o in ORDERS}
 

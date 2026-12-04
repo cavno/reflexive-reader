@@ -701,8 +701,25 @@ class FakeClient:
                 {"from": "交通需求", "to": "拥堵", "polarity": "+", "delay": "none", "note": ""},
                 {"from": "拥堵", "to": "出行成本", "polarity": "+", "delay": "none", "note": ""},
             ]
+        if tool_name == "volume_five_order_audit":
+            m_sp = re.search(r"\[(S\d{3})\s*\|", (document or "") + "\n" + (prompt or ""))
+            sp0 = m_sp.group(1) if m_sp else "S001"
+            out["volume_summary"] = f"本卷无损五阶精读完成（锚点 {sp0}），完整保留原始推导、机制与反身线索。"
+            out["section_highlights"] = [
+                {"span_id": sp0, "heading": "本卷核心章节", "key_points": "保留原文完整论证链、关键机制与边界条件。"}
+            ]
+            out["cross_volume_hooks"] = ["跨卷核心概念界定与动态反馈机制衔接"]
+        if tool_name == "retrieve_verbatim_evidence":
+            found_ids = re.findall(r"\bS\d{3}\b", prompt or "")
+            picked = list(dict.fromkeys(found_ids))[:3] or ["S001"]
+            out.update(
+                span_ids=picked,
+                queries=["feedback", "volatility", "诱导需求", "目标函数"],
+                rationale="直接核验原书关键推导、动态反馈与隐含前提的逐字原文。",
+            )
         if tool_name == "rewrite_blueprint":
             is_multi = "<multi_model_audit>" in (prompt or "")
+            found_ids = list(dict.fromkeys(re.findall(r"\bS\d{3}\b", prompt or "")))
             out.update(
                 rewritten_title="当指标开始反噬现实：拥堵、诱发需求与城市可达性的重塑",
                 rewritten_subtitle="走出道路扩容幻觉之后的动态治理坐标" if is_multi else "从通行速度崇拜到可达性韧性",
@@ -744,6 +761,8 @@ class FakeClient:
                         "heading": "一、越宽的路，为何越快被填满",
                         "role": "破题蓄势",
                         "source_coverage": "原文开头关于道路扩容与短期通畅的全部现象与概念基础",
+                        "source_span_ids": found_ids[:1],
+                        "retrieval_queries": ["道路扩容", "通行速度", "诱发需求"],
                         "audit_constraints": "消除把道路当作静止容器的隐含前提与单向因果幻觉",
                         "core_tension": "短期工程顺畅感与中长期拥堵反弹之间的结构裂口",
                         "key_moves": ["切入扩容反噬现象", "解剖通行速度单一尺度的失真", "揭示潜在出行需求被唤醒的机制"],
@@ -754,6 +773,8 @@ class FakeClient:
                         "heading": "二、看不见的反弹：供给扩张如何改写城市肌理",
                         "role": "机制深挖",
                         "source_coverage": "原文中段关于通勤成本、出行选择、土地开发与制度反馈的全部论证",
+                        "source_span_ids": found_ids[1:2],
+                        "retrieval_queries": ["反馈回路", "路径依赖", "治理护栏"],
                         "audit_constraints": "完整织入动态反馈时滞、路径依赖与基于实测误差的规则调校机制",
                         "core_tension": "基础设施供给不仅满足需求，更在长周期里持续制造并锁定新需求",
                         "key_moves": ["剖析行为激励磁场", "追踪土地开发与郊区外溢时滞", "提出价格、公交与动态评估联动的调节骨架"],
@@ -764,6 +785,8 @@ class FakeClient:
                         "heading": "三、把“路为谁而修”交还给公共生活",
                         "role": "敞开余韵",
                         "source_coverage": "原文后段关于治理目标重塑、公共公平与长远边界的全部论题",
+                        "source_span_ids": found_ids[-1:] if len(found_ids) >= 3 else [],
+                        "retrieval_queries": ["可达性", "目标函数", "反身审视"],
                         "audit_constraints": "纳入被遮蔽的非机动车/公交群体与治理者自身视角边界，拒绝封闭定论",
                         "core_tension": "可达性、效率、公平与生态承载之间不可一劳永逸消解的公共张力",
                         "key_moves": ["完成从车行速度到人的可达性的坐标转向", "直面制度盲区与分配代价", "留出克制锋利的开放收束"],

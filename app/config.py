@@ -374,13 +374,17 @@ class Settings:
     # agy 无损全量流式会话模式（默认开启）：利用多行 stream-json + --resume 突破 128 KiB 单条截断，
     # 整书在模型上下文窗口内 100% 原文直读 + 100% 完整前序，绝不压缩为语义卡片；设为 0 退回单条无状态模式
     agy_session_mode: bool = field(default_factory=lambda: _env("AGY_SESSION_MODE", "1") not in ("0", "false", "no"))
-    # agy 无损会话整书直读字符上限（默认 55 万字 ≈ 52 万 tokens，为 1M 窗口留足五阶分析、修订与思考余量）
+    # agy 无损会话整书直读上限：
+    # - 新版按混合语言估算 Token 判定（默认 550,000 tokens ≈ 55 万中文或 180–200 万英文字符，适配 1M 窗口并留足五阶与思考余量）；
+    # - 保留 AGY_SESSION_MAX_CHARS 向下兼容（用户/测试显式调小或调大时自动协同）。
     agy_session_max_chars: int = field(default_factory=lambda: max(50_000, _int("AGY_SESSION_MAX_CHARS", 550_000)))
+    agy_session_max_tokens: int = field(default_factory=lambda: max(50_000, _int("AGY_SESSION_MAX_TOKENS", 550_000)))
     # codex 无损全量持久会话模式（默认开启）：利用 codex exec --json + codex exec resume <thread_id>
     # 将整书原文以低思考开销一次性（或大段）无损灌入持久线程，跨阶复用全量上下文与 ~99.9% KV 缓存，绝不压语义卡片；设为 0 退回无状态模式
     codex_session_mode: bool = field(default_factory=lambda: _env("CODEX_SESSION_MODE", "1") not in ("0", "false", "no"))
-    # codex 无损会话整书直读字符上限（默认 45 万字 ≈ 38 万 tokens，避免触发 Codex 内部 auto-compact 并留足五阶与思考余量）
+    # codex 无损会话整书直读上限（默认 380,000 tokens ≈ 40–45 万中文或 125–140 万英文字符，避免触发内部 auto-compact）
     codex_session_max_chars: int = field(default_factory=lambda: max(50_000, _int("CODEX_SESSION_MAX_CHARS", 450_000)))
+    codex_session_max_tokens: int = field(default_factory=lambda: max(50_000, _int("CODEX_SESSION_MAX_TOKENS", 380_000)))
     # 其他订阅 CLI（claude / gemini，或关闭会话模式时的 codex）单次 stdin 安全字节上限，避免超大书撑爆上下文
     cli_max_input_bytes: int = field(default_factory=lambda: max(64_000, _int("CLI_MAX_INPUT_BYTES", 320_000)))
     # 订阅 CLI 重型调用之间的基础节流冷却（秒）：降低连发长书请求触碰每分钟速率边界的概率（0 = 关闭）
@@ -392,10 +396,17 @@ class Settings:
     request_timeout: int = field(default_factory=lambda: _int("REQUEST_TIMEOUT", 600))
 
     # 文档处理
-    # 原文不超过该字符数时整篇送入模型（并启用 prompt caching）；超过则先做分块摘要。
+    # 原文不超过该 Token/字符上限时整篇无损送入模型（并启用 prompt caching）；超过则触发第二层超窗架构。
     max_direct_chars: int = field(default_factory=lambda: _int("MAX_DIRECT_CHARS", 240_000))
+    max_direct_tokens: int = field(default_factory=lambda: max(5_000, _int("MAX_DIRECT_TOKENS", 240_000)))
     chunk_chars: int = field(default_factory=lambda: _int("CHUNK_CHARS", 60_000))
-    # 深度改写仅面向论文/文章类文本，不面向书籍；超过该字符数按书籍体量不提供改写（零阶明确判为“学术论文”时自动放宽至 120,000 字符）
+    # 超单窗（> 1M 窗口安全上限）超长文本处理模式：
+    # auto = 支持无损会话的后端自动走「分卷无损直读 + 原文按需回查」，无状态后端走「分块摘要 + 原文按需回查」；
+    # volumes = 强制分卷无损剖析；retrieval = 强制分块摘要 + 主动原文回查；digest = 传统纯分块摘要。
+    ultra_long_mode: str = field(default_factory=lambda: _env("ULTRA_LONG_MODE", "auto").lower())
+    # 是否在超单窗剖析与超长文改写中启用本地 100% 原始 verbatim 原文按需回查（默认开启）
+    evidence_retrieval: bool = field(default_factory=lambda: _env("EVIDENCE_RETRIEVAL", "1") not in ("0", "false", "no"))
+    # 深度改写仅面向论文/文章类文本，不面向书籍；超过该字符/Token 体量按书籍不提供改写（英文按真实 Token 自动换算，学术论文自动放宽）
     rewrite_max_chars: int = field(default_factory=lambda: max(5_000, _int("REWRITE_MAX_CHARS", 80_000)))
     max_upload_mb: int = field(default_factory=lambda: _int("MAX_UPLOAD_MB", 80))
     # 资料库导入（备份 ZIP 可能包含很多本书的原文）的单文件上限

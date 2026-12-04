@@ -471,6 +471,7 @@ function rewriteVersionsOf(rw) {
       focus: curMeta.focus ?? "",
       source_models: curMeta.source_models || rw.source_models || [],
       usage: curMeta.usage || {},
+      fidelity: curMeta.fidelity || rw.fidelity || null,
       result: rw.result,
       latest: true,
     });
@@ -478,6 +479,23 @@ function rewriteVersionsOf(rw) {
     list[list.length - 1].latest = true;
   }
   return list;
+}
+
+function formatRwFidelityChip(fid) {
+  if (!fid || typeof fid !== "object" || !fid.context_label) return "";
+  const parts = [fid.context_label];
+  if (fid.est_tokens) parts.push(`~${tok(fid.est_tokens)} tok`);
+  if (fid.volumes_count > 1) parts.push(`${fid.volumes_count} 卷`);
+  if (fid.verified_spans) parts.push(`回查原文 ${fid.verified_spans} 段`);
+  const tip = [
+    fid.context_label,
+    fid.est_tokens ? `估算约 ${Number(fid.est_tokens).toLocaleString()} tokens${fid.lang_hint ? `（${fid.lang_hint}）` : ""}` : "",
+    fid.volumes_count > 1 ? `自然分卷 ${fid.volumes_count} 卷` : "",
+    fid.verified_spans ? `阶段二逐章回查 100% 原始核验正文 ${fid.verified_spans} 段` : "",
+    fid.reused_volume_dossiers ? `复用前置剖析分卷档案 ${fid.reused_volume_dossiers} 卷` : "",
+  ].filter(Boolean).join(" ｜ ");
+  const cls = fid.lossless ? "chip ok" : (fid.quasi_lossless ? "chip w" : "chip");
+  return `<span class="${cls}" title="${esc(tip)}">${esc(parts.join(" · "))}</span>`;
 }
 
 function renderRewriteParas(text) {
@@ -522,7 +540,7 @@ function renderRewriteBlock(rw, opt = {}) {
         <span class="rw-prog-r">${modelStr ? `<span class="chip">${esc(modelStr)}</span>` : ""}${canManage ? `<button class="btn ghost small" id="${prefix}-cancel-btn" type="button">停止改写</button>` : ""}</span>
       </div>
       <div class="pbar live"><i style="width:100%"></i></div>
-      <div class="muted" style="font-size:12px;margin-top:8px">三阶段全量精写引擎：阶段 1 通读全文与全部审计批判规划全覆盖蓝图 → 阶段 2 逐章独立满额深写 → 阶段 3 核验幕后审计台账与四阶自审。长篇论著通常需要 3–10 分钟，上方实时汇报每章进度，完成后保留为独立版本。</div>
+      <div class="muted" style="font-size:12px;margin-top:8px">三阶段全量精写引擎：阶段 1 通读全文（超窗自动构建全篇编号分卷地图）与全部审计批判规划全覆盖蓝图 → 阶段 2 逐章独立满额深写（超窗实时回查每章 100% 原文）→ 阶段 3 核验幕后审计台账与四阶自审。长篇论著通常需要 3–10 分钟，上方实时汇报每章进度，完成后保留为独立版本。</div>
     </div>`;
   } else if (!exp && isErr) {
     const rawDetail = rw.error_detail && isAdmin()
@@ -578,6 +596,8 @@ function renderRewriteBlock(rw, opt = {}) {
   metaChips.push(`<span class="chip rw-ver-chip">v${cur.version}${cur.latest ? " · 最新" : " · 历史版本"}${all.length > 1 ? ` / 共 ${all.length} 版` : ""}</span>`);
   if (prov || mod) metaChips.push(`<span class="chip">执笔：${esc(providerLabel(prov))} · ${esc(modelLabel(mod, isCliId(prov)))}</span>`);
   if (secsAll.length && bodyChars > 0) metaChips.push(`<span class="chip">正文 ${secsAll.length} 章 · 约 ${bodyChars.toLocaleString()} 字</span>`);
+  const rwFidChip = formatRwFidelityChip(cur.fidelity);
+  if (rwFidChip) metaChips.push(rwFidChip);
   if (cur.source_models?.length) {
     const names = cur.source_models.map((m, i) => `${LETTERS[i] || ""} ${modelLabel(m.model, isCliId(m.provider))}`).join(" / ");
     metaChips.push(`<span class="chip w" title="${esc(names)}">综合 ${cur.source_models.length} 个对比模型：${esc(names)}</span>`);
@@ -766,6 +786,24 @@ function ladder(job) {
 const visLabel = (v) => (v === "private" ? "仅管理员可见" : "访客可见");
 const visChip = (v) => `<span class="chip vis-${v === "private" ? "private" : "public"}" title="${v === "private" ? "访客看不到这条记录" : "未登录的访客也能浏览与导出"}">${v === "private" ? "🔒 仅管理员可见" : "👁 访客可见"}</span>`;
 
+function formatJobFidelityChip(fid) {
+  if (!fid || typeof fid !== "object" || !fid.document_label) return "";
+  const parts = [fid.document_label];
+  if (fid.est_tokens) parts.push(`~${tok(fid.est_tokens)} tok`);
+  if (fid.volumes_count > 1) parts.push(`${fid.volumes_count} 卷`);
+  if (fid.verified_spans) parts.push(`回查原文 ${fid.verified_spans} 段`);
+  const badge = fid.lossless ? "无损全量" : (fid.quasi_lossless ? "准无损·分卷+原文回查" : "含摘要压缩");
+  const tip = [
+    `${fid.document_label}${fid.prior_label ? ` ｜ ${fid.prior_label}` : ""}`,
+    badge,
+    fid.est_tokens ? `估算约 ${Number(fid.est_tokens).toLocaleString()} tokens${fid.lang_hint ? `（${fid.lang_hint}）` : ""}` : "",
+    fid.volumes_count > 1 ? `分卷无损剖析 ${fid.volumes_count} 卷` : "",
+    fid.verified_spans ? `分析各阶按需回查 100% 原文 ${fid.verified_spans} 段` : "",
+  ].filter(Boolean).join(" · ");
+  const cls = fid.lossless ? "chip ok" : (fid.quasi_lossless ? "chip w" : "chip");
+  return `<span class="${cls}" title="${esc(tip)}">${esc(parts.join(" · "))}</span>`;
+}
+
 function header(job) {
   const d = job.document || {};
   const o0 = job.orders?.["0"]?.current || {};
@@ -775,6 +813,7 @@ function header(job) {
   if (prov || job.options?.model) chips.push(`${providerLabel(prov)} · ${modelLabel(job.options?.model, isCliId(prov))}`);
   const handoffs = job.resume_info?.handoffs || [];
   if (handoffs.length) chips.push(`↪ 接力续跑 ${handoffs.length} 次`);
+  const fidChip = formatJobFidelityChip(job.fidelity);
   const running = ["queued", "running"].includes(job.status);
   const resumable = job.status === "error" && !job.example;
   const sibN = siblingsOf(docHashOf(job)).length;
@@ -787,7 +826,7 @@ function header(job) {
     <div>
       <div class="kicker">${job.example ? "内置示例 · " : ""}五阶反身剖析${lib.starred && isAdmin() ? ` · <span class="star-mark">★ 已收藏</span>` : ""}</div>
       <h1 class="rep-title">${esc(lib.title || o0.title || d.title)}</h1>
-      <div class="chips">${isAdmin() && !job.example ? visChip(job.visibility) : ""}${chips.map((c) => `<span class="chip">${esc(c)}</span>`).join("")}${(o0.genres || []).map((g) => `<span class="chip w">${esc(g.genre)}</span>`).join("")}${libChips}</div>
+      <div class="chips">${isAdmin() && !job.example ? visChip(job.visibility) : ""}${chips.map((c) => `<span class="chip">${esc(c)}</span>`).join("")}${fidChip}${(o0.genres || []).map((g) => `<span class="chip w">${esc(g.genre)}</span>`).join("")}${libChips}</div>
       ${o0.thesis ? `<p class="thesis">${esc(o0.thesis)}</p>` : ""}
       ${lib.note && !S.orgOpen ? `<p class="lib-note">备注：${esc(lib.note)}</p>` : ""}
       <div class="toolbar">

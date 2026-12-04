@@ -109,8 +109,17 @@ def job_to_markdown(job: dict) -> str:
            f"- 模型：{(job.get('options') or {}).get('provider', '')} {(job.get('options') or {}).get('model', '')}".rstrip()]
     fid = job.get("fidelity") if isinstance(job.get("fidelity"), dict) else None
     if fid and (fid.get("document_label") or fid.get("prior_label")):
-        badge = "无损全量" if fid.get("lossless") else "含压缩/摘要"
-        out.append(f"- 上下文保真：{fid.get('document_label', '')} ｜ {fid.get('prior_label', '')}（{badge}）")
+        badge = "无损全量" if fid.get("lossless") else ("准无损·分卷+原文回查" if fid.get("quasi_lossless") else "含压缩/摘要")
+        extras = []
+        if fid.get("est_tokens"):
+            lh = f"，{fid['lang_hint']}" if fid.get("lang_hint") else ""
+            extras.append(f"约 {int(fid['est_tokens']):,} tokens{lh}")
+        if fid.get("volumes_count") and int(fid["volumes_count"]) > 1:
+            extras.append(f"分 {int(fid['volumes_count'])} 卷无损")
+        if fid.get("verified_spans"):
+            extras.append(f"回查原文 {int(fid['verified_spans'])} 段")
+        ext_s = f" · {' · '.join(extras)}" if extras else ""
+        out.append(f"- 上下文保真：{fid.get('document_label', '')} ｜ {fid.get('prior_label', '')}（{badge}）{ext_s}")
     out.append(f"- 状态：{job.get('status')}　反身审计轮数：{len(job.get('rounds', []))}\n")
     verdict = (job.get("synthesis") or {}).get("order_structure_verdict") or \
         ((job.get("orders", {}).get("0") or {}).get("current") or {}).get("order_structure")

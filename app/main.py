@@ -438,7 +438,7 @@ def _sanitize_rewrite_for_guest(rw: dict | None) -> dict | None:
     out = {k: v for k, v in rw.items() if k not in ("error", "error_kind", "error_detail") and not str(k).startswith("_")}
     if rw.get("status") != "done":
         pm = rw.get("_prev_meta") if isinstance(rw.get("_prev_meta"), dict) else {}
-        for k in ("finished_at", "provider", "model", "language", "focus", "source_models", "usage"):
+        for k in ("version", "finished_at", "provider", "model", "language", "focus", "source_models", "usage"):
             if k in pm:
                 out[k] = pm[k]
         out["status"] = "done"
@@ -773,6 +773,15 @@ def start_job_rewrite(job_id: str, req: RewriteRequest | None = None) -> dict:
 def cancel_job_rewrite(job_id: str) -> dict:
     store.cancel_rewrite(f"job:{job_id}")
     return {"ok": True}
+
+
+@app.delete("/api/jobs/{job_id}/rewrite")
+def delete_job_rewrite(job_id: str, version: int | None = None) -> dict:
+    """删除单条记录的指定改写版本（传 version=N）或清空全部改写版本（不传 version）。仅管理员可调用。"""
+    res, err_msg, code = store.delete_job_rewrite(job_id, version=version)
+    if res is None:
+        raise HTTPException(code, err_msg)
+    return {"ok": True, "job_id": job_id, **res}
 
 
 @app.get("/api/jobs/{job_id}/rewrite/markdown")
@@ -1116,6 +1125,18 @@ def cancel_compare_rewrite(req: CompareCancelRequest) -> dict:
         raise HTTPException(400, "缺少 compare_key 或 ids。")
     store.cancel_rewrite(f"cmp:{key}")
     return {"ok": True}
+
+
+@app.delete("/api/compare/rewrite")
+def delete_compare_rewrite(ids: str = "", compare_key: str = "", version: int | None = None) -> dict:
+    """删除多模型对比的指定跨模型改写版本（传 version=N）或清空全部改写版本（不传 version）。仅管理员可调用。"""
+    key = (compare_key or "").strip() or store.compare_key(_parse_compare_ids(ids))
+    if not key:
+        raise HTTPException(400, "缺少 compare_key 或 ids。")
+    res, err_msg, code = store.delete_compare_rewrite(key, version=version)
+    if res is None:
+        raise HTTPException(code, err_msg)
+    return {"ok": True, "compare_key": key, **res}
 
 
 class CompareRewriteDocxRequest(BaseModel):

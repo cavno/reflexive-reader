@@ -431,6 +431,8 @@ blockquote footer { font-family: var(--sans); font-size: 12px; color: var(--ink-
 .bulk .linkish { color: hsl(40 40% 80%); margin-left: auto; }
 .btn.danger { background: hsl(0 50% 38%); border-color: hsl(0 50% 38%); color: #fff; }
 .bulk .btn.danger { background: hsl(0 50% 38%); border-color: hsl(0 50% 38%); }
+.btn.ghost.danger { background: transparent; color: hsl(0 52% 40%); border-color: hsl(0 38% 76%); }
+.btn.ghost.danger:hover { background: hsl(0 60% 96%); border-color: hsl(0 50% 48%); color: hsl(0 56% 34%); }
 .lrows { display: flex; flex-direction: column; gap: 6px; }
 .lrow {
   display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; gap: 10px; align-items: start;

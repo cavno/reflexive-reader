@@ -258,22 +258,25 @@ def test_single_job_rewrite_model_switching_and_version_preservation(isolated_en
     assert guest_c.post(f"/api/jobs/{job['id']}/rewrite", json={"provider": "fake", "model": "fake"}).status_code == 401
 
 
-# ---------------------------------------------------------------- 2. 独立改写稿 Word (.docx) 引擎：版本切换 + 纯净正文 vs 完整附表
+# ---------------------------------------------------------------- 2. 独立改写稿 Word (.docx) 引擎：正文优先 + 版本切换 + 纯净正文 vs 完整附表
 def test_standalone_rewrite_to_docx_versions_and_appendix_toggle():
     rw = _multi_version_rw(multi_model=True)
 
-    # 导出历史版本 v1（完整附表）
-    b1 = rewrite_to_docx(rw, orig_title="治堵原论文", multi_model=True, version=1, include_appendix=True)
+    # 导出历史版本 v1（完整附表，正文先于幕后手记）
+    b1 = rewrite_to_docx(rw, orig_title="治堵原文", multi_model=True, version=1, include_appendix=True)
     assert b1[:2] == b"PK" and len(b1) > 8_000
     d1 = Document(io.BytesIO(b1))
     txt1 = _extract_all_text(d1)
     assert "重构标题-V1-初版" in txt1
     assert "v1（历史版本 · 共 2 版）" in txt1
+    assert "改写正文" in txt1 and "重构论文正文" not in txt1
     assert "观念结构与升维骨架" in txt1
     assert "多模型共识与分歧的辩证整合" in txt1
-    assert "审计批判回应映射" in txt1
+    assert "审计约束兑现映射" in txt1
     assert "对本改写稿的四阶反身审视" in txt1
     assert "重构标题-V2-新版" not in txt1
+    # 校验“独立正文先于幕后附表”
+    assert txt1.index("改写正文") < txt1.index("观念结构与升维骨架")
 
     # 校验 A4 纵向、首页独立抬头、原生 PAGE/NUMPAGES 页脚与 Heading 1 顶级大纲
     sec = d1.sections[0]
@@ -283,21 +286,43 @@ def test_standalone_rewrite_to_docx_versions_and_appendix_toggle():
     assert "PAGE" in ftr_xml and "NUMPAGES" in ftr_xml
     assert any(p.style.name == "Heading 1" for p in d1.paragraphs)
 
-    # 导出最新版本 v2（仅纯净重构论文正文：include_appendix=False）
-    b2 = rewrite_to_docx(rw, orig_title="治堵原论文", multi_model=True, version=2, include_appendix=False)
+    # 导出最新版本 v2（仅纯净独立改写正文：include_appendix=False）
+    b2 = rewrite_to_docx(rw, orig_title="治堵原文", multi_model=True, version=2, include_appendix=False)
     d2 = Document(io.BytesIO(b2))
     txt2 = _extract_all_text(d2)
     assert "重构标题-V2-新版" in txt2
     assert "v2（最新 · 共 2 版）" in txt2
-    assert "重构论文正文" in txt2
+    assert "改写正文" in txt2 and "重构论文正文" not in txt2
     assert "一、V2-新版 问题重框" in txt2
+    assert "核心认知跃迁" not in txt2
     assert "观念结构与升维骨架" not in txt2
-    assert "审计批判回应映射" not in txt2
+    assert "审计约束兑现映射" not in txt2
     assert "对本改写稿的四阶反身审视" not in txt2
 
     # 不存在的版本号抛出 ValueError
     with pytest.raises(ValueError):
-        rewrite_to_docx(rw, orig_title="治堵原论文", multi_model=True, version=99)
+        rewrite_to_docx(rw, orig_title="治堵原文", multi_model=True, version=99)
+
+
+def test_genre_aware_anti_formulaic_rewrite_prompts():
+    essay = _make_job("20260110-000009-ess001", model="fake")
+    essay["orders"]["0"]["current"]["medium"] = "文章/随笔"
+    essay["orders"]["0"]["current"]["subject_domain"] = "存在哲学与现代性"
+    p_single = rewrite.build_single_rewrite_prompt(essay, focus="增强思想穿透力")
+    assert "体裁媒介：文章/随笔" in p_single
+    assert "存在哲学与现代性" in p_single
+    assert "五阶八股" in p_single and "能量势能" in p_single
+    assert "重构论文正文" not in p_single
+
+    essay2 = _make_job("20260110-000010-ess002", model="fake-b")
+    essay2["orders"]["0"]["current"]["medium"] = "评论/观点"
+    p_cmp = rewrite.build_compare_rewrite_prompt([essay, essay2], findings={"agree": ["一致"], "differ": ["分歧"]})
+    assert "目标体裁与文体势能校准" in p_cmp
+    assert "严禁在正文中出现「模型 A 认为" in p_cmp
+    assert "能量势能" in p_cmp
+    assert "重构论文正文" not in p_cmp
+    assert "表里分离" in rewrite.REWRITE_SYSTEM_PRIMER
+    assert "能量势能" in rewrite.REWRITE_SYSTEM_PRIMER
 
 
 # ---------------------------------------------------------------- 3. 单篇 & 跨模型改写全格式导出 API + 版本切换 + 权限 + 零 AI 调用

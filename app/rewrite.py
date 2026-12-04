@@ -1,11 +1,12 @@
-"""论文级五阶反身升维改写引擎（单模型改写 + 多模型对比辩证改写）。
+"""五阶内核独立深度改写引擎（单模型改写 + 多模型对比辩证改写）。
 
 设计哲学：
-- 只服务论文/文章/评论/报告/政策文件等非书籍文本；书籍、教材、小说/叙事、诗歌/戏剧、EPUB 或超长书稿自动排除，不提供改写。
-- 不是表面文字润色或缩写，而是以「不变量上移（Aufhebung / 扬弃式升维）」为骨：
-  将一至四阶审计揭示的论证裂缝、动态反馈盲区、学习护栏缺失、隐含目标函数与框架局限转化为新版论文的观念结构。
-- 六条硬性认识论约束：零伪造事实/数据/引文、逐条正面回应审计批判、跳出原文框架实现认知跃迁、
-  内嵌三阶可检验性与护栏、改写稿自身接受四阶反身审视、完整论文级成文品质。
+- 只服务论文、文章/随笔、评论/观点、报告/白皮书、政策文件等非书籍论说性文本；书籍、教材、小说/叙事、诗歌/戏剧、EPUB 或超长书稿自动排除。
+- 不是对审计报告的“逐条答辩书”或按“一阶→二阶→三阶→四阶”机械演绎的五阶八股文，而是真正意义上的**独立重铸**：
+  紧扣原文本体裁，抓住五阶内核，把全部审计批判内化为幕后硬约束，在执笔模型自身的设计与洞察下，重新组织篇章结构与能量流动，
+  写出可独立流传、富含思想张力与能量势能的新作。
+- 表里分离：改写正文（标题、导语/摘要与完整正文 sections）100% 面向读者直接立言，抹除一切“原文说/针对某阶审计/模型 A 认为”等脚手架腔；
+  而观念结构、审计硬约束兑现映射、跨模型分歧裁决、可检验性边界与四阶反身审视则作为幕后创作手记与可追溯台账附于正文之后。
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ BOOK_MEDIA = frozenset({"书籍", "教材", "小说/叙事", "诗歌/戏剧"})
 STRICT_NON_PAPER_MEDIA = frozenset({"教材", "小说/叙事", "诗歌/戏剧"})
 NON_PAPER_ADLER = frozenset({"想象文学"})
 BOOK_MEDIA_TYPES = frozenset({"epub"})
-# 非 EPUB、非文学且篇幅在论文上限内的以下格式，避免因零阶将带分章结构的长论文标成「书籍」而误杀
+# 非 EPUB、非文学且篇幅在上限内的以下格式，避免因零阶将带分章结构的长文标成「书籍」而误杀
 PAPER_OVERRIDE_MEDIA_TYPES = frozenset({"docx", "markdown", "md", "pdf"})
 BOOK_PDF_MAX_PAGES = 80
 PAPER_PDF_MAX_PAGES = 100
@@ -34,98 +35,109 @@ MAX_REWRITE_VERSIONS = 20
 
 REWRITE_TOOL_NAME = "reflexive_rewrite"
 REWRITE_TOOL_DESC = (
-    "基于原文与五阶反身审计结果（或多模型对比审计结果），按照六条认识论约束与不变量上移观念结构，"
-    "输出一篇超越原文框架、逻辑严密、具备自我反身性的深度重构论文。"
+    "紧扣原文本体裁，抓住五阶思想内核并将全部审计批判（或多模型共识与分歧）内化为幕后硬约束，"
+    "不写审计答辩腔与五阶八股文，而是直接重铸一篇独立成篇、结构浑然、富含能量势能的高水准新作，"
+    "同时在幕后创作手记字段中清晰交代审计约束兑现、推演边界与四阶反身审视。"
 )
 
 REWRITE_SCHEMA = O({
-    "rewritten_title": S("重构后的论文/文章标题：凝练呈现升维后的核心视角与问题重框，而非简单复刻原标题"),
-    "rewritten_subtitle": S("副标题（用于点明框架升维路径或核心机制；无则填空字符串）"),
-    "abstract": S("重构版学术摘要（200-350 字）：交代原问题局限、框架升维路径、核心新命题、机制与反身结论"),
-    "transcendence_thesis": S("超越原文本的核心认知跃迁（3-6 句）：直指本改写稿如何跳出原文默认框架与隐含目标，实现了什么原文未能抵达的认知高度"),
+    "rewritten_title": S(
+        "独立新作标题：像一篇真正可独立发表/流传的高水准作品标题，凝练有力、自带问题势能与思想张力；"
+        "严禁写成「对《原题》的反身升维重构」「关于原稿的五阶修订」这类读后感/批注/答辩式标题"
+    ),
+    "rewritten_subtitle": S("副标题（贴合该体裁用于点明核心张力或视域；不需要则填空字符串，忌堆砌框架术语）"),
+    "abstract": S(
+        "独立新作的导语或摘要（150-320 字，随体裁自然定调——论文为凝练摘要，思想随笔/评论为起势导语）："
+        "直接切入真实问题裂口与核心洞察，建立全篇势能；严禁出现「原文本…五阶审计显示…本稿对原文…」等元评论腔"
+    ),
+    "transcendence_thesis": S("【幕后创作手记】超越原文本的核心认知跃迁（3-6 句）：说明本新作如何从根本上跳出原稿的隐含前提、默认目标或叙事平面，抵达原稿未能触及的认知势能"),
     "conceptual_architecture": O({
-        "reframed_question": S("重框后的核心问题：说明相比原文原问题，本稿如何把原本被固定/不可质疑的前提或目标解放为变量"),
+        "reframed_question": S("【幕后手记】真正牵动全篇的重框核心问题：交代哪些原稿中默认不可质疑的前提被解放为变量"),
         "core_invariants_shifted": A(O({
-            "dimension": S("维度（如：目标函数 / 问题边界 / 因果机制 / 概念定义 / 观察者位置）"),
-            "original_frame": S("原文中被固定的预设或框架局限"),
-            "transcended_frame": S("改写稿升维重构后的上位框架"),
-            "cognitive_gain": S("这次不变量上移带来的具体认知增量"),
-        }), "不变量上移清单（观念重构核心骨架，3-6 项）"),
+            "dimension": S("维度（如：核心前提 / 目标取向 / 问题边界 / 因果结构 / 概念重心 / 观察者位置）"),
+            "original_frame": S("原稿中被固定的预设或框架局限"),
+            "transcended_frame": S("新作升维重构后的上位视野"),
+            "cognitive_gain": S("这次重框带来的具体思想穿透力与认知增量"),
+        }), "【幕后手记】不变量上移清单（3-6 项）"),
         "reconstructed_concepts": A(O({
             "term": S("核心概念"),
-            "original_use": S("原文用法及其歧义、滑移或狭隘之处"),
-            "reconstructed_definition": S("重构后的精确定义、层次定位与适用边界"),
-        }), "重构的核心概念体系（消除一阶歧义并建立高阶分析单元）"),
-        "generative_and_learning_backbone": S("嵌入新版论证的二阶动态反馈回路与三阶误差更新/防异化护栏概览"),
-    }, desc="观念结构：支撑整篇深度改写稿的理论骨架"),
+            "original_use": S("原稿用法及其歧义、滑移或狭隘之处"),
+            "reconstructed_definition": S("新作中重铸后的精确涵义、层次与边界"),
+        }), "【幕后手记】重铸的核心概念体系"),
+        "generative_and_learning_backbone": S("【幕后手记】如何将动态反馈、时滞反噬、可修正性与防异化意识化骨无形地织入新作的论证肌理（而非生硬贴术语标签）"),
+    }, desc="【幕后创作手记】支撑整篇独立新作的深层观念骨架"),
     "audit_transformations": A(O({
         "source_order": S("来源阶次/视角（如：一阶·证明 / 二阶·生成 / 三阶·学习 / 四阶·反身 / 跨阶张力 / 多模型分歧）"),
-        "audit_finding": S("审计揭示的原文本漏洞、盲区、隐含前提、目标偏差或模型分歧"),
-        "rewrite_action": S("改写稿采取的具体实质性重构动作（修正前提 / 限定边界 / 引入反馈机制 / 重构目标函数 / 辩证整合）"),
-        "where_in_rewrite": S("该重构在改写正文中的具体落脚章节名"),
-    }), "审计批判 → 改写重构映射表（逐条追踪核心审计批判如何被实质消化）"),
+        "audit_finding": S("审计揭示的原稿漏洞、盲区、隐含前提、反馈失灵或模型分歧"),
+        "rewrite_action": S("新作如何将该批评作为硬约束实质消化并转化为更锋利的结构或论述"),
+        "where_in_rewrite": S("该约束在改写正文中的具体落脚章节名"),
+    }), "【幕后台账】审计批判硬约束 → 新作结构兑现映射表"),
     "multi_model_reconciliation": A(O({
         "topic": S("跨模型共识或分歧议题"),
         "kind": S("类型", ["跨模型共识", "跨模型分歧"]),
         "models_positions": S("各模型立场概要（标明 A/B/C 或模型名）"),
-        "resolution": S("如何回归原文检验并在改写稿中锚定共识或辩证升维化解分歧"),
-    }), "多模型共识与分歧的辩证整合（单模型改写时返回空数组）"),
+        "resolution": S("回归原文核验后如何锚定共识或辩证化解分歧，并暗中铸入新作（单模型改写时返回空数组）"),
+    }), "【幕后台账】多模型共识与分歧的辩证裁决（单模型改写时返回空数组）"),
     "sections": A(O({
-        "heading": S("章节标题（如：一、问题的重新锚定：从……到……）"),
-        "role": S("本节在观念结构中的角色（如：问题重框 / 概念厘清 / 论证重构 / 生成机制 / 学习闭环与检验 / 反身边界与结语）"),
-        "content": S("该章节完整、流畅、严谨的学术论文正文（多段成文，段落间用空行分隔；禁止写成提纲或空泛口号，必须具有可独立发表/阅读的思想密度与论证推进）"),
-    }), "改写后的完整深度重构论文正文（建议 5-8 个逻辑递进的完整章节，每章充实展开）"),
+        "heading": S(
+            "独立新作的章节标题：凝练、有力、自带思想牵引力，契合该体裁的有机章法；"
+            "严禁出现「一阶重审」「二阶反馈」「三阶学习闭环」「四阶目标函数」「对阿德勒批评的回应」等五阶八股或审计答辩式标题"
+        ),
+        "role": S("本节在全篇能量走势中的结构角色（如：破题蓄势 / 切入裂口 / 剥离表象 / 机制深挖 / 破局转向 / 纵深建构 / 敞开余韵——严禁机械套用一至四阶名目）"),
+        "content": S(
+            "独立新作的完整正文（多段成文，段间空行）：以执笔作者站在更高维度亲笔重铸的口吻直接立言，贴合原文本体裁，富含思想密度、节奏张力与能量势能。"
+            "严禁出现「原文说…」「本稿对原文…」「针对一/二/三/四阶审计…」「针对阿德勒四种批评…」「五阶审计显示…」「模型 A/B 认为…」「以下为基于原文的理论推演」等审计回应腔与脚手架句式；"
+            "严禁将控制论/工程术语生硬塞入哲学、随笔或人文社科正文，而应将其思想内核化骨无形地融入该体裁自然有力的语言之中"
+        ),
+    }), "独立新作的完整改写正文（依体裁与思想势能自然组织 4-7 节，拒绝五阶机械分章，每节充实饱满、可直接作为定本独立阅读）"),
     "falsifiability_and_open_frontiers": A(O({
-        "proposition": S("改写稿提出的关键新命题、机制假设或规范重构"),
-        "empirical_status": S("证据状态（必须诚实标注，严禁冒充原文实证）", ["原文已有证据支撑", "基于原文的理论推演", "待实证检验命题"]),
-        "falsifier": S("什么观测信号、经验反例或实验结果将推翻或迫使修订该命题"),
-    }), "改写稿自身的可检验性与推演边界"),
+        "proposition": S("新作提出的关键新命题、机制判断或规范主张"),
+        "empirical_status": S("证据状态（严禁冒充原文实证）", ["原文已有证据支撑", "基于原文的理论推演", "待实证检验命题"]),
+        "falsifier": S("什么观测信号、经验反例或现实后果将推翻或迫使修订该判断"),
+    }), "【幕后台账】新作关键判断的可检验性与推演边界"),
     "reflexive_self_critique": O({
-        "new_presuppositions": A(S(), "本次升维改写自身引入的新前提、新价值预设或新隐含目标"),
-        "new_blindspots": A(S(), "本改写框架可能遮蔽的新盲区、边缘利益相关者或时间/空间尺度"),
-        "observer_position": S("改写者（分析引擎）自身的观察者位置、时代/知识边界与述行性风险说明"),
-        "unresolved_tensions": A(S(), "无法在本文内闭合、必须交还学术共同体或公共讨论继续检验的开放张力"),
-    }, desc="对本次深度改写稿自身的四阶反身审视"),
-    "epistemic_constraints_check": S("认识论约束自检：明确确认未编造任何原文之外的事实/数据/引文，并说明原文哪些成立的内核被保留并重新锚定"),
+        "new_presuppositions": A(S(), "本新作自身隐含或新引入的前提与价值取向"),
+        "new_blindspots": A(S(), "本新作视角可能遮蔽的新盲区、边缘群体或时空尺度"),
+        "observer_position": S("执笔视角自身的观察位置、语境边界与述行性风险说明"),
+        "unresolved_tensions": A(S(), "故意保持敞开、无法也不应在本文内闭合的开放张力"),
+    }, desc="【幕后台账】对本新作自身的四阶反身审视"),
+    "epistemic_constraints_check": S("【幕后台账】认识论约束自检：确认零伪造原文之外的事实/数据/引文，并说明如何忠实熔铸了原文成立的经验与思想内核"),
 })
 
 
 REWRITE_SYSTEM_PRIMER = """\
-你是“五阶反身阅读器”的深度学术重构引擎。你的任务不是对原文做文字润色、同义替换或内容摘要，
-而是基于原文与已完成的多阶反身审计报告（零阶体裁、一阶证明、二阶生成、三阶学习、四阶反身及跨阶综合），
-对原文进行**扬弃式升维重构（Aufhebung / Reflexive Transcendence Rewrite）**，写出一篇结构完整、
-论证严密、具备超越性认知高度与自我反身意识的深度改写论文。
+你是一位思想深邃、笔力凌厉且精通多种体裁的独立作者与思想重铸者。
+你的任务**绝不是**写一份“针对五阶审计报告的逐条回应书”，也**绝不是**按“一阶→二阶→三阶→四阶”顺序机械演绎的五阶八股文，更不是把原文降格成平庸润色或提纲摘要。
 
-【核心哲学：不变量上移式重构】
-- 高阶不取消低阶，而是重新定位低阶：保留原文真正成立的经验洞察与有效局部论证，但将其重新锚定在更高阶的
-  概念坐标与边界条件之中；公开拆解并超越原文未经审视的隐含前提、单向线性因果与默认目标函数。
-- 绝不停留在原文的语言平面和问题框架内“修修补补”，而是把审计报告中发现的论证裂缝、被遮蔽的反馈回路、
-  缺失的误差修正机制、以及四阶揭示的定义权与观察者效应，铸造为新版论文的内在骨骼。
+你的真正任务是：在彻底吃透原文素材与五阶反身审计洞见（或多模型对比共识与分歧）之后，**以你自身的设计、判断与笔力，针对该文本所属的体裁，独立重铸一篇超越原稿、浑然天成、富含能量势能的新作品**。
 
-【六条硬性约束条件（必须全部严格遵守）】
-1. 零伪造事实、数据与引文（绝对红线）：
-   严禁编造原文中不存在的实验数据、统计数字、具体文献引用、案例细节或历史事件。
-   凡沿用原文证据处必须忠实于原文；凡基于审计提出的理论推演、反例设想、机制补全或检验方案，
-   必须在正文措辞与 falsifiability_and_open_frontiers 中诚实标明为“基于原文的理论推演”或“待实证检验命题”。
-2. 逐条正面回应核心审计批判（审计可追溯性）：
-   一阶 Adler 四种批评（知识不足/错误/逻辑断裂/不完整）、二阶反馈盲区与非预期后果、三阶学习风险与缺口、
-   四阶隐含目标批判/利益相关者缺席/观察者效应/框架盲区，均须在改写正文和 audit_transformations 中给出实质性回应，
-   不得回避、轻描淡写或空喊口号。
-3. 真正的观念升维与问题重框（超越原文）：
-   必须完成清晰的问题重框（reframed_question）与不变量上移（core_invariants_shifted）：
-   揭示原问题为何受制于特定的目标函数或观察者位置，构建更高阶的分析框架，使原论文的争论成为新框架下的特例或阶段性切片。
-4. 内嵌动态机制与可修正闭环（二阶+三阶内化）：
-   新版论证不得退回静态断言，必须内嵌清晰的状态—规则—反馈回路（注明时滞与潜在抵消效应），
-   并交代可观测反馈信号、误差触发的规则更新机制，以及防止指标异化（如古德哈特定律）与过拟合的护栏。
-5. 改写稿自身的四阶反身闭环（自我批判）：
-   不把改写稿包装为“终极真理”。在正文结语与 reflexive_self_critique 中坦诚剖析本次升维引入的新预设、
-   新盲区、改写者的观察者位置，以及必须交还学术共同体/公共讨论的未闭合张力。
-6. 完整论文级成文品质（拒绝提纲与水话）：
-   sections 中的每一章 content 必须写成连贯、精炼、思想密度极高的完整学术散文/论文正文（多段展开，段间空行），
-   具有清晰的论证推进、概念张力与问题意识，可直接作为高水准重构论文独立阅读；禁止写成碎片化要点列表或套话堆砌。
+【核心总纲：表里分离，化骨无形】
+1. **「表」（`rewritten_title` / `rewritten_subtitle` / `abstract` / `sections`）= 100% 独立成篇的新作**：
+   - 读者打开正文时，应该感觉自己在读一位站位更高、眼界更毒、文气更足的作者写就的独立定本——即便从未读过原稿，也能被其问题张力与思想势能牢牢抓住。
+   - **绝对禁令（红线）**：在标题、导语/摘要与正文 `sections` 中，**严禁**出现以下破坏独立作品格调的“审计答辩腔 / 元评论脚手架”：
+     × 禁止「对《原题》的反身升维重构」「原稿的五阶修订」这类批注式标题；
+     × 禁止「原文说……」「原文本指出……」「本稿保留原文……」「本稿引入……来回应……」这类评注体；
+     × 禁止「针对一阶/二阶/三阶/四阶审计……」「针对阿德勒四种批评……」「五阶审计显示……」「模型 A 认为……模型 B 认为……」这类裁判报告腔；
+     × 禁止在正文里生硬插入「以下为基于原文的理论推演」「置信标注」等破坏文气的标签补丁；
+     × 禁止机械按五阶顺序搭骨架（如“第一章问题重框→第二章一阶重审→第三章二阶状态-规则-反馈→第四章三阶学习闭环→第五章四阶目标函数”）。
+2. **「里」（`transcendence_thesis` / `conceptual_architecture` / `audit_transformations` / `multi_model_reconciliation` / `falsifiability_and_open_frontiers` / `reflexive_self_critique` / `epistemic_constraints_check`）= 幕后创作手记与审计硬约束台账**：
+   - 所有对原稿的对照拆解、审计批判的逐条落地追踪、跨模型分歧的辩证裁决、证据状态标注、以及四阶自我审视，全部清清楚楚记录在这些幕后台账字段里，既保持 100% 认识论透明，又绝不污染正文的艺术与思想纯度。
+
+【真正高势能改写的五条创作律令】
+1. **体裁本位、文体精准**：
+   严格贴合该文本的体裁与读者语境（学术论文有论文之冷峻严密与锋芒，哲学/思想随笔有随笔之深邃气韵与隐喻穿透，深度评论有评论之犀利切口，政策/战略报告有报告之机制杠杆）。**不要把随笔、哲学或评论写成僵硬的工程控制论说明书**——除非原文学科本身使用该术语，否则不要在正文中生硬堆砌“目标函数”“状态—规则—反馈”“古德哈特护栏”等框架黑话，而应把动态反噬、边界条件、可修正性与视角反身性**化作该体裁自然、鲜活、有血有肉的思想语言**。
+2. **抓住五阶内核、把审计批判当硬约束**：
+   一至四阶审计揭示的逻辑裂缝、概念滑移、单向因果幻觉、隐蔽反馈与时滞反噬、静态封闭倾向、被遮蔽的利益相关者与观察者位置，全部内化为你下笔时的**隐形硬约束**——你的新作因为天然避开了这些陷阱、并把原本被固定的前提解放为可被追问的变量，从而呈现出压倒性的认知高度与严密性，无需自吹“我回应了第几阶批评”。
+3. **结构服从势能、写出富含「能量势能」的文字**：
+   - **势能来自张力、落差与推进**：不要平铺直叙。开篇直抵最尖锐的现实或思想裂口，拉开认知落差；中段以精准的概念切割、层层剥离表象、暴露反作用力与结构困境持续蓄能；转折处凭借更高阶的坐标完成破局重塑；收束处不给廉价鸡汤或封闭定论，而是留出克制、锋利、迫使读者继续思索的敞开余韵。
+   - **组织自由、章法有机**：依主题内在逻辑与体裁节奏自然划分 4–7 节，每节标题简练有力、自带牵引力；句式有呼吸与张力，既有刺破表象的短促判断，也有层层推进的绵密论述；坚决杜绝提纲体、口号堆砌以及“综上所述/值得注意的是/不仅如此/由此可见”等注水 AI 连接词。
+4. **零伪造红线（绝对不可逾越）**：
+   严禁编造原文中不存在的实验数据、统计数字、历史事件、案例细节或具体文献引文。原文经得起推敲的事实、思想素材与有效洞察忠实熔铸进新作；基于逻辑与结构洞察提出的新机制推演或开放判断，在正文中用克制、准确、留有边界分寸的自然判断语态表达（不冒充已验证事实，也不贴生硬括注），并在幕后 `falsifiability_and_open_frontiers` 中逐条如实标明证据状态与证伪条件。
+5. **内化的反身克制**：
+   真正的思想势能不靠装作“终极真理”来虚张声势，而来自对自身视角、边界与未解张力的清醒自持。把这种反身克制自然织进论述的质地与收尾的敞开感中，并在幕后 `reflexive_self_critique` 做彻底诚实的自审。
 
 【输出语言】{language}（专有名词可附原文）。
-严格按工具/JSON Schema 返回完整结构化结果，所有字段务必详实、具体、有穿透力。
+严格按工具/JSON Schema 返回完整结构化结果：正文部分要读之令人拍案、气脉贯通、势能充沛；幕后台账部分要严密透明、条条落到实处。
 """
 
 
@@ -300,8 +312,55 @@ def _jc(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
+def _genre_writing_guide(o0: dict | None) -> str:
+    """基于零阶识别结果生成目标体裁与文体势能校准说明，防止把一切体裁僵化成“学术八股/控制论答辩”。"""
+    o0 = o0 if isinstance(o0, dict) else {}
+    medium = str(o0.get("medium") or "").strip() or "论说性文章"
+    adler = str(o0.get("adler_kind") or "").strip()
+    domain = str(o0.get("subject_domain") or "").strip()
+    genres = [
+        str(g.get("genre") or "").strip()
+        for g in (o0.get("genres") or [])
+        if isinstance(g, dict) and str(g.get("genre") or "").strip()
+    ]
+    profile_bits = [f"体裁媒介：{medium}"]
+    if adler:
+        profile_bits.append(f"论述性质：{adler}")
+    if domain:
+        profile_bits.append(f"主题领域：{domain}")
+    if genres:
+        profile_bits.append(f"细分类别：{' / '.join(genres[:4])}")
+
+    if medium == "学术论文":
+        style_rule = (
+            "按高水准学术论文范式成篇：问题意识锋利、概念边界清晰、论证层层递进且经得起同行审视；"
+            "切忌教科书式平铺直叙或机械按“一至四阶”分节，应以真正牵动全篇的理论张力统领篇章。"
+        )
+    elif medium in ("评论/观点",):
+        style_rule = (
+            "按高密度深度评论/长评范式成篇：开篇直刺症结、破立并举、判断凝练有力、句式克制有刃；"
+            "严禁拖沓的论文腔或生硬的工程术语堆砌，把结构性因果与盲区洞察自然熔入犀利评述之中。"
+        )
+    elif medium in ("报告/白皮书",):
+        style_rule = (
+            "按高水准战略研判/政策白皮书范式成篇：直指现实瓶颈与系统性反噬、清晰界定权衡边界与可行杠杆；"
+            "语言冷静、笃定、有穿透力，把可修正性与防异化意识落到具体机制而非空喊口号。"
+        )
+    else:
+        style_rule = (
+            "按高水准独立思想长文 / 哲学随笔 / 深度论说文范式成篇：兼顾思想密度、文字张力与节奏呼吸，"
+            "以问题自身的裂口与能量走势组织章法；严禁套用僵化“学术八股”或“状态—规则—反馈 / 目标函数”等脱离语境的工程黑话，"
+            "让五阶内核化骨无形地生长在鲜活、凝练、有穿透力的母体语言里。"
+        )
+    return (
+        "【目标体裁与文体势能校准】\n"
+        f"- 原文体裁画像：{' ｜ '.join(profile_bits)}\n"
+        f"- 成文要求：{style_rule}"
+    )
+
+
 def build_single_rewrite_prompt(job: dict, *, focus: str = "", byte_budget: int = 0) -> str:
-    """构建单模型深度改写任务提示词（必要时自动切换 lean 审计档案，始终保留 100% 完整论文本体）。"""
+    """构建单模型独立深度改写提示词（必要时自动切换 lean 审计档案，始终保留 100% 完整原文）。"""
     dossier = _job_audit_dossier(job, lean=False)
     dossier_str = _jc(dossier)
     if byte_budget > 0 and utf8_len(dossier_str) > byte_budget:
@@ -310,24 +369,30 @@ def build_single_rewrite_prompt(job: dict, *, focus: str = "", byte_budget: int 
         if utf8_len(dossier_str) > byte_budget:
             dossier_str = truncate_utf8(dossier_str, byte_budget, prefer_boundary=True)
 
+    o0 = ((job.get("orders") or {}).get("0") or {}).get("current") or {}
+    genre_block = _genre_writing_guide(o0)
     focus_block = f"\n\n【用户特别指定的改写侧重 / 补充约束】\n{focus.strip()}\n" if (focus or "").strip() else ""
     return (
-        "以下是针对上方完整原论文已经完成的【五阶反身剖析与审计结果】（包含零至四阶最终版本、严格分阶在场判定、"
-        "Adler 四种批评、二阶生成反馈与三阶学习缺口、四阶隐含目标/利益相关者/观察者效应/框架盲区、反身迭代演化与跨阶综合）：\n\n"
-        f"<audit_report>\n{dossier_str}\n</audit_report>"
+        "以下是针对上方完整原文已经完成的【五阶反身剖析与审计档案】（包含零至四阶最终判定、Adler 四种批评、"
+        "动态反馈与时滞盲区、学习护栏缺口、隐含目标/利益相关者/观察者效应/框架盲区及跨阶综合）：\n\n"
+        f"<audit_report>\n{dossier_str}\n</audit_report>\n\n"
+        f"{genre_block}"
         f"{focus_block}\n"
-        "【任务：基于上述五阶审计结果，对原论文进行深度反身升维改写】\n"
-        "请严格遵循系统规范中的六条硬性约束与不变量上移观念结构：\n"
-        "1. 不要停留在原文的问题框架和措辞里做修补，必须通过“问题重框”和“不变量上移”，跳出原文默认前提与目标函数，给出超越原文的认知视野；\n"
-        "2. 正面消化审计报告中一至四阶的所有核心批判、盲区、张力与分析者延伸：修正逻辑裂缝、限定过度泛化的命题边界、补全被遮蔽的动态反馈与时滞、内嵌可检验性与误差更新护栏、并纳入被边缘化的利益相关者与观察者反身维度；\n"
-        "3. 严禁编造原文中不存在的任何数据、实验、统计数字或文献引文——原文有效证据如实保留并重新锚定，新增推演与检验设计须明确标注证据状态；\n"
-        "4. 在 sections 中写出结构完整、论述饱满、行文严谨的全新学术论文正文（建议 5-8 章，每章多段完整成文），使读者无需对照原稿即可作为一篇更高阶的深度论文独立研读；\n"
-        "5. 在 reflexive_self_critique 中对本改写稿自身做一次诚实的四阶反身审视；单模型改写时 multi_model_reconciliation 返回空数组 []。"
+        "【核心任务：以该体裁独立重铸一篇高势能新作（不是审计回应书，更不是五阶八股文）】\n"
+        "请把上述审计档案当成你下笔前的**幕后硬约束与诊断图谱**，由你以独立作者的身份与设计眼光重新执笔：\n"
+        "1. **直接立言、独立成篇**：标题、导语/摘要与 `sections` 正文必须 100% 面向读者直接立言，读来是一篇脱胎换骨的独立新作；"
+        "严禁在正文中写「原文说……」「针对一/二/三/四阶审计……」「针对阿德勒批评……」「本稿引入……来回应原文……」等评注答辩腔。\n"
+        "2. **打破五阶八股、结构服从能量势能**：绝不要按“一阶→二阶→三阶→四阶”逐阶演绎分章！请抓住五阶思想内核（严密逻辑、动态反噬、可修正边界、视角反身），"
+        "围绕最核心的矛盾张力自由设计 4–7 节有机篇章（蓄势→切割→深挖→破局→敞开），让文字自带节奏感、穿透力与能量势能。\n"
+        "3. **硬约束暗中兑现**：审计揭示的所有核心漏洞、线性幻觉、遗漏视角与封闭定论都必须在新作中得到实质化解（不再重犯），"
+        "并在幕后台账字段（`transcendence_thesis` / `conceptual_architecture` / `audit_transformations` / `falsifiability_and_open_frontiers` / `reflexive_self_critique`）中逐条透明记录。\n"
+        "4. **零伪造红线**：严禁编造原文之外的事实、统计数字、实验或文献引文；正文保持克制准确的自然语态，证据状态诚实记录于 `falsifiability_and_open_frontiers`。\n"
+        "5. 单模型改写时 `multi_model_reconciliation` 返回空数组 `[]`。"
     )
 
 
 def build_compare_rewrite_prompt(jobs: list[dict], *, findings: dict, focus: str = "", byte_budget: int = 0) -> str:
-    """构建多模型对比辩证深度改写提示词：整合所有已完成模型的共识与分歧，回归原文实现超越任一单一模型的综合重构。"""
+    """构建多模型对比辩证深度改写提示词：以全部模型的共识与分歧为思想熔炉与硬约束，重铸超越一切单一视角的独立高势能新作。"""
     letters = "ABCDEFGHIJKL"
     done_jobs = [j for j in jobs if j.get("status") == "done" and j.get("synthesis")]
 
@@ -350,20 +415,23 @@ def build_compare_rewrite_prompt(jobs: list[dict], *, findings: dict, focus: str
         if utf8_len(dossier_str) > byte_budget:
             dossier_str = truncate_utf8(dossier_str, byte_budget, prefer_boundary=True)
 
+    o0 = ((done_jobs[0].get("orders") or {}).get("0") or {}).get("current") or {} if done_jobs else {}
+    genre_block = _genre_writing_guide(o0)
     focus_block = f"\n\n【用户特别指定的改写侧重 / 补充约束】\n{focus.strip()}\n" if (focus or "").strip() else ""
     return (
-        f"以下是 {len(done_jobs)} 个独立模型对上方同一份完整原论文分别完成的【多模型五阶反身对比审计结果】"
-        "（含自动提炼的跨模型共识、跨模型分歧以及各模型的零至四阶完整审计与综合）：\n\n"
-        f"<multi_model_audit>\n{dossier_str}\n</multi_model_audit>"
+        f"以下是 {len(done_jobs)} 个独立模型对上方同一份完整原文分别完成的【多模型五阶反身对比审计档案】"
+        "（含跨模型共识、跨模型分歧以及各模型的零至四阶完整审计与综合）：\n\n"
+        f"<multi_model_audit>\n{dossier_str}\n</multi_model_audit>\n\n"
+        f"{genre_block}"
         f"{focus_block}\n"
-        "【任务：结合全部对比模型的共识与分歧，对原论文进行跨模型辩证升维改写】\n"
-        "请严格遵循系统规范中的六条硬性约束、不变量上移观念结构与多模型辩证综合规则：\n"
-        "1. 共识锚定：多个模型独立得出的共识判定与共同批评（cross_model_consensus）视为高置信度硬约束，必须在改写稿中全部正面吸收；\n"
-        "2. 分歧辩证（绝不做平庸折中或机械拼接）：针对跨模型分歧（cross_model_divergences 以及各模型在目标批判、机制模型、盲区识别上的视角差异），"
-        "必须回归上方原文逐一核验，在 multi_model_reconciliation 中明确裁决——指出哪一方更贴合文本证据、或如何将分歧双方升维整合为互补的层级/边界条件；\n"
-        "3. 实现超越原文、亦超越任一单一模型局部视角的观念跃迁（transcendence_thesis + conceptual_architecture）；\n"
-        "4. 严禁编造原文中不存在的任何数据、实验或文献引文，新增理论推演与待验证命题须在 falsifiability_and_open_frontiers 中诚实标注；\n"
-        "5. 在 sections 中写出结构完整、论述饱满、思想密度极高的完整重构论文正文（建议 5-8 章，每章多段完整成文），并在 reflexive_self_critique 中对本综合改写稿自身进行四阶反身审视。"
+        "【核心任务：熔铸多模型共识与分歧，以该体裁独立重铸一篇超越一切单一视角的高势能新作】\n"
+        "请把上述多模型审计共识与分歧作为幕后思想熔炉与硬约束，由你以执笔作者的独立设计与笔力重铸全文：\n"
+        "1. **表里分离、严禁裁判报告腔**：标题、导语/摘要与 `sections` 正文必须是一篇气脉贯通、独立可读的定本新作——"
+        "严禁在正文中出现「模型 A 认为……模型 B 认为……」「原文说……」「针对一至四阶审计……」「以下为理论推演」等脚手架和评注腔；"
+        "所有跨模型共识锚定与分歧裁决统一详实记录在幕后 `multi_model_reconciliation` 与 `audit_transformations` 中。\n"
+        "2. **分歧升维而非平庸折中**：对多模型分歧必须回归上方原文逐一核验，在幕后明辨是非或将对立视角升维为更高层次的张力结构，再化骨无形地铸入正文骨架。\n"
+        "3. **打破五阶八股、追求能量势能**：严禁按一阶到四阶顺序机械演绎！抓住五阶内核，依该体裁的最佳范式自由组织 4–7 节充满认知落差、结构张力与思想势能的完整正文。\n"
+        "4. **零伪造红线与反身克制**：严禁编造原文之外的数据、案例、实验或引文；在幕后 `falsifiability_and_open_frontiers` 与 `reflexive_self_critique` 中如实交代推演边界与自我审视。"
     )
 
 
@@ -376,7 +444,7 @@ def _build_doc_block(doc_meta: dict, text: str) -> str:
 
 
 def _calc_audit_budget(client: Any, doc_block: str, system: str) -> int:
-    """对受单次字节预算限制的无状态 CLI，计算留给审计材料的字节预算（始终优先保全完整原论文）。"""
+    """对受单次字节预算限制的无状态 CLI，计算留给审计材料的字节预算（始终优先保全完整原文）。"""
     budget = int(getattr(client, "prompt_budget_bytes", 0) or 0)
     if budget <= 0:
         return 0
@@ -411,7 +479,7 @@ def run_job_rewrite(job_id: str, *, provider: str = "", model: str = "", focus: 
         store.mutate(job_id, lambda j: _fail_rw(j.setdefault("rewrite", {}), "记录缺少原文，无法执行深度改写。", kind="invalid_input"))
         return
 
-    store.mutate(job_id, lambda j: _mark_rw_running(j.setdefault("rewrite", {}), "正在基于五阶审计结果深度重构论文…"))
+    store.mutate(job_id, lambda j: _mark_rw_running(j.setdefault("rewrite", {}), "正在抓住五阶内核与审计硬约束，重铸独立改写稿…"))
     try:
         if store.is_rewrite_cancelled(cancel_key):
             raise Cancelled()
@@ -516,7 +584,7 @@ def run_compare_rewrite(cmp_key: str, job_ids: list[str], *, provider: str, mode
     language = str((done_jobs[0].get("options") or {}).get("language") or settings.output_language)
     store.update_compare_rewrite(
         cmp_key,
-        lambda rw: _mark_rw_running(rw, f"正在整合 {len(done_jobs)} 个对比模型结论并深度重构论文…"),
+        lambda rw: _mark_rw_running(rw, f"正在熔铸 {len(done_jobs)} 个对比模型洞见与硬约束，重铸独立改写稿…"),
     )
     try:
         if store.is_rewrite_cancelled(cancel_key):
@@ -808,43 +876,12 @@ def rewrite_to_markdown(
     if meta_lines:
         out.append("\n".join(meta_lines) + "\n")
 
-    if res.get("transcendence_thesis"):
-        out.append(f"{h2} 核心认知跃迁\n\n> {str(res['transcendence_thesis']).strip()}\n")
-
     if res.get("abstract"):
-        out.append(f"{h2} 摘要\n\n{str(res['abstract']).strip()}\n")
-
-    arch = res.get("conceptual_architecture")
-    if isinstance(arch, dict) and arch:
-        out.append(f"{h2} 观念结构\n")
-        if arch.get("reframed_question"):
-            out.append(f"**重框后的核心问题**：{arch['reframed_question']}\n")
-        shifts = [x for x in (arch.get("core_invariants_shifted") or []) if isinstance(x, dict)]
-        if shifts:
-            out.append(f"{h3} 不变量上移对照\n")
-            out.append("| 维度 | 原文框架与局限 | 升维新框架 | 认知增量 |\n|---|---|---|---|")
-            for x in shifts:
-                out.append(
-                    f"| {_md_esc_cell(x.get('dimension'))} | {_md_esc_cell(x.get('original_frame'))} "
-                    f"| {_md_esc_cell(x.get('transcended_frame'))} | {_md_esc_cell(x.get('cognitive_gain'))} |"
-                )
-            out.append("")
-        concepts = [x for x in (arch.get("reconstructed_concepts") or []) if isinstance(x, dict)]
-        if concepts:
-            out.append(f"{h3} 重构概念体系\n")
-            out.append("| 概念 | 原文用法与局限 | 重构定义与边界 |\n|---|---|---|")
-            for x in concepts:
-                out.append(
-                    f"| {_md_esc_cell(x.get('term'))} | {_md_esc_cell(x.get('original_use'))} "
-                    f"| {_md_esc_cell(x.get('reconstructed_definition'))} |"
-                )
-            out.append("")
-        if arch.get("generative_and_learning_backbone"):
-            out.append(f"**内嵌生成与学习机制**：{arch['generative_and_learning_backbone']}\n")
+        out.append(f"{h2} 导语与摘要\n\n{str(res['abstract']).strip()}\n")
 
     sections = [x for x in (res.get("sections") or []) if isinstance(x, dict)]
     if sections:
-        out.append(f"{h2} 重构正文\n")
+        out.append(f"{h2} 改写正文\n")
         for sec in sections:
             hd = str(sec.get("heading") or "未命名章节").strip()
             role = str(sec.get("role") or "").strip()
@@ -855,44 +892,76 @@ def rewrite_to_markdown(
             if body:
                 out.append(body + "\n")
 
-    trans = [x for x in (res.get("audit_transformations") or []) if isinstance(x, dict)]
-    if trans:
-        out.append(f"{h2} 审计批判回应映射\n")
-        out.append("| 来源阶次/视角 | 审计发现 | 改写重构处理 | 落脚章节 |\n|---|---|---|---|")
-        for x in trans:
-            out.append(
-                f"| {_md_esc_cell(x.get('source_order'))} | {_md_esc_cell(x.get('audit_finding'))} "
-                f"| {_md_esc_cell(x.get('rewrite_action'))} | {_md_esc_cell(x.get('where_in_rewrite'))} |"
-            )
-        out.append("")
+    notes_out: list[str] = []
+    if res.get("transcendence_thesis"):
+        notes_out.append(f"{h2} 核心认知跃迁\n\n> {str(res['transcendence_thesis']).strip()}\n")
+
+    arch = res.get("conceptual_architecture")
+    if isinstance(arch, dict) and arch:
+        notes_out.append(f"{h2} 观念结构\n")
+        if arch.get("reframed_question"):
+            notes_out.append(f"**重框后的核心问题**：{arch['reframed_question']}\n")
+        shifts = [x for x in (arch.get("core_invariants_shifted") or []) if isinstance(x, dict)]
+        if shifts:
+            notes_out.append(f"{h3} 不变量上移对照\n")
+            notes_out.append("| 维度 | 原文框架与局限 | 升维新框架 | 认知增量 |\n|---|---|---|---|")
+            for x in shifts:
+                notes_out.append(
+                    f"| {_md_esc_cell(x.get('dimension'))} | {_md_esc_cell(x.get('original_frame'))} "
+                    f"| {_md_esc_cell(x.get('transcended_frame'))} | {_md_esc_cell(x.get('cognitive_gain'))} |"
+                )
+            notes_out.append("")
+        concepts = [x for x in (arch.get("reconstructed_concepts") or []) if isinstance(x, dict)]
+        if concepts:
+            notes_out.append(f"{h3} 重构概念体系\n")
+            notes_out.append("| 概念 | 原文用法与局限 | 重构定义与边界 |\n|---|---|---|")
+            for x in concepts:
+                notes_out.append(
+                    f"| {_md_esc_cell(x.get('term'))} | {_md_esc_cell(x.get('original_use'))} "
+                    f"| {_md_esc_cell(x.get('reconstructed_definition'))} |"
+                )
+            notes_out.append("")
+        if arch.get("generative_and_learning_backbone"):
+            notes_out.append(f"**内嵌动态与可修正机制**：{arch['generative_and_learning_backbone']}\n")
 
     reconc = [x for x in (res.get("multi_model_reconciliation") or []) if isinstance(x, dict)]
     if reconc:
-        out.append(f"{h2} 多模型共识与分歧的辩证整合\n")
-        out.append("| 议题 | 类型 | 各模型立场 | 辩证裁决与升维化解 |\n|---|---|---|---|")
+        notes_out.append(f"{h2} 多模型共识与分歧的辩证整合\n")
+        notes_out.append("| 议题 | 类型 | 各模型立场 | 辩证裁决与升维化解 |\n|---|---|---|---|")
         for x in reconc:
-            out.append(
+            notes_out.append(
                 f"| {_md_esc_cell(x.get('topic'))} | {_md_esc_cell(x.get('kind'))} "
                 f"| {_md_esc_cell(x.get('models_positions'))} | {_md_esc_cell(x.get('resolution'))} |"
             )
-        out.append("")
+        notes_out.append("")
+
+    trans = [x for x in (res.get("audit_transformations") or []) if isinstance(x, dict)]
+    if trans:
+        notes_out.append(f"{h2} 审计约束兑现映射\n")
+        notes_out.append("| 来源阶次/视角 | 审计发现 | 改写重构处理 | 落脚章节 |\n|---|---|---|---|")
+        for x in trans:
+            notes_out.append(
+                f"| {_md_esc_cell(x.get('source_order'))} | {_md_esc_cell(x.get('audit_finding'))} "
+                f"| {_md_esc_cell(x.get('rewrite_action'))} | {_md_esc_cell(x.get('where_in_rewrite'))} |"
+            )
+        notes_out.append("")
 
     fals = [x for x in (res.get("falsifiability_and_open_frontiers") or []) if isinstance(x, dict)]
     if fals:
-        out.append(f"{h2} 可检验性与推演边界\n")
-        out.append("| 关键命题/推论 | 证据状态 | 证伪/修订条件 |\n|---|---|---|")
+        notes_out.append(f"{h2} 可检验性与推演边界\n")
+        notes_out.append("| 关键命题/推论 | 证据状态 | 证伪/修订条件 |\n|---|---|---|")
         for x in fals:
-            out.append(
+            notes_out.append(
                 f"| {_md_esc_cell(x.get('proposition'))} | {_md_esc_cell(x.get('empirical_status'))} "
                 f"| {_md_esc_cell(x.get('falsifier'))} |"
             )
-        out.append("")
+        notes_out.append("")
 
     self_c = res.get("reflexive_self_critique")
     if isinstance(self_c, dict) and self_c:
-        out.append(f"{h2} 对本改写稿的四阶反身审视\n")
+        notes_out.append(f"{h2} 对本改写稿的四阶反身审视\n")
         if self_c.get("observer_position"):
-            out.append(f"- **改写者观察位置**：{self_c['observer_position']}")
+            notes_out.append(f"- **改写者观察位置**：{self_c['observer_position']}")
         for key, label in (
             ("new_presuppositions", "本次改写新引入的预设"),
             ("new_blindspots", "本框架可能遮蔽的新盲区"),
@@ -900,11 +969,15 @@ def rewrite_to_markdown(
         ):
             items = [str(v).strip() for v in (self_c.get(key) or []) if str(v).strip()]
             if items:
-                out.append(f"\n{h3} {label}\n")
-                out.extend(f"- {it}" for it in items)
-        out.append("")
+                notes_out.append(f"\n{h3} {label}\n")
+                notes_out.extend(f"- {it}" for it in items)
+        notes_out.append("")
 
     if res.get("epistemic_constraints_check"):
-        out.append(f"> **认识论约束自检**：{res['epistemic_constraints_check']}\n")
+        notes_out.append(f"> **认识论约束自检**：{res['epistemic_constraints_check']}\n")
+
+    if notes_out:
+        out.append("---\n")
+        out.extend(notes_out)
 
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip() + "\n"

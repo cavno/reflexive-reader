@@ -446,3 +446,304 @@ def test_rewrite_export_api_endpoints_versions_permissions_and_zero_llm(isolated
     assert guest_c.get(f"/api/compare/rewrite/json?ids={priv_ids_q}").status_code == 404
     assert guest_c.get(f"/api/compare/rewrite/docx?ids={priv_ids_q}").status_code == 404
     assert guest_c.post("/api/compare/rewrite/docx", json={"ids": [j1["id"], j_priv["id"]]}).status_code == 404
+
+
+# ---------------------------------------------------------------- 4. 三阶段全量上下文精写引擎（Schema / 尺度 / 无损会话 / 降级 / 取消）
+def test_multistage_rewrite_schemas_scaling_and_task_splitter():
+    from app.cli_llm import AgyCLIClient, sanitize_json_schema, strict_schema
+
+    for sch in (rewrite.BLUEPRINT_SCHEMA, rewrite.CHAPTER_SCHEMA, rewrite.REVIEW_SCHEMA):
+        san = sanitize_json_schema(sch)
+        assert san["type"] == "object"
+        assert set(san["required"]) == set(san["properties"].keys())
+        strict = strict_schema(sch)
+        assert strict["additionalProperties"] is False
+
+    # 自适应体量尺度：4 万字长文扩展为 7-9 章、单章 3,400 字左右、总计 2.2-3.6 万字
+    sc_long = rewrite._compute_rewrite_scale(40_880)
+    assert sc_long["min_chapters"] == 7 and sc_long["max_chapters"] == 9
+    assert sc_long["ch_target"] >= 3_200 and sc_long["total_min"] >= 20_000
+
+    sc_short = rewrite._compute_rewrite_scale(2_200)
+    assert sc_short["min_chapters"] == 3 and sc_short["ch_target"] == 1_000
+
+    # 若模型在蓝图阶段低估单章目标字数，_normalize_chapter_plan 自动抬升到体量下限之上
+    norm = rewrite._normalize_chapter_plan(
+        {"chapter_plan": [{"chapter_index": 1, "heading": "一、裂口", "role": "破题", "target_chars": 500}]},
+        sc_long,
+    )
+    assert len(norm) == 1 and norm[0]["target_chars"] == sc_long["ch_target"]
+
+    # AgyCLIClient 任务切分器必须识别「## 改写阶段：」锚点，保证大审计档案无损拆行而不切碎指令
+    j = _make_job("20260112-000001-spl001")
+    p1 = rewrite.build_single_rewrite_prompt(j, char_count=40_880)
+    prefix, core = AgyCLIClient._split_task_context_and_core(p1)
+    assert "<audit_report>" in prefix and "</audit_report>" in prefix
+    assert core.startswith("## 改写阶段：一、")
+
+
+def test_multistage_rewrite_session_engine_fallback_and_cancel(isolated_env, monkeypatch):
+    from app.cli_llm import SessionExpiredError
+
+    s = isolated_env
+    job = _make_job("20260112-000002-ses001", model="fake")
+    s.import_items([(job, PAPER_TEXT)])
+
+    # 1) 验证标准三阶段调用次数（1 蓝图 + 3 章精写 + 1 审校 = 5 次）
+    rewrite.run_job_rewrite(job["id"], provider="fake", model="fake", focus="全量三阶段验证")
+    j_done = s.get(job["id"])
+    assert j_done["rewrite"]["status"] == "done"
+    assert j_done["rewrite"]["version"] == 1
+    assert j_done["rewrite"]["usage"]["calls"] == 5
+    assert len(j_done["rewrite"]["result"]["sections"]) == 3
+    assert j_done["rewrite"]["result"]["abstract"]
+    assert j_done["rewrite"]["result"]["audit_transformations"]
+
+    # 2) 验证无损持久会话（阶段 0 灌入全文一次 → 阶段 1/2/3 全在 session 内运行，不重复发全文和审计档案）
+    class _SessionStub(llm.FakeClient):
+        def __init__(self, *, expire_on_chapter: int = 0):
+            super().__init__("session-stub")
+            self.expire_on_chapter = expire_on_chapter
+            self.last_conversation_id = ""
+            self.ingested: list[list[str]] = []
+            self.session_calls: list[tuple[str, str]] = []
+            self.stateless_calls: list[tuple[str, str, str]] = []
+            self._ch_seen = 0
+
+        def split_document_segments(self, text: str, system: str = "") -> list[str]:
+            return [text]
+
+        def ingest_session_segments(self, *, segments, **kwargs) -> str:
+            self.ingested.append(list(segments))
+            self.last_conversation_id = "conv-rewrite-001"
+            return self.last_conversation_id
+
+        def call_tool_in_session(self, *, conversation_id: str, prompt: str, tool_name: str, schema: dict, **kwargs) -> dict:
+            if tool_name == "rewrite_chapter":
+                self._ch_seen += 1
+                if self.expire_on_chapter and self._ch_seen == self.expire_on_chapter:
+                    raise SessionExpiredError("会话过期模拟")
+            self.session_calls.append((tool_name, prompt))
+            return super().call_tool(tool_name=tool_name, schema=schema, prompt=prompt)
+
+        def call_tool(self, *, tool_name: str, schema: dict, prompt: str = "", document: str | None = None, **kwargs) -> dict:
+            self.stateless_calls.append((tool_name, document or "", prompt))
+            return super().call_tool(tool_name=tool_name, schema=schema, prompt=prompt, document=document)
+
+    stub_ok = _SessionStub()
+    monkeypatch.setattr(rewrite, "make_client", lambda m, p: stub_ok)
+    s.prepare_job_rewrite(job["id"], provider="fake", model="fake", language="简体中文", focus="无损会话测试")
+    rewrite.run_job_rewrite(job["id"], provider="fake", model="fake", focus="无损会话测试")
+    j_sess = s.get(job["id"])
+    assert j_sess["rewrite"]["status"] == "done" and j_sess["rewrite"]["version"] == 2
+    assert len(stub_ok.ingested) == 1 and stub_ok.ingested[0][0] == PAPER_TEXT
+    assert [t for t, _ in stub_ok.session_calls] == [
+        "rewrite_blueprint", "rewrite_chapter", "rewrite_chapter", "rewrite_chapter", "rewrite_review",
+    ]
+    assert stub_ok.stateless_calls == []
+    # 阶段 2/3 在无损会话中不重复发送 <audit_report> 与 <finished_manuscript>
+    assert "<audit_report>" in stub_ok.session_calls[0][1]
+    assert "<audit_report>" not in stub_ok.session_calls[1][1]
+    assert "<finished_manuscript>" not in stub_ok.session_calls[-1][1]
+
+    # 3) 验证会话中途在第 2 章过期时，无缝降级为无状态全量直读且第 3 阶段自动附带完整定稿正文
+    stub_exp = _SessionStub(expire_on_chapter=2)
+    monkeypatch.setattr(rewrite, "make_client", lambda m, p: stub_exp)
+    s.prepare_job_rewrite(job["id"], provider="fake", model="fake", language="简体中文", focus="会话过期降级测试")
+    rewrite.run_job_rewrite(job["id"], provider="fake", model="fake", focus="会话过期降级测试")
+    j_fb = s.get(job["id"])
+    assert j_fb["rewrite"]["status"] == "done" and j_fb["rewrite"]["version"] == 3
+    assert [t for t, _ in stub_exp.session_calls] == ["rewrite_blueprint", "rewrite_chapter"]
+    assert [t for t, _, _ in stub_exp.stateless_calls] == ["rewrite_chapter", "rewrite_chapter", "rewrite_review"]
+    # 降级后的阶段 3 必须携带完整原文与完整已写章节，零章节丢失
+    rev_doc, rev_prompt = stub_exp.stateless_calls[-1][1], stub_exp.stateless_calls[-1][2]
+    assert PAPER_TEXT in rev_doc
+    assert "<finished_manuscript>" in rev_prompt and "越宽的路" in rev_prompt and "看不见的反弹" in rev_prompt
+
+    # 4) 验证逐章写作中途取消时立即中止并完整保住既有 v1..v3（不丢失旧版、不污染元数据）
+    class _CancellingClient(llm.FakeClient):
+        def call_tool(self, *, tool_name: str, schema: dict, prompt: str = "", document: str | None = None, **kwargs) -> dict:
+            if tool_name == "rewrite_chapter":
+                s.cancel_rewrite(f"job:{job['id']}")
+            return super().call_tool(tool_name=tool_name, schema=schema, prompt=prompt, document=document)
+
+    monkeypatch.setattr(rewrite, "make_client", lambda m, p: _CancellingClient("cancel-stub"))
+    s.prepare_job_rewrite(job["id"], provider="fake", model="fake-c", language="简体中文", focus="中途取消测试")
+    rewrite.run_job_rewrite(job["id"], provider="fake", model="fake-c", focus="中途取消测试")
+    j_can = s.get(job["id"])
+    assert j_can["rewrite"]["status"] == "error" and j_can["rewrite"]["error_kind"] == "cancelled"
+    vers_after = rewrite_versions(j_can["rewrite"])
+    assert [v["version"] for v in vers_after] == [1, 2, 3]
+    assert vers_after[-1]["focus"] == "会话过期降级测试" and vers_after[-1]["model"] == "session-stub"
+
+
+# ---------------------------------------------------------------- 5. 删除改写（单版本删除 & 清空全部版本 · 单篇 + 跨模型）
+def test_delete_single_job_rewrite_versions_and_clear_all(isolated_env):
+    s = isolated_env
+    job = _make_job("20260113-000001-del001", model="fake", visibility="public")
+    job["rewrite"] = {
+        "version": 3,
+        "status": "done",
+        "stage": "深度改写已完成",
+        "provider": "fake",
+        "model": "fake-c",
+        "language": "简体中文",
+        "focus": "第三版",
+        "finished_at": 1700003000.0,
+        "updated_at": 1700003000.0,
+        "usage": {"calls": 5},
+        "result": _sample_result("V3-最新"),
+        "versions": [
+            {
+                "version": 1,
+                "finished_at": 1700001000.0,
+                "provider": "fake",
+                "model": "fake",
+                "language": "简体中文",
+                "focus": "第一版",
+                "usage": {"calls": 5},
+                "result": _sample_result("V1-初版"),
+            },
+            {
+                "version": 2,
+                "finished_at": 1700002000.0,
+                "provider": "fake",
+                "model": "fake-b",
+                "language": "简体中文",
+                "focus": "第二版",
+                "usage": {"calls": 5},
+                "result": _sample_result("V2-中版"),
+            },
+        ],
+    }
+    s.import_items([(job, PAPER_TEXT)])
+
+    admin_c = TestClient(main.app, client=LOCAL)
+    assert admin_c.post("/api/login", json={"username": "admin", "password": "test-pass-1234"}).status_code == 200
+    guest_c = TestClient(main.app, client=REMOTE)
+
+    # 1) 访客无权删除（单版本与清空均返回 401）
+    assert guest_c.delete(f"/api/jobs/{job['id']}/rewrite").status_code == 401
+    assert guest_c.delete(f"/api/jobs/{job['id']}/rewrite?version=1").status_code == 401
+
+    # 2) 运行中禁止删除（409）
+    s.mutate(job["id"], lambda j: j["rewrite"].update(status="running"))
+    assert admin_c.delete(f"/api/jobs/{job['id']}/rewrite?version=1").status_code == 409
+    assert admin_c.delete(f"/api/jobs/{job['id']}/rewrite").status_code == 409
+    s.mutate(job["id"], lambda j: j["rewrite"].update(status="done"))
+
+    # 3) 不存在的版本号 → 404
+    assert admin_c.delete(f"/api/jobs/{job['id']}/rewrite?version=99").status_code == 404
+
+    # 4) 删除中间归档版本 v2 → 剩余 [v1, v3]（v3 版本号不发生静默偏移！）
+    r_d2 = admin_c.delete(f"/api/jobs/{job['id']}/rewrite?version=2")
+    assert r_d2.status_code == 200 and r_d2.json()["deleted"] == "v2"
+    vers_a = rewrite_versions(s.get(job["id"])["rewrite"])
+    assert [v["version"] for v in vers_a] == [1, 3]
+    assert vers_a[0]["result"]["rewritten_title"] == "重构标题-V1-初版"
+    assert vers_a[1]["result"]["rewritten_title"] == "重构标题-V3-最新" and vers_a[1]["latest"] is True
+
+    # 5) 删除最新版本 v3 → 自动提升仅存历史版本 v1 为新最新（完整保留 v1 的模型与侧重）
+    r_d3 = admin_c.delete(f"/api/jobs/{job['id']}/rewrite?version=3")
+    assert r_d3.status_code == 200 and r_d3.json()["deleted"] == "v3"
+    rw_after_d3 = s.get(job["id"])["rewrite"]
+    vers_b = rewrite_versions(rw_after_d3)
+    assert [v["version"] for v in vers_b] == [1]
+    assert rw_after_d3["model"] == "fake" and rw_after_d3["focus"] == "第一版"
+    assert rw_after_d3["result"]["rewritten_title"] == "重构标题-V1-初版"
+    assert "versions" not in rw_after_d3
+
+    # 6) 删除仅存的最后一个版本（指定 version=1）→ 彻底清除 job["rewrite"]
+    r_d1 = admin_c.delete(f"/api/jobs/{job['id']}/rewrite?version=1")
+    assert r_d1.status_code == 200 and r_d1.json()["rewrite"] is None
+    assert "rewrite" not in s.get(job["id"])
+    assert admin_c.delete(f"/api/jobs/{job['id']}/rewrite").status_code == 404
+
+    # 7) 多版本一键清空（不传 version）
+    s.mutate(job["id"], lambda j: j.update(rewrite=_multi_version_rw(multi_model=False)))
+    r_all = admin_c.delete(f"/api/jobs/{job['id']}/rewrite")
+    assert r_all.status_code == 200 and r_all.json()["deleted"] == "all" and r_all.json()["rewrite"] is None
+    assert "rewrite" not in s.get(job["id"])
+
+
+def test_delete_compare_rewrite_versions_and_clear_all(isolated_env):
+    s = isolated_env
+    j1 = _make_job("20260114-000001-cdel01", model="fake", created_at=100)
+    j2 = _make_job("20260114-000002-cdel02", model="fake-b", created_at=200)
+    s.import_items([(j1, PAPER_TEXT), (j2, PAPER_TEXT)])
+    ids_q = f"{j1['id']},{j2['id']}"
+    cmp_key = s.compare_key([j1["id"], j2["id"]])
+    src_models = [{"id": j1["id"], "provider": "fake", "model": "fake"}, {"id": j2["id"], "provider": "fake", "model": "fake-b"}]
+
+    s.update_compare_rewrite(cmp_key, lambda cur: cur.update({
+        "key": cmp_key,
+        "job_ids": [j1["id"], j2["id"]],
+        "version": 3,
+        "status": "done",
+        "stage": "跨模型深度改写已完成",
+        "provider": "fake",
+        "model": "fake-c",
+        "language": "简体中文",
+        "focus": "跨模型 v3",
+        "source_models": src_models,
+        "finished_at": 1700003000.0,
+        "result": _sample_result("CMP-V3", multi_model=True),
+        "versions": [
+            {
+                "version": 1,
+                "finished_at": 1700001000.0,
+                "provider": "fake",
+                "model": "fake",
+                "language": "简体中文",
+                "focus": "跨模型 v1",
+                "source_models": src_models,
+                "result": _sample_result("CMP-V1", multi_model=True),
+            },
+            {
+                "version": 2,
+                "finished_at": 1700002000.0,
+                "provider": "fake",
+                "model": "fake-b",
+                "language": "简体中文",
+                "focus": "跨模型 v2",
+                "source_models": src_models,
+                "result": _sample_result("CMP-V2", multi_model=True),
+            },
+        ],
+    }))
+
+    admin_c = TestClient(main.app, client=LOCAL)
+    assert admin_c.post("/api/login", json={"username": "admin", "password": "test-pass-1234"}).status_code == 200
+    guest_c = TestClient(main.app, client=REMOTE)
+
+    # 访客拒绝删除（401）
+    assert guest_c.delete(f"/api/compare/rewrite?ids={ids_q}").status_code == 401
+    assert guest_c.delete(f"/api/compare/rewrite?ids={ids_q}&version=1").status_code == 401
+
+    # 运行中拒绝删除（409）
+    s.update_compare_rewrite(cmp_key, lambda cur: cur.update(status="running"))
+    assert admin_c.delete(f"/api/compare/rewrite?ids={ids_q}&version=1").status_code == 409
+    s.update_compare_rewrite(cmp_key, lambda cur: cur.update(status="done"))
+
+    # 删除历史版本 v1 → 保留 [v2, v3]
+    r1 = admin_c.delete(f"/api/compare/rewrite?ids={ids_q}&version=1")
+    assert r1.status_code == 200 and r1.json()["deleted"] == "v1"
+    vers1 = rewrite_versions(s.get_compare_rewrite(cmp_key))
+    assert [v["version"] for v in vers1] == [2, 3]
+
+    # 删除最新版本 v3 → 提升 v2 为最新并保留 source_models
+    r2 = admin_c.delete(f"/api/compare/rewrite?compare_key={cmp_key}&version=3")
+    assert r2.status_code == 200 and r2.json()["deleted"] == "v3"
+    cur_cmp = s.get_compare_rewrite(cmp_key)
+    assert cur_cmp["model"] == "fake-b" and cur_cmp["focus"] == "跨模型 v2"
+    assert len(cur_cmp["source_models"]) == 2
+    assert [v["version"] for v in rewrite_versions(cur_cmp)] == [2]
+
+    # 清空全部版本 → 磁盘 JSON 文件被删除且 GET 返回 rewrite=None
+    cmp_file = s._compare_path(cmp_key)
+    assert cmp_file is not None and cmp_file.exists()
+    r_clear = admin_c.delete(f"/api/compare/rewrite?ids={ids_q}")
+    assert r_clear.status_code == 200 and r_clear.json()["deleted"] == "all" and r_clear.json()["rewrite"] is None
+    assert not cmp_file.exists()
+    r_get = admin_c.get(f"/api/compare/rewrite?ids={ids_q}")
+    assert r_get.status_code == 200 and r_get.json()["rewrite"] is None

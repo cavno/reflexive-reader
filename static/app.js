@@ -460,8 +460,10 @@ function rewriteVersionsOf(rw) {
     const curMeta = (["queued", "running"].includes(rw.status) && rw._prev_meta && typeof rw._prev_meta === "object")
       ? rw._prev_meta : rw;
     const lastVer = list.length ? Math.max(...list.map((x) => x.version || 0)) : 0;
+    const rawCurVer = Number(curMeta.version) || 0;
+    const curVer = rawCurVer > lastVer ? rawCurVer : (lastVer + 1);
     list.push({
-      version: lastVer + 1,
+      version: curVer,
       finished_at: curMeta.finished_at || rw.finished_at || rw.updated_at,
       provider: curMeta.provider ?? rw.provider,
       model: curMeta.model ?? rw.model,
@@ -513,14 +515,14 @@ function renderRewriteBlock(rw, opt = {}) {
   let statusHtml = "";
   if (!exp && live) {
     const modelStr = rw.provider || rw.model ? `${providerLabel(rw.provider)} · ${modelLabel(rw.model, isCliId(rw.provider))}` : "";
-    const verCue = all.length ? `（正在生成新版本 v${nextVerNum}，下方保留已有 v1${all.length > 1 ? `–v${all[all.length - 1].version}` : ""}）` : "";
+    const verCue = all.length ? `（正在生成新版本 v${nextVerNum}，下方保留已有 v${all[0].version}${all.length > 1 ? `–v${all[all.length - 1].version}` : ""}）` : "";
     statusHtml = `<div class="rw-prog">
       <div class="top">
-        <span>⏳ ${esc(rw.stage || "正在执行五阶反身深度改写…")}${esc(verCue)}</span>
+        <span>⏳ ${esc(rw.stage || "正在执行三阶段全量上下文深度改写…")}${esc(verCue)}</span>
         <span class="rw-prog-r">${modelStr ? `<span class="chip">${esc(modelStr)}</span>` : ""}${canManage ? `<button class="btn ghost small" id="${prefix}-cancel-btn" type="button">停止改写</button>` : ""}</span>
       </div>
       <div class="pbar live"><i style="width:100%"></i></div>
-      <div class="muted" style="font-size:12px;margin-top:8px">深度重构会通读论文原文与完整审计结论，并按六条认识论约束成文，通常需要 1–4 分钟，完成后自动呈现为独立版本（不会覆盖历史版本）。</div>
+      <div class="muted" style="font-size:12px;margin-top:8px">三阶段全量精写引擎：阶段 1 通读全文与全部审计批判规划全覆盖蓝图 → 阶段 2 逐章独立满额深写 → 阶段 3 核验幕后审计台账与四阶自审。长篇论著通常需要 3–10 分钟，上方实时汇报每章进度，完成后保留为独立版本。</div>
     </div>`;
   } else if (!exp && isErr) {
     const rawDetail = rw.error_detail && isAdmin()
@@ -530,7 +532,7 @@ function renderRewriteBlock(rw, opt = {}) {
         <span>⚠ ${esc(rw.stage || "深度改写中断")}</span>
         <span>${rw.error_kind ? `${hsChip({ status: rw.error_kind })} ` : ""}${esc(rw.error || "")}</span>
       </div>
-      ${canManage && elig?.eligible ? `<div style="margin-top:10px"><button class="btn small" id="${prefix}-regen-btn" type="button">↻ ${all.length ? `重新生成新版本 v${nextVerNum}…` : "重新发起深度改写"}</button></div>` : ""}
+      ${canManage ? `<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">${elig?.eligible ? `<button class="btn small" id="${prefix}-regen-btn" type="button">↻ ${all.length ? `重新生成新版本 v${nextVerNum}…` : "重新发起深度改写"}</button>` : ""}${!all.length ? `<button class="btn ghost small danger" id="${prefix}-del-all-btn" type="button">清除失败状态</button>` : ""}</div>` : ""}
       ${rawDetail}
     </div>`;
   }
@@ -539,12 +541,12 @@ function renderRewriteBlock(rw, opt = {}) {
     if (statusHtml) return statusHtml;
     if (mode === "job" && canManage && elig?.eligible) {
       return `<div class="rw-empty">
-        <div class="kicker">五阶内核独立深度改写</div>
-        <h3>紧扣体裁、抓住五阶内核，独立重铸高势能新作</h3>
-        <p>默认在当前剖析模型（<b>${esc(cmpName(S.job))}</b>）下执行（也可自由选择其他就绪执笔模型）。不是写给审计报告的答辩书，也不是按一至四阶机械演绎的五阶八股文——而是把全部审计批判化作幕后硬约束，重新组织篇章结构与节奏张力，写出独立成篇、富含能量势能的新作品。后续可随时换模型生成多版本保留，不会覆盖旧版。</p>
+        <div class="kicker">五阶内核独立深度改写 · 三阶段全量精写引擎</div>
+        <h3>全量覆盖原文广度，逐章纵深重铸高势能新作</h3>
+        <p>默认在当前剖析模型（<b>${esc(cmpName(S.job))}</b>）下执行（也可自由选择其他就绪执笔模型）。先全量通读原文与全部审计批判建立零遗漏篇章蓝图，再逐章独立满额精写，绝不缩水为局部摘录或五阶八股答辩腔。后续可随时换模型生成多版本保留，不会覆盖旧版。</p>
         <ul class="rw-rules">
-          <li><b>体裁本位、直接立言：</b>正文面向读者独立成篇，不写“原文说 / 针对某阶审计”等评注答辩腔。</li>
-          <li><b>五阶内核化骨无形：</b>以全部审计批评为隐形硬约束，打破五阶流水账结构，按思想张力自由成章。</li>
+          <li><b>全量上下文、逐章满额精写：</b>清点原文从头至尾的全部核心论域与思想脉络，逐章独立展开，兼顾全篇广度与纵深。</li>
+          <li><b>体裁本位、五阶内核化骨无形：</b>以全部审计批评为隐形硬约束，按思想张力自由成章，正文直接立言无答辩腔。</li>
           <li><b>零伪造 + 幕后透明：</b>绝不编造原文之外的事实/数据/引文；审计兑现、推演边界与四阶自审清晰附于文后手记。</li>
         </ul>
         <div style="margin-top:14px"><button class="btn rw-accent" id="rw-regen-btn" type="button">✦ 启动独立深度改写</button></div>
@@ -558,9 +560,11 @@ function renderRewriteBlock(rw, opt = {}) {
   const res = cur.result || {};
   const prov = cur.provider || rw.provider;
   const mod = cur.model || rw.model;
+  const secsAll = (res.sections || []).filter((x) => x && typeof x === "object");
+  const bodyChars = secsAll.reduce((sum, s) => sum + String(s.content || "").length, 0);
 
   const vbar = !exp ? `<div class="versions rw-versions">
-    <span>${all.length > 1 ? `改写版本（共 ${all.length} 版 · 切换可分别阅读与导出）：` : "改写版本（共 1 版）："}</span>
+    <span>${all.length > 1 ? `改写版本（共 ${all.length} 版 · 切换可分别阅读、导出或删除）：` : "改写版本（共 1 版）："}</span>
     ${all.map((v, i) => {
       const vp = v.provider || rw.provider;
       const vm = modelLabel(v.model || rw.model, isCliId(vp));
@@ -573,6 +577,7 @@ function renderRewriteBlock(rw, opt = {}) {
   const metaChips = [];
   metaChips.push(`<span class="chip rw-ver-chip">v${cur.version}${cur.latest ? " · 最新" : " · 历史版本"}${all.length > 1 ? ` / 共 ${all.length} 版` : ""}</span>`);
   if (prov || mod) metaChips.push(`<span class="chip">执笔：${esc(providerLabel(prov))} · ${esc(modelLabel(mod, isCliId(prov)))}</span>`);
+  if (secsAll.length && bodyChars > 0) metaChips.push(`<span class="chip">正文 ${secsAll.length} 章 · 约 ${bodyChars.toLocaleString()} 字</span>`);
   if (cur.source_models?.length) {
     const names = cur.source_models.map((m, i) => `${LETTERS[i] || ""} ${modelLabel(m.model, isCliId(m.provider))}`).join(" / ");
     metaChips.push(`<span class="chip w" title="${esc(names)}">综合 ${cur.source_models.length} 个对比模型：${esc(names)}</span>`);
@@ -588,6 +593,12 @@ function renderRewriteBlock(rw, opt = {}) {
   const mdHref = verQuery(opt.mdBase || opt.mdUrl || "");
   const jsonHref = verQuery(opt.jsonBase || "");
 
+  const delBtns = canManage && !live
+    ? (all.length > 1
+      ? `<button class="btn ghost small danger" id="${prefix}-del-ver-btn" data-ver="${cur.version}" type="button" title="仅删除当前正在查看的改写版本 v${cur.version}，保留其余 ${all.length - 1} 个版本">删除此版本 (v${cur.version})</button><button class="btn ghost small danger" id="${prefix}-del-all-btn" type="button" title="彻底清空全部 ${all.length} 个深度改写版本">清空全部版本</button>`
+      : `<button class="btn ghost small danger" id="${prefix}-del-btn" type="button" title="删除当前深度改写稿">删除改写</button>`)
+    : "";
+
   const actBar = exp ? "" : `<div class="rw-bar">
     <button class="btn ghost small" id="${prefix}-copy-btn" type="button" title="复制当前版本（v${cur.version}）的改写正文到剪贴板">复制改写正文</button>
     ${mdHref ? `<a class="btn ghost small" href="${mdHref}" id="${prefix}-dl-md" title="导出当前版本（v${cur.version}）深度改写 Markdown（纯程序导出，不耗额度）">导出 Markdown</a>` : ""}
@@ -595,7 +606,8 @@ function renderRewriteBlock(rw, opt = {}) {
     <button class="btn ghost small" id="${prefix}-exp-html" type="button" title="导出当前版本（v${cur.version}）单文件离线精排 HTML（纯程序导出，不耗额度）">导出 HTML</button>
     <button class="btn ghost small" id="${prefix}-exp-pdf" type="button" title="导出当前版本（v${cur.version}）A4 精排 PDF（纯程序排版，不耗额度）">导出 PDF</button>
     <button class="btn ghost small" id="${prefix}-exp-docx" type="button" title="导出当前版本（v${cur.version}）A4 精排 Word (.docx)（纯程序排版，不耗额度）">导出 Word</button>
-    ${canManage && elig?.eligible && !live ? `<button class="btn ghost small" id="${prefix}-regen-btn" type="button" title="保留已有 v1${all.length > 1 ? `–v${all[all.length - 1].version}` : ""}，可换执笔模型或调整侧重生成新版本 v${nextVerNum}">↻ 重新改写（生成 v${nextVerNum}）…</button>` : ""}
+    ${canManage && elig?.eligible && !live ? `<button class="btn ghost small" id="${prefix}-regen-btn" type="button" title="保留已有 v${all[0].version}${all.length > 1 ? `–v${all[all.length - 1].version}` : ""}，可换执笔模型或调整侧重生成新版本 v${nextVerNum}">↻ 重新改写（生成 v${nextVerNum}）…</button>` : ""}
+    ${delBtns}
   </div>`;
 
   const titleTag = standalone ? "h1" : "h2";
@@ -871,7 +883,7 @@ async function renderJob(full = true) {
   const job = S.job;
   const main = $("#main");
   const key = `${S.tab}|${JSON.stringify(S.versionSel)}|${S.rwVer ?? "latest"}|${S.tab === "synth" ? JSON.stringify(job.synthesis)?.length : ""}|${
-    /^\d$/.test(S.tab) ? job.orders?.[S.tab]?.versions?.length : ""}|${S.tab === "rounds" ? job.rounds?.length : ""}|${job.status}|${job.rewrite?.status || ""}|${job.rewrite?.updated_at || ""}`;
+    /^\d$/.test(S.tab) ? job.orders?.[S.tab]?.versions?.length : ""}|${S.tab === "rounds" ? job.rounds?.length : ""}|${job.status}|${job.rewrite?.status || ""}|${job.rewrite?.stage || ""}|${job.rewrite?.versions?.length || 0}|${job.rewrite?.updated_at || ""}`;
   if (full || !$("#job-shell")) {
     main.innerHTML = `<div id="job-shell"><div id="head"></div><div id="prog"></div><div id="tabs"></div><div id="pane"></div></div>`;
     S.paneKey = "";
@@ -929,6 +941,7 @@ function schedulePoll() {
       const fresh = await api(`/api/jobs/${S.job.id}`);
       const changed = fresh.updated_at !== S.job.updated_at
         || fresh.rewrite?.updated_at !== S.job.rewrite?.updated_at
+        || fresh.rewrite?.stage !== S.job.rewrite?.stage
         || fresh.rewrite?.status !== prevRwStatus;
       if (changed) {
         S.job = fresh;
@@ -1809,12 +1822,12 @@ async function openJobRewriteDialog(job) {
   const defaultIdx = Math.max(0, options.findIndex((o) => hkey(o.p, o.m) === prefKey));
 
   const fd = await askDialog({
-    title: existingVers.length ? `重新改写 · 生成深度改写新版本 v${nextVer}` : "五阶内核深度改写（独立重铸）",
-    body: `<p class="muted" style="font-size:12.5px">紧扣该文本所属体裁，抓住五阶思想内核并将全部审计批判内化为<b>幕后硬约束</b>，打破“一阶到四阶”八股结构，以执笔模型自身的组织与笔力重铸一篇独立成篇、富含能量势能的新作。</p>
+    title: existingVers.length ? `重新改写 · 生成深度改写新版本 v${nextVer}` : "五阶内核深度改写（三阶段全量精写）",
+    body: `<p class="muted" style="font-size:12.5px">采用<b>三阶段全量上下文精写引擎</b>：先通读完整原文与全部审计批判规划全覆盖篇章蓝图，再逐章独立满额精写，最后核验幕后审计台账与四阶自审——彻底告别局部改写与五阶八股，写出覆盖全篇广度与纵深的高势能新作。</p>
       ${_rwVersionNoteHtml(existingVers)}
       <div class="rw-dlg-meta">
         <div><span>审计档案来源</span><b>${esc(cmpName(job))}</b></div>
-        <div><span>创作律令与硬约束</span><span>体裁本位直接立言（无审计答辩腔） · 打破五阶流水账 · 零伪造事实/数据/引文 · 审计兑现与四阶自审附于文后手记</span></div>
+        <div><span>三阶段全量精写</span><span>① 全量清点原文版图与审计批判建蓝图 → ② 逐章满额精写（正文直接立言无答辩腔） → ③ 终稿摘要与幕后审计/四阶自审</span></div>
       </div>
       <div class="field"><label>选择执笔模型（默认原剖析模型，重新改写可自由更换执笔模型）</label>
         <div class="cmp-picks">${options.map((c, i) => {
@@ -1825,7 +1838,7 @@ async function openJobRewriteDialog(job) {
       <div class="field"><label>改写侧重 / 特别指令（可选）</label>
         <textarea name="focus" rows="3" maxlength="1500" placeholder="例如：增强思辨锋芒与节奏势能；或聚焦重塑某一核心概念与现实结构张力（留空则由执笔模型紧扣体裁与全部审计约束自主组织）…">${esc(latestVer?.focus || job.rewrite?.focus || "")}</textarea>
       </div>`,
-    okText: existingVers.length ? `生成新版本 v${nextVer}` : "开始深度改写",
+    okText: existingVers.length ? `生成新版本 v${nextVer}` : "开始全量深度改写",
   });
   if (!fd) return;
   const picked = fd.get("t");
@@ -1840,7 +1853,7 @@ async function openJobRewriteDialog(job) {
   S.tab = "rewrite";
   S.rwVer = null;
   await renderJob(false);
-  toast(existingVers.length ? `已提交新版本 v${nextVer} 改写任务（原有版本完整保留）…` : "已提交独立深度改写任务，正在重铸新作…");
+  toast(existingVers.length ? `已提交新版本 v${nextVer} 全量改写任务（原有版本完整保留）…` : "已提交三阶段全量深度改写任务…");
   schedulePoll();
 }
 
@@ -1884,12 +1897,12 @@ async function openCompareRewriteDialog(jobs, rwInfo) {
   const defaultIdx = Math.max(0, options.findIndex((o) => hkey(o.p, o.m) === prevKey));
 
   const fd = await askDialog({
-    title: existingVers.length ? `重新改写 · 生成跨模型新版本 v${nextVer}` : "跨模型辩证深度改写（独立重铸）",
-    body: `<p class="muted" style="font-size:12.5px">将 <b>${doneJobs.length} 个对比模型</b>的共识与分歧化作幕后思想熔炉与硬约束，紧扣原文本体裁，由执笔模型重新组织篇章势能，独立重铸一篇超越一切单一视角的新作（正文不写裁判报告腔，分歧裁决清晰归档于文后手记）。</p>
+    title: existingVers.length ? `重新改写 · 生成跨模型新版本 v${nextVer}` : "跨模型辩证深度改写（三阶段全量精写）",
+    body: `<p class="muted" style="font-size:12.5px">采用<b>三阶段全量上下文精写引擎</b>：将 <b>${doneJobs.length} 个对比模型</b>的全部共识、分歧与完整原文通盘熔铸为全覆盖蓝图，再逐章独立满额深写，最后核验审计兑现与四阶自审（正文不写裁判报告腔，分歧裁决归档于文后手记）。</p>
       ${_rwVersionNoteHtml(existingVers)}
       <div class="rw-dlg-meta">
         <div><span>综合范围</span><span>${doneJobs.map((j) => `<b class="cmp-l">${LETTERS[jobs.indexOf(j)]}</b> ${esc(cmpName(j))}`).join("　")}</span></div>
-        <div><span>创作律令与硬约束</span><span>体裁本位直接立言 · 打破五阶八股 · 零伪造事实/数据/引文 · 多模型分歧辩证裁决与四阶自审附于文后</span></div>
+        <div><span>三阶段全量精写</span><span>① 全量原文与多模型分歧裁决建蓝图 → ② 逐章满额深写（体裁本位、广度无遗） → ③ 终稿摘要与幕后审计/四阶自审</span></div>
       </div>
       <div class="field"><label>选择执笔模型（负责熔铸多模型洞见并独立成文，可换模型生成新版本）</label>
         <div class="cmp-picks">${options.map((c, i) => {
@@ -1900,7 +1913,7 @@ async function openCompareRewriteDialog(jobs, rwInfo) {
       <div class="field"><label>改写侧重 / 特别指令（可选）</label>
         <textarea name="focus" rows="3" maxlength="1500" placeholder="例如：重点深化模型 A 与模型 B 分歧处的深层张力；或强化该体裁的思想锋芒与节奏势能（留空则自动综合全部分析与分歧）…">${esc(latestVer?.focus || rwInfo?.rewrite?.focus || "")}</textarea>
       </div>`,
-    okText: existingVers.length ? `生成新版本 v${nextVer}` : "开始跨模型深度改写",
+    okText: existingVers.length ? `生成新版本 v${nextVer}` : "开始跨模型全量改写",
   });
   if (!fd) return;
   const picked = fd.get("t");
@@ -1913,8 +1926,49 @@ async function openCompareRewriteDialog(jobs, rwInfo) {
   });
   if (S.cmp) S.cmp.rwVer = null;
   await loadCompare(false);
-  toast(existingVers.length ? `已提交跨模型新版本 v${nextVer} 改写任务（原有版本完整保留）…` : "已提交跨模型深度改写任务，正在熔铸多模型洞见重铸新作…");
+  toast(existingVers.length ? `已提交跨模型新版本 v${nextVer} 全量改写任务（原有版本完整保留）…` : "已提交跨模型三阶段全量深度改写任务…");
   $("#cmp-rewrite-sec")?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function deleteJobRewrite(job, { version = null } = {}) {
+  if (!job?.rewrite) return;
+  const all = rewriteVersionsOf(job.rewrite);
+  const msg = version != null
+    ? `确定要删除当前改写版本 v${version} 吗？其余 ${Math.max(0, all.length - 1)} 个版本将完整保留，删除后不可恢复。`
+    : (all.length > 1
+      ? `确定要彻底清空全部 ${all.length} 个深度改写版本吗？清空后不可恢复。`
+      : "确定要删除这条深度改写记录吗？删除后不可恢复。");
+  if (!confirm(msg)) return;
+  const url = version != null
+    ? `/api/jobs/${job.id}/rewrite?version=${encodeURIComponent(version)}`
+    : `/api/jobs/${job.id}/rewrite`;
+  await api(url, { method: "DELETE" });
+  S.job = await api(`/api/jobs/${job.id}`);
+  S.rwVer = null;
+  if (!canShowJobRewriteTab(S.job) && S.tab === "rewrite") S.tab = "synth";
+  await renderJob(false);
+  toast(version != null ? `已删除深度改写版本 v${version}。` : (all.length > 1 ? `已清空全部 ${all.length} 个深度改写版本。` : "已删除深度改写。"));
+}
+
+async function deleteCompareRewrite(jobs, rwInfo, { version = null } = {}) {
+  if (!jobs?.length || !rwInfo?.rewrite) return;
+  const all = rewriteVersionsOf(rwInfo.rewrite);
+  const msg = version != null
+    ? `确定要删除当前跨模型改写版本 v${version} 吗？其余 ${Math.max(0, all.length - 1)} 个版本将完整保留，删除后不可恢复。`
+    : (all.length > 1
+      ? `确定要彻底清空全部 ${all.length} 个跨模型深度改写版本吗？清空后不可恢复。`
+      : "确定要删除这条跨模型深度改写记录吗？删除后不可恢复。");
+  if (!confirm(msg)) return;
+  const idsQ = encodeURIComponent(jobs.map((j) => j.id).join(","));
+  const keyQ = rwInfo.compare_key ? `&compare_key=${encodeURIComponent(rwInfo.compare_key)}` : "";
+  const verQ = version != null ? `&version=${encodeURIComponent(version)}` : "";
+  await api(`/api/compare/rewrite?ids=${idsQ}${keyQ}${verQ}`, { method: "DELETE" });
+  if (S.cmp) {
+    S.cmp.rwVer = null;
+    S.cmp.sig = "";
+  }
+  await loadCompare(false);
+  toast(version != null ? `已删除跨模型改写版本 v${version}。` : (all.length > 1 ? `已清空全部 ${all.length} 个跨模型改写版本。` : "已删除跨模型深度改写。"));
 }
 
 // ------------------------------------------------------------------ 多模型对比视图
@@ -2012,7 +2066,7 @@ async function loadCompare(first) {
     cmp.rwVer = null;
     toast("跨模型辩证深度改写已完成。");
   }
-  const sig = `${jobs.map((j) => `${j.id}:${j.updated_at}`).join(",")}|${rw?.status || ""}:${rw?.updated_at || ""}:${cmp.rwVer ?? "latest"}:${rwInfo?.eligibility?.eligible ? 1 : 0}`;
+  const sig = `${jobs.map((j) => `${j.id}:${j.updated_at}`).join(",")}|${rw?.status || ""}:${rw?.stage || ""}:${rw?.versions?.length || 0}:${rw?.updated_at || ""}:${cmp.rwVer ?? "latest"}:${rwInfo?.eligibility?.eligible ? 1 : 0}`;
   if (sig !== cmp.sig) {
     cmp.sig = sig;
     const y = window.scrollY;
@@ -3093,6 +3147,20 @@ document.addEventListener("click", async (e) => {
     }
     return;
   }
+  if (e.target.id === "rw-del-btn" || e.target.id === "rw-del-all-btn") {
+    if (S.job?.rewrite) {
+      try { await deleteJobRewrite(S.job, { version: null }); } catch (err) { alert(`删除失败：${err.message}`); }
+    }
+    return;
+  }
+  if (e.target.id === "rw-del-ver-btn") {
+    if (S.job?.rewrite) {
+      const ver = Number(e.target.dataset.ver);
+      try { await deleteJobRewrite(S.job, { version: Number.isFinite(ver) && ver > 0 ? ver : null }); }
+      catch (err) { alert(`删除失败：${err.message}`); }
+    }
+    return;
+  }
   if (e.target.id === "cmp-rewrite-btn") {
     if (S.cmp?.rwInfo?.rewrite && (["queued", "running", "done"].includes(S.cmp.rwInfo.rewrite.status) || rewriteVersionsOf(S.cmp.rwInfo.rewrite).length)) {
       $("#cmp-rewrite-sec")?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -3138,6 +3206,21 @@ document.addEventListener("click", async (e) => {
       const first = S.cmp.jobs[0];
       try { await exportRewriteDocx({ mode: "compare", rw: S.cmp.rwInfo.rewrite, verIdx: S.cmp.rwVer, origTitle: compareTitle(S.cmp.jobs), compareIds: S.cmp.jobs.map((j) => j.id), charCount: first.document?.char_count, btn: e.target }); }
       catch (err) { alert(`导出失败：${err.message}`); }
+    }
+    return;
+  }
+  if (e.target.id === "cmp-rw-del-btn" || e.target.id === "cmp-rw-del-all-btn") {
+    if (S.cmp?.jobs?.length && S.cmp?.rwInfo?.rewrite) {
+      try { await deleteCompareRewrite(S.cmp.jobs, S.cmp.rwInfo, { version: null }); }
+      catch (err) { alert(`删除失败：${err.message}`); }
+    }
+    return;
+  }
+  if (e.target.id === "cmp-rw-del-ver-btn") {
+    if (S.cmp?.jobs?.length && S.cmp?.rwInfo?.rewrite) {
+      const ver = Number(e.target.dataset.ver);
+      try { await deleteCompareRewrite(S.cmp.jobs, S.cmp.rwInfo, { version: Number.isFinite(ver) && ver > 0 ? ver : null }); }
+      catch (err) { alert(`删除失败：${err.message}`); }
     }
     return;
   }

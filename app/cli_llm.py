@@ -1257,8 +1257,8 @@ class AgyCLIClient(_CLIClient):
 
     @staticmethod
     def _split_task_context_and_core(task: str) -> tuple[str, str]:
-        """将长 task 拆成「前序材料前缀」与「核心本阶指令尾部」，确保核心指令与 Schema 永远完整留在最后一轮。"""
-        anchors = ("\n## 本阶：", "\n任务：综合", "\n【严格分阶", "\n【输出格式要求】")
+        """将长 task 拆成「前序材料前缀」与「核心本阶/阶段指令尾部」，确保核心指令与 Schema 永远完整留在最后一轮。"""
+        anchors = ("\n## 本阶：", "\n## 改写阶段：", "\n任务：综合", "\n【严格分阶", "\n【核心任务", "\n【输出格式要求】")
         best = -1
         for anc in anchors:
             idx = task.rfind(anc)

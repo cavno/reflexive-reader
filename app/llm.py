@@ -701,6 +701,130 @@ class FakeClient:
                 {"from": "交通需求", "to": "拥堵", "polarity": "+", "delay": "none", "note": ""},
                 {"from": "拥堵", "to": "出行成本", "polarity": "+", "delay": "none", "note": ""},
             ]
+        if tool_name == "rewrite_blueprint":
+            is_multi = "<multi_model_audit>" in (prompt or "")
+            out.update(
+                rewritten_title="当指标开始反噬现实：拥堵、诱发需求与城市可达性的重塑",
+                rewritten_subtitle="走出道路扩容幻觉之后的动态治理坐标" if is_multi else "从通行速度崇拜到可达性韧性",
+                transcendence_thesis=(
+                    "新作跳出“修路与否”的二元供给之争，将原稿默认固定的通行速度指标解放为可被公共讨论修订的变量；"
+                    "在不编造任何外部数据的前提下，把动态诱发需求、制度时滞与治理者位置暗中化入流畅的独立论述之中。"
+                ),
+                multi_model_reconciliation=[
+                    {
+                        "topic": "高阶机制在场与边界判定",
+                        "kind": "跨模型分歧",
+                        "models_positions": "各参与模型对高阶隐性/显性边界存在权重差异",
+                        "resolution": "回归原文引文核验，将原文明示的局部因果与补全的动态反馈机制在幕后厘清，并熔铸为连贯正文。",
+                    }
+                ] if is_multi else [],
+                source_inventory=[
+                    {
+                        "original_part": "原文引论与道路扩容直观假设",
+                        "core_ideas_and_materials": "扩建车道缓解拥堵的传统供给直觉与短期通畅现象",
+                        "assigned_chapter_index": 1,
+                        "transformation_strategy": "直击尺子错位与诱发需求的即时反转",
+                    },
+                    {
+                        "original_part": "原文中段供给与需求传导链条",
+                        "core_ideas_and_materials": "出行成本下降、通勤方式切换与长期空间外溢",
+                        "assigned_chapter_index": 2,
+                        "transformation_strategy": "补全动态反馈回路、空间时滞反噬与可修正性调节机制",
+                    },
+                    {
+                        "original_part": "原文结论与城市治理规范指向",
+                        "core_ideas_and_materials": "从车流速度转向人的可达性与多群体利益平衡",
+                        "assigned_chapter_index": 3,
+                        "transformation_strategy": "纳入观察者位置与公共张力，以敞开余韵收束",
+                    },
+                ],
+                chapter_plan=[
+                    {
+                        "chapter_index": 1,
+                        "heading": "一、越宽的路，为何越快被填满",
+                        "role": "破题蓄势",
+                        "source_coverage": "原文开头关于道路扩容与短期通畅的全部现象与概念基础",
+                        "audit_constraints": "消除把道路当作静止容器的隐含前提与单向因果幻觉",
+                        "core_tension": "短期工程顺畅感与中长期拥堵反弹之间的结构裂口",
+                        "key_moves": ["切入扩容反噬现象", "解剖通行速度单一尺度的失真", "揭示潜在出行需求被唤醒的机制"],
+                        "target_chars": 1200,
+                    },
+                    {
+                        "chapter_index": 2,
+                        "heading": "二、看不见的反弹：供给扩张如何改写城市肌理",
+                        "role": "机制深挖",
+                        "source_coverage": "原文中段关于通勤成本、出行选择、土地开发与制度反馈的全部论证",
+                        "audit_constraints": "完整织入动态反馈时滞、路径依赖与基于实测误差的规则调校机制",
+                        "core_tension": "基础设施供给不仅满足需求，更在长周期里持续制造并锁定新需求",
+                        "key_moves": ["剖析行为激励磁场", "追踪土地开发与郊区外溢时滞", "提出价格、公交与动态评估联动的调节骨架"],
+                        "target_chars": 1400,
+                    },
+                    {
+                        "chapter_index": 3,
+                        "heading": "三、把“路为谁而修”交还给公共生活",
+                        "role": "敞开余韵",
+                        "source_coverage": "原文后段关于治理目标重塑、公共公平与长远边界的全部论题",
+                        "audit_constraints": "纳入被遮蔽的非机动车/公交群体与治理者自身视角边界，拒绝封闭定论",
+                        "core_tension": "可达性、效率、公平与生态承载之间不可一劳永逸消解的公共张力",
+                        "key_moves": ["完成从车行速度到人的可达性的坐标转向", "直面制度盲区与分配代价", "留出克制锋利的开放收束"],
+                        "target_chars": 1200,
+                    },
+                ],
+            )
+        if tool_name == "rewrite_chapter":
+            m_idx = re.search(r"##\s*改写阶段：二、深度精写第\s*(\d+)\s*/\s*(\d+)\s*章《([^》]+)》", prompt or "")
+            if not m_idx:
+                m_idx = re.search(r"第\s*(\d+)\s*/\s*(\d+)\s*章《([^》]+)》", prompt or "")
+            ch_no = int(m_idx.group(1)) if m_idx else 1
+            ch_hd = m_idx.group(3) if m_idx else f"第 {ch_no} 章"
+            presets = {
+                1: (
+                    "破题蓄势",
+                    "城市面对拥堵的本能反应几乎总是扩建车道。短期内，路网通畅带来的快感极具说服力；然而几年之后，高峰期的长龙往往以更大规模卷土重来。\n\n"
+                    "这不是工程失算，而是尺子本身出了问题：当治理只盯住“机动车能否开得更快”，每一次扩容都在向潜在出行者发出廉价通行的信号，把原本选择公共交通、错峰出行或就近居住的人群重新拉回主干道。",
+                    "已确立通行速度尺度错位与诱发需求的短期反转，为下一章剖析空间外溢与制度时滞蓄势。",
+                ),
+                2: (
+                    "机制深挖",
+                    "道路不是静止的容器，而是持续重塑行为激励的磁场。新通车的快速路会延迟改变土地开发格局，推动居住区向更远的郊区外溢，进而固化对私家车的路径依赖。\n\n"
+                    "因此，任何脱离需求调节与空间约束的工程方案，都难免在时间差里被自身诱发的新增车流抵消。真正稳固的改善，需要把价格信号、公共交通供给与阶段性评估联动起来，一旦实测通行效果偏离预期便及时调校规则，而非放任单一指标反向扭曲城市运行。",
+                    "已展开动态反馈、空间时滞与动态调节机制，准备在终章转向公共价值与开放张力。",
+                ),
+                3: (
+                    "敞开余韵",
+                    "从“车行速度”转向“人的可达性”，并不意味着存在一把放之四海而皆准的万能尺子。效率、公平、生态承载与不同通勤群体的切身利益之间，始终存在无法由技术公式一笔勾销的张力。\n\n"
+                    "承认每一套治理方案都有自己的盲区与代价，恰恰是城市走向成熟治理的起点：好的制度不宣称终结拥堵，而是让问题在失控之前持续可见、可辩论、可修正。",
+                    "全篇以可达性坐标转向与反身克制完成收束。",
+                ),
+            }
+            role, body, summ = presets.get(
+                ch_no,
+                ("纵深推进", f"围绕《{ch_hd}》展开的完整独立深度论述，承接原文脉络并在幕后兑现全部审计硬约束。", f"已完成《{ch_hd}》的展开。"),
+            )
+            out.update(heading=ch_hd, role=role, content=body, continuity_summary=summ)
+        if tool_name == "rewrite_review":
+            out.update(
+                abstract=(
+                    "扩宽道路往往在数年内重新陷入拥堵，根源并不只是车流量增长，而在于将“通行速度”当作唯一衡量尺度的治理幻觉。"
+                    "当供给扩张不断压低出行边际成本、重塑空间布局与通勤选择，道路本身便成为制造新拥堵的引擎。"
+                    "唯有把视角从车流效率转向人的可达性，并在制度中嵌入随现实反馈不断修正的调节机制，城市治理才能摆脱越修越堵的循环。"
+                ),
+                audit_transformations=[
+                    {
+                        "source_order": "二阶·生成",
+                        "audit_finding": "原稿忽视供给扩张诱发的长期需求反弹与空间外溢时滞",
+                        "rewrite_action": "以行为激励磁场与土地开发路径依赖重构因果链条，并暗中嵌入动态评估与规则调校机制",
+                        "where_in_rewrite": "二、看不见的反弹：供给扩张如何改写城市肌理",
+                    },
+                    {
+                        "source_order": "四阶·反身",
+                        "audit_finding": "原稿默认“机动车通行速度”为不可质疑的唯一治理目标，遮蔽非驾车群体与分配代价",
+                        "rewrite_action": "将目标坐标上移为“人的可达性”，并保留效率、公平与生态之间的开放公共张力",
+                        "where_in_rewrite": "三、把“路为谁而修”交还给公共生活",
+                    },
+                ],
+                epistemic_constraints_check="已严格核查：全稿零伪造原文之外的数据、实验或文献引用；已全量覆盖原文从问题提出、传导机制到治理指向的全部主干论域。",
+            )
         if tool_name == "reflexive_rewrite":
             is_multi = "<multi_model_audit>" in (prompt or "")
             out.update(

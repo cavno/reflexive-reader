@@ -533,6 +533,7 @@ class JobStore:
             rw = dict(cur_rw) if isinstance(cur_rw, dict) else {}
             if isinstance(rw.get("result"), dict) and rw["result"].get("sections") and not rw.get("_prev_meta"):
                 rw["_prev_meta"] = {
+                    "version": rw.get("version"),
                     "finished_at": rw.get("finished_at") or rw.get("updated_at") or now(),
                     "provider": rw.get("provider") or "",
                     "model": rw.get("model") or "",
@@ -558,6 +559,128 @@ class JobStore:
             self._live[job_id] = job
             self._save(job)
             return copy.deepcopy(rw), "", 200
+
+    @staticmethod
+    def _remove_rewrite_version(rw: dict, version: int | None, *, default_stage: str) -> tuple[dict | None, str, int]:
+        """从 rewrite 对象中删除指定版本（version=N）或清空全部版本（version=None）。
+        返回 (updated_rw_or_empty_dict_to_clear_or_None, err_msg, http_status)。
+        返回空字典 `{}` 表示应彻底清除整条 rewrite 记录。
+        """
+        if rw.get("status") in LIVE:
+            return None, "深度改写正在进行中，请先停止后再删除。", 409
+        if version is None:
+            return {}, "", 200
+        try:
+            target = int(version)
+        except (TypeError, ValueError):
+            return None, "无效的改写版本号。", 400
+        if target <= 0:
+            return None, "无效的改写版本号。", 400
+
+        raw_hist = rw.get("versions") if isinstance(rw.get("versions"), list) else []
+        hist_entries: list[tuple[int, dict]] = []
+        for idx, item in enumerate(raw_hist):
+            if not isinstance(item, dict):
+                continue
+            res = item.get("result")
+            if not isinstance(res, dict) or not res:
+                continue
+            try:
+                ver_num = int(item.get("version") or 0) or (idx + 1)
+            except (TypeError, ValueError):
+                ver_num = idx + 1
+            hist_entries.append((ver_num, item))
+
+        res_cur = rw.get("result")
+        has_cur = isinstance(res_cur, dict) and bool(res_cur)
+        cur_ver = 0
+        if has_cur:
+            max_hist = max((v for v, _ in hist_entries), default=0)
+            try:
+                raw_cur_v = int(rw.get("version") or 0)
+            except (TypeError, ValueError):
+                raw_cur_v = 0
+            cur_ver = raw_cur_v if raw_cur_v > max_hist else (max_hist + 1)
+
+        total_vers = len(hist_entries) + (1 if has_cur else 0)
+        if total_vers == 0:
+            return None, "当前暂无已完成的改写版本可删除。", 404
+
+        if has_cur and target == cur_ver:
+            if not hist_entries:
+                return {}, "", 200
+            prom_ver, prom = hist_entries[-1]
+            remaining_hist = [item for _, item in hist_entries[:-1]]
+            updated = dict(rw)
+            updated["version"] = prom_ver
+            updated["status"] = "done"
+            updated["stage"] = default_stage
+            updated["finished_at"] = prom.get("finished_at") or updated.get("finished_at") or now()
+            updated["provider"] = prom.get("provider") or updated.get("provider") or ""
+            updated["model"] = prom.get("model") or updated.get("model") or ""
+            updated["language"] = prom.get("language") or updated.get("language") or ""
+            updated["focus"] = prom.get("focus") or ""
+            updated["usage"] = copy.deepcopy(prom.get("usage") or {})
+            updated["result"] = copy.deepcopy(prom["result"])
+            if prom.get("source_models"):
+                updated["source_models"] = copy.deepcopy(prom["source_models"])
+            updated["error"] = None
+            updated["error_kind"] = None
+            updated["error_detail"] = None
+            updated.pop("_prev_meta", None)
+            if remaining_hist:
+                updated["versions"] = remaining_hist
+            else:
+                updated.pop("versions", None)
+            updated["updated_at"] = now()
+            return updated, "", 200
+
+        match_idx = next((i for i, (v, _) in enumerate(hist_entries) if v == target), None)
+        if match_idx is None:
+            return None, f"未找到改写版本 v{target}。", 404
+        if total_vers == 1:
+            return {}, "", 200
+        remaining_hist = [item for i, (_, item) in enumerate(hist_entries) if i != match_idx]
+        updated = dict(rw)
+        if has_cur:
+            updated["version"] = cur_ver
+        if remaining_hist:
+            updated["versions"] = remaining_hist
+        else:
+            updated.pop("versions", None)
+        updated["updated_at"] = now()
+        return updated, "", 200
+
+    def delete_job_rewrite(self, job_id: str, *, version: int | None = None) -> tuple[dict | None, str, int]:
+        """原子删除单条剖析记录的指定改写版本（version=N）或清空全部改写版本（version=None）。"""
+        with self._lock:
+            job = self._full(job_id)
+            if not job:
+                return None, "记录不存在。", 404
+            if job.get("example"):
+                return None, "内置只读示例不可修改。", 400
+            rw = job.get("rewrite")
+            if not isinstance(rw, dict) or not rw:
+                return None, "该记录暂无深度改写内容。", 404
+            updated, err_msg, code = self._remove_rewrite_version(rw, version, default_stage="深度改写已完成")
+            if updated is None:
+                return None, err_msg, code
+            if not updated:
+                job.pop("rewrite", None)
+                deleted_tag = "all" if version is None else f"v{int(version)}"
+                ev_msg = "已清空全部深度改写版本。" if version is None else f"已删除深度改写版本 v{int(version)}（无剩余版本）。"
+                ret_rw = None
+            else:
+                job["rewrite"] = updated
+                deleted_tag = f"v{int(version)}"
+                ev_msg = f"已删除深度改写版本 v{int(version)}。"
+                ret_rw = copy.deepcopy(updated)
+            job["updated_at"] = now()
+            job.setdefault("events", []).append({"t": now(), "msg": ev_msg, "level": "info"})
+            if job_id in self._live:
+                self._live[job_id] = job
+            self._save(job)
+            return {"deleted": deleted_tag, "rewrite": ret_rw}, "", 200
 
     @staticmethod
     def compare_key(job_ids: list[str]) -> str:
@@ -632,6 +755,7 @@ class JobStore:
             rw = dict(existing)
             if isinstance(rw.get("result"), dict) and rw["result"].get("sections") and not rw.get("_prev_meta"):
                 rw["_prev_meta"] = {
+                    "version": rw.get("version"),
                     "finished_at": rw.get("finished_at") or rw.get("updated_at") or now(),
                     "provider": rw.get("provider") or "",
                     "model": rw.get("model") or "",
@@ -676,6 +800,30 @@ class JobStore:
             else:
                 self._live_compares.pop(cmp_key, None)
             return copy.deepcopy(cur)
+
+    def delete_compare_rewrite(self, cmp_key: str, *, version: int | None = None) -> tuple[dict | None, str, int]:
+        """原子删除多模型对比的指定跨模型改写版本（version=N）或清空全部改写版本（version=None）。"""
+        if not self._compare_key_ok(cmp_key):
+            return None, "无效的对比标识。", 400
+        with self._lock:
+            cur = self.get_compare_rewrite(cmp_key)
+            if not isinstance(cur, dict) or not cur:
+                return None, "该对比组暂无跨模型深度改写内容。", 404
+            updated, err_msg, code = self._remove_rewrite_version(cur, version, default_stage="跨模型深度改写已完成")
+            if updated is None:
+                return None, err_msg, code
+            self._live_compares.pop(cmp_key, None)
+            if not updated:
+                path = self._compare_path(cmp_key)
+                if path:
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                deleted_tag = "all" if version is None else f"v{int(version)}"
+                return {"deleted": deleted_tag, "rewrite": None}, "", 200
+            self._write_compare(cmp_key, updated)
+            return {"deleted": f"v{int(version)}", "rewrite": copy.deepcopy(updated)}, "", 200
 
     # ---------------------------------------------------------------- 资料库整理
     def update_library(self, job_id: str, patch: dict) -> dict:

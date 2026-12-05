@@ -103,7 +103,7 @@ FIELDS: list[Field] = [
     Field("AGY_SESSION_MODE", "agy_session_mode", "bool", G_RUN, "Antigravity 无损全量流式会话",
           "默认开启：通过多行 stream-json 与 --resume 整书无损灌入并跨阶复用上下文（零摘要、零语义压缩、高 KV 缓存命中）。"),
     Field("AGY_SESSION_MAX_TOKENS", "agy_session_max_tokens", "int", G_RUN, "Antigravity 无损会话整书上限（Token）",
-          "按中英文混合真实 Token 估算（默认 550000 tokens ≈ 55 万中文或 180–200 万英文字符，适配 1M 窗口；2M 窗口模型可调至 1200000）；超出自动进入分卷无损模式。", 50_000, 1_600_000),
+          "按中英文混合真实 Token 估算（默认 380000 tokens ≈ 40 万中文或 135–145 万英文字符，适配 Antigravity 512K 窗口并留足五阶余量；若平台放宽至 1M/2M 可自行调大）；超出自动进入分卷无损模式。", 50_000, 1_600_000),
     Field("AGY_SESSION_MAX_CHARS", "agy_session_max_chars", "int", G_RUN, "Antigravity 无损会话字符上限（旧兼容）",
           "保持默认 550000 时以 Token 上限为准；显式调小可作为保守字符护栏。", 50_000, 3_000_000),
     Field("CODEX_SESSION_MODE", "codex_session_mode", "bool", G_RUN, "Codex CLI 无损全量持久会话",

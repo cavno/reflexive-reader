@@ -976,7 +976,13 @@ class Pipeline:
         return effective_session_token_limit(self.provider, cur_model)
 
     def _session_batch_size(self) -> int:
-        return 1 if self.provider == "codex_cli" else 3
+        if self.provider == "codex_cli":
+            return 1
+        # Gemini 4 Carbon / xhigh / Opus 等重型思考模型逐段原子灌入：每段即刻落盘断点，避免批内中断造成会话状态错位与长时卡死
+        cur_model = (getattr(self.client, "model", "") or self.model or "").lower()
+        if any(k in cur_model for k in ("carbon", "xhigh", "opus")):
+            return 1
+        return 3
 
     def _can_use_lossless_session(self) -> bool:
         enabled = (
@@ -1006,9 +1012,17 @@ class Pipeline:
 
     def _prepare_lossless_session(self, header: str, *, rebuild: bool = False) -> bool:
         """按批次将整书原文无损灌入同一持久会话（agy_cli / codex_cli，每批持久化断点）；
-        若 resume 不被当前 CLI 版本支持，自动返回 False 以无缝切入无状态全量直读/多轮无损模式。
+        - 若上次灌入因超时留下不明确的服务端会话状态（dirty=True），自动新建干净会话绝不重复灌入；
+        - 若续接会话在服务端异常/损坏（如 Carbon 上游连续丢弃响应并耗尽重试），自动抛弃旧会话重建一次；
+        - 若新会话在长文下仍遭遇上游连续丢弃或灌入超时，自动平滑切入第二层「分卷全量无损直读 + 原文按需回查」（每卷落在安全甜点区）；
+        - 若 resume 不被当前 CLI 版本支持，自动返回 False 以无缝切入无状态全量直读/多轮无损模式。
         """
-        from .cli_llm import ResumeUnsupportedError, SessionExpiredError
+        from .cli_llm import (
+            ProviderDiscardedError,
+            ResumeUnsupportedError,
+            SessionCorruptedError,
+            SessionExpiredError,
+        )
 
         d = self.doc
         cur_model = getattr(self.client, "model", "") or ""
@@ -1017,6 +1031,8 @@ class Pipeline:
         doc_fidelity = self._session_doc_fidelity_mode()
         fallback_fidelity = self._session_fallback_fidelity_mode()
         max_chars = self._session_max_chars()
+        ultra_mode = (getattr(settings, "ultra_long_mode", "auto") or "auto").strip().lower()
+        est_tokens = int((self._token_profile or {}).get("est_tokens") or 0)
         segments = self.client.split_document_segments(d.text, system=self.system)
         total = len(segments)
         saved_sess = {} if rebuild else (
@@ -1039,6 +1055,15 @@ class Pipeline:
             self._set_fidelity(document_mode=doc_fidelity)
             return True
 
+        was_dirty = False
+        if same_sess and saved_sess.get("dirty"):
+            was_dirty = True
+            same_sess = False
+            self.log(
+                f"检测到上次 {brand} 灌书因超时导致服务端会话状态不明确，为防止重复灌入造成上下文膨胀，将新建干净会话从第 1 段无损灌入…",
+                "warn",
+            )
+
         start_idx = int(saved_sess.get("ingested_segments") or 0) if same_sess else 0
         conv_id = str(saved_sess.get("conversation_id") or "") if same_sess else ""
         if conv_id and callable(getattr(self.client, "restore_thread_usage", None)):
@@ -1053,6 +1078,7 @@ class Pipeline:
             "conversation_id": conv_id,
             "synced_orders": synced,
             "thread_usage": list(saved_sess.get("thread_usage") or []) if same_sess else [],
+            "dirty": False,
             "done": False,
         }
         self._checkpoint["session"] = sess_cp
@@ -1073,14 +1099,16 @@ class Pipeline:
                 "一次性无损灌入持久上下文窗口（零摘要、零语义压缩）。"
             )
         else:
+            batch_note = "（逐段原子提交）" if batch_size == 1 else ""
             self.log(
                 f"启用 {brand} 无损全量会话模式：全文 {d.char_count:,} 字符（{text_bytes // 1024} KB UTF-8）"
-                f"将分 {total} 段无损灌入同一上下文窗口（零摘要、零语义压缩）。"
+                f"将分 {total} 段无损灌入同一上下文窗口{batch_note}（零摘要、零语义压缩）。"
             )
 
         def _on_batch(cid: str, done_idx: int) -> None:
             sess_cp["conversation_id"] = cid
             sess_cp["ingested_segments"] = done_idx
+            sess_cp["dirty"] = False
             if callable(getattr(self.client, "get_thread_usage", None)):
                 sess_cp["thread_usage"] = self.client.get_thread_usage(cid)
             self._checkpoint["session"] = sess_cp
@@ -1091,39 +1119,87 @@ class Pipeline:
             else:
                 self.log("已完成全量原文一次性无损灌入（已保存会话断点）。")
 
+        def _reset_session_cp() -> None:
+            sess_cp["conversation_id"] = ""
+            sess_cp["ingested_segments"] = 0
+            sess_cp["synced_orders"] = {}
+            sess_cp["thread_usage"] = []
+            sess_cp["dirty"] = False
+            self._checkpoint["session"] = sess_cp
+            self._save_checkpoint()
+
+        def _run_ingest(s_idx: int, cid: str) -> str:
+            return self.client.ingest_session_segments(
+                system=self.system,
+                doc_title=d.title,
+                doc_header=header,
+                segments=segments,
+                start_index=s_idx,
+                conversation_id=cid,
+                batch_size=batch_size,
+                on_batch_done=_on_batch,
+            )
+
+        def _degrade_to_volumes(reason_desc: str) -> bool:
+            if ultra_mode not in ("auto", "volumes") or total < 2 or est_tokens < 3_000:
+                return False
+            safe_vol_cap = min(150_000, max(2_500, int(est_tokens * 0.55)))
+            self.log(
+                f"{brand} 单会话全量灌入受上游限制（{reason_desc}），自动切换为第二层「分卷全量无损直读 + 原文按需回查」"
+                f"（单卷上限 ~{int(safe_vol_cap * 0.72):,} tokens 安全区间，避开长上下文丢弃/超时）…",
+                "warn",
+            )
+            self._checkpoint.pop("session", None)
+            self._save_checkpoint()
+            self._prepare_volume_lossless(header, safe_vol_cap)
+            return True
+
         self._set_stage("ingest", f"全量原文无损灌入 {start_idx + 1}/{total} 段" if total > 1 else "全量原文无损灌入")
         try:
             try:
-                final_cid = self.client.ingest_session_segments(
-                    system=self.system,
-                    doc_title=d.title,
-                    doc_header=header,
-                    segments=segments,
-                    start_index=start_idx,
-                    conversation_id=conv_id,
-                    batch_size=batch_size,
-                    on_batch_done=_on_batch,
-                )
+                final_cid = _run_ingest(start_idx, conv_id)
+            except SessionCorruptedError as exc:
+                if conv_id and not was_dirty:
+                    self.log(
+                        f"原 {brand} 灌书会话在服务端异常（上游连续丢弃响应），自动抛弃旧会话并从第 1 段重建干净无损会话…",
+                        "warn",
+                    )
+                    _reset_session_cp()
+                    try:
+                        final_cid = _run_ingest(0, "")
+                    except (SessionCorruptedError, ProviderDiscardedError) as exc2:
+                        if _degrade_to_volumes("上游连续丢弃响应并耗尽内置重试"):
+                            return False
+                        raise exc2
+                    except LLMError as exc2:
+                        if getattr(exc2, "kind", "") == "timeout":
+                            sess_cp["dirty"] = True
+                            self._save_checkpoint()
+                            if _degrade_to_volumes("新建会话灌入超时"):
+                                return False
+                        raise
+                else:
+                    if _degrade_to_volumes("上游连续丢弃响应并耗尽内置重试"):
+                        return False
+                    raise exc
+            except ProviderDiscardedError:
+                if _degrade_to_volumes("上游连续丢弃响应并耗尽内置重试"):
+                    return False
+                raise
             except SessionExpiredError:
                 if not conv_id:
                     raise
                 self.log(f"原 {brand} 灌书会话已过期，自动从第 1 段重建无损会话（零内容损失）…", "warn")
-                sess_cp["conversation_id"] = ""
-                sess_cp["ingested_segments"] = 0
-                sess_cp["synced_orders"] = {}
-                sess_cp["thread_usage"] = []
-                self._checkpoint["session"] = sess_cp
-                self._save_checkpoint()
-                final_cid = self.client.ingest_session_segments(
-                    system=self.system,
-                    doc_title=d.title,
-                    doc_header=header,
-                    segments=segments,
-                    start_index=0,
-                    conversation_id="",
-                    batch_size=batch_size,
-                    on_batch_done=_on_batch,
-                )
+                _reset_session_cp()
+                final_cid = _run_ingest(0, "")
+            except LLMError as exc:
+                if getattr(exc, "session_ambiguous", False):
+                    sess_cp["dirty"] = True
+                    self._save_checkpoint()
+                if getattr(exc, "kind", "") == "timeout" and (conv_id or int(sess_cp.get("ingested_segments") or 0) >= 2):
+                    if _degrade_to_volumes("长上下文灌入超时"):
+                        return False
+                raise
         except ResumeUnsupportedError as exc:
             fallback_desc = "无状态全量直读模式" if self.provider == "codex_cli" else "单进程多行 stream-json 无损模式（B1）"
             self.log(
@@ -1139,6 +1215,7 @@ class Pipeline:
 
         sess_cp["conversation_id"] = final_cid
         sess_cp["ingested_segments"] = total
+        sess_cp["dirty"] = False
         if callable(getattr(self.client, "get_thread_usage", None)):
             sess_cp["thread_usage"] = self.client.get_thread_usage(final_cid)
         sess_cp["done"] = True
@@ -1506,7 +1583,7 @@ class Pipeline:
         """第二层超窗架构（2A）：将突破单窗物理上限的超长巨著沿自然章/节边界切分为若干卷，
         每一卷在 100% 原文无损状态下完成深度五阶剖析（每卷持久化断点与本地缓存），随后交由全局五阶综合与原文按需回查闭环。
         """
-        from .cli_llm import ResumeUnsupportedError, SessionExpiredError
+        from .cli_llm import ProviderDiscardedError, ResumeUnsupportedError, SessionExpiredError
 
         d = self.doc
         prof = self._token_profile
@@ -1605,7 +1682,7 @@ class Pipeline:
                         tool_description=VOLUME_AUDIT["tool_description"],
                         schema=VOLUME_AUDIT["schema"],
                     )
-                except (ResumeUnsupportedError, SessionExpiredError):
+                except (ResumeUnsupportedError, SessionExpiredError, ProviderDiscardedError):
                     out = None
             if out is None:
                 vol_doc_block = f"{vol_header}{vol.text}\n</document>"

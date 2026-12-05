@@ -124,8 +124,8 @@ def effective_session_token_limit(provider: str, model: str = "") -> int:
         return _harmonize_token_and_legacy_char_limit(
             base, int(settings.codex_session_max_chars), DEFAULT_CODEX_SESSION_MAX_CHARS,
         )
-    base = int(getattr(settings, "agy_session_max_tokens", 550_000) or 550_000)
-    # 针对已知 2M 窗口型号可保留由配置控制（AGY_SESSION_MAX_TOKENS 最高可配至 1,600,000）
+    base = int(getattr(settings, "agy_session_max_tokens", 380_000) or 380_000)
+    # 适配 Antigravity 当前 512K 平台窗口留足五阶与思考余量（网页设置 AGY_SESSION_MAX_TOKENS 最高可配至 1,600,000）
     return _harmonize_token_and_legacy_char_limit(
         base, int(settings.agy_session_max_chars), DEFAULT_AGY_SESSION_MAX_CHARS,
     )

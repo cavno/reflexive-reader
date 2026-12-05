@@ -48,6 +48,7 @@ NO_TOOLS_NOTE = (
     "本任务没有自定义分析工具可供调用，所需材料已全部包含在本消息中，请直接以纯文本输出一个完整的 JSON 对象。"
 )
 NO_TOOLS_TOP = "【重要模式声明】纯文本结构化分析模式：严禁调用任何命令行、文件或浏览器工具，直接输出 JSON 文本。"
+NO_TOOLS_INGEST_TOP = "【重要模式声明】纯文本分段接收模式：严禁调用任何命令行、文件或浏览器工具，不要总结、不要分析、不要输出 JSON，仅按要求简短确认。"
 
 # 常见失败信号 → 中文提示（按顺序匹配，更具体的错误放前面，避免宽泛词误伤）
 FAILURE_HINTS = (
@@ -69,6 +70,9 @@ FAILURE_HINTS = (
     (("prompt is too long", "context length", "context_length", "context window", "too many tokens",
       "maximum context", "exceeds the context", "input is too long", "request too large", "payload too large"),
      "原文超出该模型上下文：在“网页设置”或 .env 中调小 MAX_DIRECT_CHARS（如 100000~120000）让程序先分块摘要"),
+    (("unspecified provider stop reason", "response attempt was discarded", "output retries exhausted"),
+     "上游模型（常见于 Antigravity 的 Carbon/High 档位在超长上下文或高负载时）连续丢弃响应并耗尽内置重试：已保存断点，"
+     "点“继续剖析”将自动避开异常会话（必要时自动切换分卷无损+原文回查模式），也可换用 neon / hydrogen / medium 档位"),
     (("deadline exceeded", "deadline_exceeded", "timed out", "timeout", "etimedout"),
      "请求超时：已保存断点，可直接点“继续剖析”；若频繁超时可在“网页设置”中调大 CLI_TIMEOUT 或调小 MAX_DIRECT_CHARS"),
     (("usage limit", "hit your limit", "rate limit", "rate_limit", "quota", "limit reached",
@@ -333,7 +337,7 @@ class _CLIClient(_BaseClient):
     def _retry_delay(self, attempt: int) -> float:
         return (3.0, 8.0, 15.0)[min(attempt, 2)]
 
-    def _run(self, args: list[str], stdin: str) -> subprocess.CompletedProcess:
+    def _run(self, args: list[str], stdin: str, *, timeout_seconds: int | None = None) -> subprocess.CompletedProcess:
         if self._is_cancelled():
             raise Cancelled()
         cmd = [self.exe, *args]
@@ -366,7 +370,11 @@ class _CLIClient(_BaseClient):
         def _drain(stream, bucket: list[bytes]) -> None:
             try:
                 if stream:
-                    bucket.append(stream.read())
+                    while True:
+                        chunk = stream.read(8192)
+                        if not chunk:
+                            break
+                        bucket.append(chunk)
                     stream.close()
             except OSError:
                 pass
@@ -378,7 +386,9 @@ class _CLIClient(_BaseClient):
         t_out.start()
         t_err.start()
 
-        deadline = time.monotonic() + settings.cli_timeout
+        eff_timeout = max(30, int(timeout_seconds)) if timeout_seconds else int(settings.cli_timeout)
+        deadline = time.monotonic() + eff_timeout
+        timed_out = False
         try:
             while proc.poll() is None:
                 if self._is_cancelled():
@@ -386,11 +396,8 @@ class _CLIClient(_BaseClient):
                     raise Cancelled()
                 if time.monotonic() > deadline:
                     _terminate_proc(proc)
-                    raise LLMError(
-                        f"{self.label} 超过 {settings.cli_timeout} 秒未完成：可在“网页设置”或 .env 调大 CLI_TIMEOUT，"
-                        "或调小 MAX_DIRECT_CHARS 减少每次送入的原文（已保存断点，稍后可点“继续剖析”）",
-                        kind="timeout",
-                    )
+                    timed_out = True
+                    break
                 time.sleep(0.15)
         finally:
             t_out.join(timeout=2.0)
@@ -399,6 +406,21 @@ class _CLIClient(_BaseClient):
 
         stdout = b"".join(out_buf).decode("utf-8", errors="replace")
         stderr = b"".join(err_buf).decode("utf-8", errors="replace")
+        if timed_out:
+            detail_parts = []
+            if stderr.strip():
+                detail_parts.append(f"[stderr] {stderr.strip()[-1500:]}")
+            if stdout.strip():
+                detail_parts.append(f"[stdout] {stdout.strip()[-1000:]}")
+            exc = LLMError(
+                f"{self.label} 超过 {eff_timeout} 秒未完成：可在“网页设置”或 .env 调大 CLI_TIMEOUT，"
+                "或调小 MAX_DIRECT_CHARS 减少每次送入的原文（已保存断点，稍后可点“继续剖析”）",
+                kind="timeout",
+                detail="\n".join(detail_parts)[:3000] or None,
+            )
+            exc.partial_stdout = stdout  # type: ignore[attr-defined]
+            exc.partial_stderr = stderr  # type: ignore[attr-defined]
+            raise exc
         return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
     def _fail(self, proc: subprocess.CompletedProcess, detail: str = "") -> LLMError:
@@ -452,7 +474,7 @@ class _CLIClient(_BaseClient):
 
     def _run_transient(self, fn):
         """对瞬态故障（限流/过载/5xx/网络断流）做有限次指数退避重试；
-        对硬性错误（订阅额度耗尽/未登录/地区不支持/上下文超限/不支持 Schema）立刻抛出。"""
+        对硬性错误（订阅额度耗尽/未登录/地区不支持/上下文超限/不支持 Schema）或 CLI 内部已耗尽重试的丢弃响应立刻抛出。"""
         from .health import classify
 
         limit = max(1, min(self.max_attempts, self.cli_retry_attempts))
@@ -460,7 +482,10 @@ class _CLIClient(_BaseClient):
             try:
                 return fn()
             except LLMError as exc:
-                if isinstance(exc, (SessionExpiredError, ResumeUnsupportedError)):
+                if isinstance(exc, (SessionExpiredError, ResumeUnsupportedError, ProviderDiscardedError)):
+                    raise
+                combined = f"{exc} {getattr(exc, 'detail', '') or ''}"
+                if _is_non_retryable_exhausted_error(combined):
                     raise
                 kind = classify(exc)
                 if kind in _TRANSIENT_KINDS:
@@ -576,8 +601,79 @@ class SessionExpiredError(LLMError):
     """CLI 持久会话已过期或不存在，调用方可重建无损会话并自动续跑。"""
 
 
+class SessionCorruptedError(SessionExpiredError):
+    """续接的持久会话在服务端已进入异常/损坏状态（如上游连续丢弃响应并耗尽重试），调用方应抛弃旧会话并重建或自动分卷降级。"""
+
+
+class ProviderDiscardedError(LLMError):
+    """上游模型连续丢弃响应并耗尽内置重试（如 Antigravity Carbon/High 在长上下文下触发 unspecified provider stop reason）。"""
+
+
 class ResumeUnsupportedError(LLMError):
     """当前 CLI 版本不支持 --resume 会话续接，调用方可降级为单进程多行 stream-json 无损模式。"""
+
+
+def _is_provider_discarded_error(text: str) -> bool:
+    """识别 Antigravity/上游模型因未知停止原因连续丢弃响应并耗尽内置重试的错误特征。"""
+    low = (text or "").lower()
+    return any(k in low for k in (
+        "unspecified provider stop reason",
+        "response attempt was discarded",
+        "output retries exhausted",
+    ))
+
+
+def _is_non_retryable_exhausted_error(text: str) -> bool:
+    """判定 CLI 内部已耗尽多轮重试且明确不可重试，避免外层再放大 3 倍等待。"""
+    low = (text or "").lower()
+    return (
+        "output retries exhausted" in low
+        or "retries exhausted" in low
+        or ('"retryable":false' in low and "agent executor error" in low)
+    )
+
+
+def _parse_agy_partial_progress(stdout: str) -> tuple[str, int]:
+    """从 agy stream-json（即便因超时或批内中途失败而被截断）解析出已建立的 conversation_id 与前序成功轮数。"""
+    conv_id = ""
+    turn_results: list[dict] = []
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        ev_name = str(ev.get("event") or ev.get("type") or "")
+        if ev.get("conversation_id") and not conv_id:
+            conv_id = str(ev["conversation_id"])
+        if ev_name == "init" and isinstance(ev.get("init"), dict):
+            cid = ev["init"].get("conversation_id")
+            if cid and not conv_id:
+                conv_id = str(cid)
+        elif ev_name == "step_update" and isinstance(ev.get("step_update"), dict):
+            cid = ev["step_update"].get("conversation_id")
+            if cid and not conv_id:
+                conv_id = str(cid)
+        elif ev_name == "result":
+            r = ev.get("result")
+            r_dict = dict(r) if isinstance(r, dict) else dict(ev)
+            if r_dict.get("conversation_id") and not conv_id:
+                conv_id = str(r_dict["conversation_id"])
+            turn_results.append(r_dict)
+    succeeded = 0
+    for r in turn_results:
+        st = str(r.get("status") or "").strip().upper()
+        if r.get("error") or r.get("is_error") or (st and st != "SUCCESS"):
+            break
+        if st == "SUCCESS" or r.get("response") or r.get("structured_output"):
+            succeeded += 1
+        else:
+            break
+    return conv_id, succeeded
 
 
 # ---------------------------------------------------------------- Claude Code
@@ -1286,7 +1382,7 @@ class AgyCLIClient(_CLIClient):
                 total_p = len(parts)
                 for i, p in enumerate(parts, 1):
                     msgs.append(
-                        f"{NO_TOOLS_TOP}\n下面先发送本轮任务所需的前序材料（第 {i}/{total_p} 部分）。"
+                        f"{NO_TOOLS_INGEST_TOP}\n下面先发送本轮任务所需的前序材料（第 {i}/{total_p} 部分）。"
                         f"请完整记入上下文，不要总结、不要分析、不要调用工具，仅回复 OK。\n\n"
                         f"<context_part index=\"{i}\" of=\"{total_p}\">\n{p}\n</context_part>"
                     )
@@ -1298,7 +1394,7 @@ class AgyCLIClient(_CLIClient):
             core_parts = self._pack_for_ndjson(core, overhead_bytes=2_600)
             for i, p in enumerate(core_parts[:-1], 1):
                 msgs.append(
-                    f"{NO_TOOLS_TOP}\n继续发送任务内容（第 {i}/{len(core_parts)} 部分），请完整记住仅回复 OK：\n\n{p}"
+                    f"{NO_TOOLS_INGEST_TOP}\n继续发送任务内容（第 {i}/{len(core_parts)} 部分），请完整记住仅回复 OK：\n\n{p}"
                 )
             msgs.append(f"{NO_TOOLS_TOP}\n\n<task>\n{core_parts[-1]}\n</task>\n\n{NO_TOOLS_NOTE}")
             return msgs
@@ -1309,7 +1405,7 @@ class AgyCLIClient(_CLIClient):
 
         # 路线 B1：单进程多行 stream-json 无损发送（整书原文 + 完整前序 + 完整任务指令，绝不压缩削足适履）
         msgs = []
-        sys_block = f"<system_instructions>\n{NO_TOOLS_TOP}\n\n{system}\n</system_instructions>" if system else NO_TOOLS_TOP
+        sys_block = f"<system_instructions>\n{NO_TOOLS_INGEST_TOP}\n\n{system}\n</system_instructions>" if system else NO_TOOLS_INGEST_TOP
         if document:
             doc_parts = self._pack_for_ndjson(document, overhead_bytes=self._ndjson_bytes(sys_block) + 2_600)
             total_d = len(doc_parts)
@@ -1318,7 +1414,7 @@ class AgyCLIClient(_CLIClient):
                     f"{sys_block}\n\n以下是本次分析的完整原文档（共 {total_d} 段，分段无损发送）。"
                     f"每收到一段请完整记入上下文，不要总结、不要分析、不要调用任何工具，仅回复 OK。\n\n"
                     if i == 1 else
-                    f"{NO_TOOLS_TOP}\n继续接收原文档第 {i}/{total_d} 段（请完整记住，不要总结、不要调用工具，仅回复 OK）：\n\n"
+                    f"{NO_TOOLS_INGEST_TOP}\n继续接收原文档第 {i}/{total_d} 段（请完整记住，不要总结、不要调用工具，仅回复 OK）：\n\n"
                 )
                 msgs.append(f"{lead}<document_part index=\"{i}\" of=\"{total_d}\">\n{part}\n</document_part>")
         else:
@@ -1336,7 +1432,7 @@ class AgyCLIClient(_CLIClient):
             total_c = len(ctx_parts)
             for i, part in enumerate(ctx_parts, 1):
                 msgs.append(
-                    f"{NO_TOOLS_TOP}\n下面发送完整前序分析材料（第 {i}/{total_c} 部分）。"
+                    f"{NO_TOOLS_INGEST_TOP}\n下面发送完整前序分析材料（第 {i}/{total_c} 部分）。"
                     f"请完整记入上下文，不要总结、不要分析、不要调用工具，仅回复 OK。\n\n"
                     f"<context_part index=\"{i}\" of=\"{total_c}\">\n{part}\n</context_part>"
                 )
@@ -1349,7 +1445,7 @@ class AgyCLIClient(_CLIClient):
                 return msgs
             core_parts = self._pack_for_ndjson(core, overhead_bytes=2_600)
             for i, part in enumerate(core_parts[:-1], 1):
-                msgs.append(f"{NO_TOOLS_TOP}\n继续发送任务指令（第 {i}/{len(core_parts)} 部分），请记住并仅回复 OK：\n\n{part}")
+                msgs.append(f"{NO_TOOLS_INGEST_TOP}\n继续发送任务指令（第 {i}/{len(core_parts)} 部分），请记住并仅回复 OK：\n\n{part}")
             msgs.append(f"{NO_TOOLS_TOP}\n\n<task>\n{core_parts[-1]}\n</task>\n\n{NO_TOOLS_NOTE}")
             return msgs
 
@@ -1362,7 +1458,7 @@ class AgyCLIClient(_CLIClient):
             return msgs
         t_parts = self._pack_for_ndjson(task, overhead_bytes=2_600)
         for i, part in enumerate(t_parts[:-1], 1):
-            msgs.append(f"{NO_TOOLS_TOP}\n分段发送任务（第 {i}/{len(t_parts)} 部分），请记住并仅回复 OK：\n\n{part}")
+            msgs.append(f"{NO_TOOLS_INGEST_TOP}\n分段发送任务（第 {i}/{len(t_parts)} 部分），请记住并仅回复 OK：\n\n{part}")
         msgs.append(f"{NO_TOOLS_TOP}\n\n<task>\n{t_parts[-1]}\n</task>\n\n{NO_TOOLS_NOTE}")
         return msgs
 
@@ -1373,6 +1469,7 @@ class AgyCLIClient(_CLIClient):
         *,
         resume_id: str = "",
         effort: str | None = None,
+        timeout_seconds: int | None = None,
     ) -> dict:
         use_effort = effort if (effort and self.effort_supported) else None
         extra_args = _strip_effort_flag(self.extra) if use_effort else list(self.extra)
@@ -1395,13 +1492,15 @@ class AgyCLIClient(_CLIClient):
         stdin_bytes = sum(line_sizes)
         total_chars = sum(len(m) for m in messages)
 
-        proc = self._run(args, stdin_text)
+        proc = self._run(args, stdin_text, timeout_seconds=timeout_seconds)
 
         # 若旧版 agy 不支持 --effort，或所选模型（如固定档位 / Orchestrator / 档位冲突）拒绝 --effort 覆盖，自动关闭并重试一次
         if use_effort and proc.returncode != 0:
             if _is_effort_unsupported_error((proc.stderr or "") + "\n" + (proc.stdout or "")):
                 self.effort_supported = False
-                return self._invoke_messages(messages, schema, resume_id=resume_id, effort=None)
+                return self._invoke_messages(
+                    messages, schema, resume_id=resume_id, effort=None, timeout_seconds=timeout_seconds,
+                )
 
         turn_results: list[dict] = []
         turn_stream_texts: list[str] = []
@@ -1456,14 +1555,36 @@ class AgyCLIClient(_CLIClient):
                         conv_id = str(cid)
                 if ev_name == "step_update":
                     su = ev.get("step_update")
-                    if isinstance(su, dict) and str(su.get("step_type") or "").lower() == "tool":
-                        if str(su.get("state") or "").upper() in ("ERROR", "DENIED", "CANCELLED"):
-                            tname = str(su.get("tool_name") or (su.get("tool_info") or {}).get("name") or "tool")
-                            if tname and tname not in denied_tools:
-                                denied_tools.append(tname)
+                    if isinstance(su, dict):
+                        cid = su.get("conversation_id")
+                        if cid and not conv_id:
+                            conv_id = str(cid)
+                        if str(su.get("step_type") or "").lower() == "tool":
+                            if str(su.get("state") or "").upper() in ("ERROR", "DENIED", "CANCELLED"):
+                                tname = str(su.get("tool_name") or (su.get("tool_info") or {}).get("name") or "tool")
+                                if tname and tname not in denied_tools:
+                                    denied_tools.append(tname)
                 delta = _agy_delta_text(ev)
                 if delta:
                     cur_deltas.append(delta)
+
+        # 统计本批中前序已经成功落盘的轮数，确保中途失败绝不丢失已提交进度、绝不重复灌入
+        succeeded_leading_turns = 0
+        failed_turn: dict | None = None
+        for r in turn_results:
+            st = str(r.get("status") or "").strip().upper()
+            if r.get("error") or r.get("is_error") or (st and st != "SUCCESS"):
+                failed_turn = r
+                break
+            if st == "SUCCESS" or r.get("response") or r.get("structured_output"):
+                succeeded_leading_turns += 1
+
+        eff_conv_id = conv_id or resume_id
+
+        def _attach_progress(err_obj: LLMError) -> LLMError:
+            err_obj.partial_conv_id = eff_conv_id  # type: ignore[attr-defined]
+            err_obj.completed_turns = succeeded_leading_turns  # type: ignore[attr-defined]
+            return err_obj
 
         # 探测 --resume 不支持或会话已过期（剥离路径并排除 --json-schema 校验报错，防止 cli_sessions 目录名误判）
         combined_err = (proc.stderr or "") + " " + " ".join(stream_errors)
@@ -1472,23 +1593,15 @@ class AgyCLIClient(_CLIClient):
             if (any(k in combined_clean_low for k in ("resume", "conversation"))
                     and any(k in combined_clean_low for k in ("unknown flag", "unrecognized", "unexpected argument", "unknown option"))):
                 self.resume_supported = False
-                raise ResumeUnsupportedError(
+                raise _attach_progress(ResumeUnsupportedError(
                     f"{self.label} 不支持 --resume 参数：{(proc.stderr or '').strip()[:500]}",
                     detail=(proc.stderr or "")[:2000],
-                )
+                ))
             if _is_session_expired_error(combined_err):
-                raise SessionExpiredError(
+                raise _attach_progress(SessionExpiredError(
                     f"{self.label} 会话（{resume_id[:12]}）已过期或不可用：{(proc.stderr or '').strip()[:500]}",
                     detail=(proc.stderr or "")[:2000],
-                )
-
-        # 多轮时若中途某一轮失败，优先定位该失败轮；否则取最终轮结果（避免被前几轮的 OK 污染）
-        failed_turn: dict | None = None
-        for r in turn_results:
-            st = str(r.get("status") or "").strip().upper()
-            if r.get("error") or r.get("is_error") or (st and st != "SUCCESS"):
-                failed_turn = r
-                break
+                ))
 
         result: dict | None = None
         stream_joined = ""
@@ -1520,7 +1633,12 @@ class AgyCLIClient(_CLIClient):
             if proc.returncode == 0 and stream_joined and not stream_errors:
                 result = {"status": "SUCCESS", "response": stream_joined}
             else:
-                raise self._fail(proc, "；".join(stream_errors) or "未收到 result 事件")
+                err_text = "；".join(stream_errors) or "未收到 result 事件"
+                base_err = self._fail(proc, err_text)
+                if _is_provider_discarded_error(err_text + "\n" + (proc.stderr or "")):
+                    cls = SessionCorruptedError if resume_id else ProviderDiscardedError
+                    raise _attach_progress(cls(str(base_err), kind="server_error", detail=base_err.detail))
+                raise _attach_progress(base_err)
         u = result.get("usage") or {}
         in_tok = int(u.get("input_tokens") or 0)
         out_tok = int(u.get("output_tokens") or 0)
@@ -1533,15 +1651,21 @@ class AgyCLIClient(_CLIClient):
             err_msg = str(result.get("error") or "；".join(stream_errors) or raw_status or "")
             if use_effort and _is_effort_unsupported_error(err_msg + "\n" + (proc.stderr or "")):
                 self.effort_supported = False
-                return self._invoke_messages(messages, schema, resume_id=resume_id, effort=None)
+                return self._invoke_messages(
+                    messages, schema, resume_id=resume_id, effort=None, timeout_seconds=timeout_seconds,
+                )
             if resume_id and _is_session_expired_error(err_msg):
-                raise SessionExpiredError(f"{self.label} 会话已过期：{err_msg[:500]}", detail=err_msg[:2000])
-            raise self._fail(proc, err_msg)
+                raise _attach_progress(SessionExpiredError(f"{self.label} 会话已过期：{err_msg[:500]}", detail=err_msg[:2000]))
+            base_err = self._fail(proc, err_msg)
+            if _is_provider_discarded_error(err_msg + "\n" + (proc.stderr or "")):
+                cls = SessionCorruptedError if resume_id else ProviderDiscardedError
+                raise _attach_progress(cls(str(base_err), kind="server_error", detail=base_err.detail))
+            raise _attach_progress(base_err)
         if len(messages) > 1 and len(turn_results) < len(messages):
-            raise self._fail(
+            raise _attach_progress(self._fail(
                 proc,
                 f"多轮流式传输提前终止（仅完成 {len(turn_results)}/{len(messages)} 轮）",
-            )
+            ))
         if stop_reason in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION", "REFUSAL"):
             raise LLMError(
                 f"{self.label} 拒绝处理该内容（stop_reason={stop_reason}）。",
@@ -1669,7 +1793,8 @@ class AgyCLIClient(_CLIClient):
         batch_size: int = 3,
         on_batch_done: Callable[[str, int], None] | None = None,
     ) -> str:
-        """路线 B2：按批次将全书原文无损灌入同一 agy 持久会话（--effort low 仅回复 OK），每批完成后回调持久化断点。"""
+        """路线 B2：按批次将全书原文无损灌入同一 agy 持久会话（--effort low 仅回复 OK），每批完成后回调持久化断点。
+        若批内中途失败或超时，自动解析已成功落盘的前序段数并立即持久化，防止续跑时重复灌入导致会话膨胀。"""
         total = len(segments)
         conv_id = (conversation_id or "").strip()
         idx = max(0, int(start_index))
@@ -1683,28 +1808,52 @@ class AgyCLIClient(_CLIClient):
                 seg_no = pos + 1
                 seg = segments[pos]
                 tail_hint = (
-                    "\n</document>\n（全文已全部发送完毕，请完整保留在上下文中，仅回复 OK 等待后续各阶剖析指令。）"
+                    "\n</document>\n（全文已全部发送完毕，请完整保留在上下文中，不要开始分析或输出 JSON，仅回复 OK 等待后续各阶剖析指令。）"
                     if seg_no == total else ""
                 )
                 if seg_no == 1 and not conv_id:
                     batch_msgs.append(
-                        f"<system_instructions>\n{NO_TOOLS_TOP}\n\n{system}\n</system_instructions>\n\n"
+                        f"<system_instructions>\n{NO_TOOLS_INGEST_TOP}\n\n{system}\n</system_instructions>\n\n"
                         f"以下是即将进行五阶反身剖析的完整原文档（共 {total} 段，按顺序无损发送）。\n"
                         f"{doc_header}"
-                        f"【分段接收规则】每收到一段原文后，请完整记入上下文，不要总结、不要分析、不要调用任何工具，仅回复 OK。\n\n"
-                        f"<document_part index=\"1\" of=\"{total}\">\n{seg}\n</document_part>{tail_hint}\n\n{NO_TOOLS_NOTE}"
+                        f"【分段接收规则】每收到一段原文后，请完整记入上下文，不要总结、不要分析、不要调用任何工具、不要输出 JSON，仅回复 OK。\n\n"
+                        f"<document_part index=\"1\" of=\"{total}\">\n{seg}\n</document_part>{tail_hint}\n\n"
+                        f"【再次强调】当前仅为原文分段接收阶段，严禁调用任何工具，也不要输出 JSON，请仅回复 OK。"
                     )
                 else:
                     batch_msgs.append(
-                        f"{NO_TOOLS_TOP}\n继续接收《{doc_title}》第 {seg_no}/{total} 段原文"
-                        f"（请完整记入上下文，不要总结、不要分析、不要调用工具，仅回复 OK）：\n\n"
+                        f"{NO_TOOLS_INGEST_TOP}\n继续接收《{doc_title}》第 {seg_no}/{total} 段原文"
+                        f"（请完整记入上下文，不要总结、不要分析、不要调用工具、不要输出 JSON，仅回复 OK）：\n\n"
                         f"<document_part index=\"{seg_no}\" of=\"{total}\">\n{seg}\n</document_part>{tail_hint}"
                     )
-            self._run_transient(
-                lambda _msgs=batch_msgs, _cid=conv_id: self._invoke_messages(
-                    _msgs, schema=None, resume_id=_cid, effort="low",
+            # 灌书轮只需回复 OK：单批限时最多 300s（1 段）~ 720s（3 段），避免 Carbon/上游卡死白等 30 分钟
+            batch_timeout = min(int(settings.cli_timeout), max(300, 240 * len(batch_msgs)))
+            try:
+                self._run_transient(
+                    lambda _msgs=batch_msgs, _cid=conv_id, _to=batch_timeout: self._invoke_messages(
+                        _msgs, schema=None, resume_id=_cid, effort="low", timeout_seconds=_to,
+                    )
                 )
-            )
+            except LLMError as exc:
+                # 若批内前几段其实已经在服务端成功提交（如第 3/3 段超时或报错），立即保存已完成段数，绝不重复灌入
+                partial_cid = str(getattr(exc, "partial_conv_id", "") or "")
+                done_in_batch = int(getattr(exc, "completed_turns", 0) or 0)
+                if done_in_batch <= 0 and getattr(exc, "partial_stdout", ""):
+                    p_cid2, p_done2 = _parse_agy_partial_progress(getattr(exc, "partial_stdout", ""))
+                    if p_cid2 and not partial_cid:
+                        partial_cid = p_cid2
+                    done_in_batch = p_done2
+                eff_cid = partial_cid or self.last_conversation_id or conv_id
+                if done_in_batch > 0 and eff_cid:
+                    conv_id = eff_cid
+                    idx = min(end, idx + done_in_batch)
+                    if on_batch_done:
+                        on_batch_done(conv_id, idx)
+                if getattr(exc, "kind", "") == "timeout" and eff_cid:
+                    # 被中断的超时轮次可能在服务端已落盘一半，标记会话状态不明确以便下次续跑自动重建干净会话
+                    exc.session_ambiguous = True  # type: ignore[attr-defined]
+                    exc.partial_conv_id = eff_cid  # type: ignore[attr-defined]
+                raise
             new_cid = self.last_conversation_id or conv_id
             if not new_cid:
                 raise ResumeUnsupportedError(

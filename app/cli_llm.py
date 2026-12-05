@@ -1971,8 +1971,8 @@ class GeminiAPICLIClient(_CLIClient):
         # 本程序 .env 里的 GEMINI_MODEL / GEMINI_THINKING_LEVEL / GEMINI_BASE_URL / GEMINI_*CLI_* 不在其中，
         # 所以原样继承不会互相干扰。model 等请求参数只从请求体读取。
         env = super()._env()
-        if settings.gemini_api_key and not env.get("GEMINI_API_KEY"):
-            # .env 里用 GOOGLE_API_KEY 配的也算数，但 gemini-api 只认 GEMINI_ 前缀
+        if settings.gemini_api_key:
+            # 以运行配置中的 GEMINI_API_KEY 为准（兼容 .env、GOOGLE_API_KEY 与网页只写密钥弹窗覆盖）
             env["GEMINI_API_KEY"] = settings.gemini_api_key
         return env
 

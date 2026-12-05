@@ -1368,7 +1368,7 @@ def _readonly_settings() -> dict:
 
 
 def _settings_payload() -> dict:
-    return {**runtime.describe(settings), "readonly": _readonly_settings()}
+    return {**runtime.describe(settings), "readonly": _readonly_settings(), "secrets": runtime.describe_secrets(settings)}
 
 
 @app.get("/api/admin/settings")
@@ -1392,6 +1392,32 @@ def admin_settings_update(request: Request, req: SettingsUpdate) -> dict:
     if changed:
         print(f"[settings] {user} 修改了：{', '.join(changed)}", flush=True)
     return {**_settings_payload(), "changed": changed}
+
+
+class GeminiKeyUpdate(BaseModel):
+    api_key: str | None = None
+    verify: bool = True
+
+
+@app.put("/api/admin/secrets/gemini-api-key")
+async def admin_update_gemini_api_key(request: Request, req: GeminiKeyUpdate) -> dict:
+    """管理员弹窗配置/清除 GEMINI_API_KEY：写入 <DATA_DIR>/secrets.json（0600），立即生效、无需重启，永不回传明文。"""
+    from .media import verify_gemini_api_key
+
+    user = request.state.auth.get("user") or "local"
+    try:
+        sec = runtime.update_secret(settings, "GEMINI_API_KEY", req.api_key, user)
+    except runtime.SettingsError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+    action = "更新了" if (req.api_key and req.api_key.strip()) else "清除了网页覆盖的"
+    print(f"[secrets] {user} {action} GEMINI_API_KEY（当前状态：{'已设置' if sec['set'] else '未设置'}，来源：{sec['source']}）", flush=True)
+
+    verification = None
+    if req.api_key and req.api_key.strip() and req.verify:
+        verification = await run_in_threadpool(verify_gemini_api_key, settings.gemini_api_key)
+
+    return {**_settings_payload(), "secret": sec, "verification": verification}
 
 
 app.mount("/static", StaticFiles(directory=Path(STATIC)), name="static")

@@ -2986,18 +2986,27 @@ function settingRow(f) {
   </div>`;
 }
 
-function readonlyHTML(ro) {
+function readonlyHTML(ro, secrets = {}) {
   const row = (k, v) => `<tr><th>${k}</th><td>${v}</td></tr>`;
   const code = (s) => `<code>${esc(s)}</code>`;
   const src = ro.sources || {};
   const mb = (n) => `${((Number(n) || 0) / 1024 / 1024).toFixed(1)} MB`;
-  return `<details class="set-ro">
-    <summary>只能在服务器 .env 中修改的项（只读）</summary>
-    <p class="muted">以下各项出于安全考虑不在网页上开放：API 密钥一旦可在网页修改，管理员登录被盗就可能被替换或套取；接口地址改成别人的服务器，密钥会随请求一起发过去；
-      CLI 路径与参数等于在服务器上执行命令；数据目录、签名密钥、账号、Cookie / 代理、上传上限、并发数属于部署层面，需要与 Nginx / systemd 配合并重启服务。
-      修改方法：服务器上编辑程序目录下的 <code>.env</code>（一键安装时为 <code>/opt/reflexive-reader/.env</code>），然后 <code>sudo systemctl restart reflexive-reader</code>。</p>
+  const apiKeyLine = (k) => {
+    if (k.key === "GEMINI_API_KEY") {
+      const sec = secrets?.GEMINI_API_KEY || {};
+      const srcTxt = sec.source === "web" ? "网页弹窗" : (sec.source === "env" ? ".env" : "");
+      const badge = k.set
+        ? `<b class="ok-text">已设置</b>${srcTxt || sec.masked ? ` <span class="muted">（${[srcTxt, sec.masked].filter(Boolean).map(esc).join(" · ")}）</span>` : ""}`
+        : `<span class="muted">未设置</span>`;
+      return `${code(k.key)} ${badge} <button class="btn ghost small" type="button" data-cfg-secret="GEMINI_API_KEY" style="margin-left:8px;padding:2px 10px;font-size:12px">${k.set ? "修改 / 验证密钥…" : "弹窗配置密钥…"}</button>`;
+    }
+    return `${code(k.key)} ${k.set ? "<b class=\"ok-text\">已设置</b>" : "<span class=\"muted\">未设置</span>"}`;
+  };
+  return `<details class="set-ro" open>
+    <summary>服务器 .env 与 API 密钥状态</summary>
+    <p class="muted">除 <code>GEMINI_API_KEY</code> 支持管理员在下方弹窗中以“只写脱敏”方式热更新外（保存在数据目录 <code>secrets.json</code>、权限 <code>600</code>，<b>保存后立即生效、无需重启</b>，且永不回传明文），其余密钥、接口地址、CLI 路径及部署级参数仍在服务器 <code>/opt/reflexive-reader/.env</code> 中维护并重启生效。</p>
     <table class="ro-table"><tbody>
-      ${row("API 密钥", ro.api_keys.map((k) => `${code(k.key)} ${k.set ? "<b class=\"ok-text\">已设置</b>" : "<span class=\"muted\">未设置</span>"}`).join("<br>"))}
+      ${row("API 密钥", ro.api_keys.map(apiKeyLine).join("<br>"))}
       ${row("接口地址", Object.entries(ro.base_urls).map(([k, v]) => `${code(k)} ${esc(v)}`).join("<br>") + `<br>${code("OPENAI_API_MODE")} ${esc(ro.openai_api_mode)}`)}
       ${row("命令行工具（CLI）", ro.clis.map((c) => `${code(c.provider)} 路径 ${code(c.path)}${c.args ? "（有追加参数）" : ""} → ${c.error ? `<span class="err-text">${esc(c.error)}</span>` : `<span class="ok-text">${esc(c.resolved || "可用")}</span>`}`).join("<br>")
         + `<br>${code("CLI_KEEP_API_KEYS")} ${ro.cli_keep_api_keys ? "1（订阅 CLI 也会用 API 密钥计费）" : "0（订阅 CLI 只用订阅登录）"}；gemini_api_cli 不受此项影响，始终用 GEMINI_API_KEY`)}
@@ -3009,19 +3018,133 @@ function readonlyHTML(ro) {
   </details>`;
 }
 
+function openGeminiKeyDialog() {
+  const dlg = $("#secret-dlg");
+  const body = $("#secret-dlg-body");
+  if (!dlg || !body) return;
+  const sec = S.settings?.secrets?.GEMINI_API_KEY || {};
+  const statusLine = sec.set
+    ? `当前状态：<b class="ok-text">已设置</b>（来源：${sec.source === "web" ? "网页弹窗" : ".env"}${sec.masked ? ` · <code>${esc(sec.masked)}</code>` : ""}）`
+    : `当前状态：<span class="muted">未设置</span>`;
+  body.innerHTML = `<form id="secret-key-form" autocomplete="off">
+    <p class="muted" style="font-size:12.5px;line-height:1.55;margin:0 0 10px">
+      用于 <b>YouTube 原生视频理解转写</b>、<b>播客/音视频文件转写</b> 与 Gemini API 调用。
+      密钥将以 <code>600</code> 权限写入服务器数据目录 <code>secrets.json</code>，<b>保存后立即生效、无需重启</b>，升级程序不丢失；接口永不回传明文；不影响 <code>agy_cli</code>（如 carbon-high）的订阅额度。
+    </p>
+    <div style="font-size:12.5px;margin-bottom:10px">${statusLine}</div>
+    <div class="field">
+      <label for="secret-key-input"><span>新的 GEMINI_API_KEY</span></label>
+      <input type="password" id="secret-key-input" placeholder="粘贴 Google AI Studio 密钥（如 AIzaSy…）" autocomplete="new-password" spellcheck="false" required>
+    </div>
+    <label class="chk" style="margin:6px 0"><input type="checkbox" id="secret-key-show"> 显示密钥明文</label>
+    <label class="chk" style="margin:6px 0 10px"><input type="checkbox" id="secret-key-verify" checked> 保存后立即向 Google Gemini 接口测试连通性与权限</label>
+    <div id="secret-dlg-msg"></div>
+    <div class="dlg-actions" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:12px">
+      <div>${sec.source === "web" ? `<button class="btn ghost small" type="button" id="secret-key-clear" title="清除网页保存的覆盖密钥，恢复为 .env 中的取值">清除网页密钥</button>` : ""}</div>
+      <div style="display:flex;gap:8px">
+        <button class="btn ghost small" type="button" id="secret-key-cancel">取消</button>
+        <button class="btn small" type="submit" id="secret-key-save">保存并立即生效</button>
+      </div>
+    </div>
+  </form>`;
+
+  const input = $("#secret-key-input");
+  const showChk = $("#secret-key-show");
+  const verifyChk = $("#secret-key-verify");
+  const msgEl = $("#secret-dlg-msg");
+  const saveBtn = $("#secret-key-save");
+  const clearBtn = $("#secret-key-clear");
+  const setMsg = (txt, err = false, ok = false) => {
+    msgEl.innerHTML = txt ? `<div class="notice ${err ? "err" : ""}" style="${ok ? "border-color:#2e7d32;background:#f1f8f2;color:#1b5e20" : ""}">${esc(txt)}</div>` : "";
+  };
+
+  showChk.addEventListener("change", () => { input.type = showChk.checked ? "text" : "password"; });
+  $("#secret-key-cancel").addEventListener("click", () => dlg.close());
+
+  async function refreshAfterSecret(res) {
+    S.settings = res;
+    renderSettings();
+    try {
+      S.config = await api("/api/config");
+      renderProviderSelect();
+    } catch { /* ignore */ }
+  }
+
+  if (clearBtn) {
+    clearBtn.addEventListener("click", async () => {
+      clearBtn.disabled = true; saveBtn.disabled = true;
+      setMsg("正在清除网页覆盖密钥…");
+      try {
+        const res = await api("/api/admin/secrets/gemini-api-key", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ api_key: null, verify: false }),
+        });
+        await refreshAfterSecret(res);
+        dlg.close();
+        toast("已清除网页覆盖的 GEMINI_API_KEY（已恢复为 .env 状态），立即生效。");
+      } catch (err) {
+        setMsg(`操作失败：${err.message}`, true);
+        clearBtn.disabled = false; saveBtn.disabled = false;
+      }
+    });
+  }
+
+  $("#secret-key-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const raw = input.value.trim();
+    if (!raw) { setMsg("请粘贴有效的 GEMINI_API_KEY。", true); return; }
+    saveBtn.disabled = true;
+    if (clearBtn) clearBtn.disabled = true;
+    saveBtn.textContent = verifyChk.checked ? "保存并验证中…" : "保存中…";
+    setMsg(verifyChk.checked ? "正在保存密钥并向 Google Gemini 实测权限…" : "正在保存密钥…");
+    try {
+      const res = await api("/api/admin/secrets/gemini-api-key", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ api_key: raw, verify: verifyChk.checked }),
+      });
+      await refreshAfterSecret(res);
+      const v = res.verification;
+      if (v && !v.ok) {
+        setMsg(`密钥已保存并热生效（${res.secret?.masked || "已脱敏"}），但连通性实测未通过：${v.detail}`, true);
+        saveBtn.disabled = false;
+        if (clearBtn) clearBtn.disabled = false;
+        saveBtn.textContent = "重新保存并验证";
+        return;
+      }
+      dlg.close();
+      toast(v?.ok ? `GEMINI_API_KEY 已保存并验证通过（${v.model}），立即生效、无需重启！` : "GEMINI_API_KEY 已保存，立即生效、无需重启！");
+    } catch (err) {
+      setMsg(`保存失败：${err.message}`, true);
+      saveBtn.disabled = false;
+      if (clearBtn) clearBtn.disabled = false;
+      saveBtn.textContent = "保存并立即生效";
+    }
+  });
+
+  dlg.showModal();
+  setTimeout(() => input.focus(), 30);
+}
+
 function renderSettings() {
   const d = S.settings;
   const dls = Object.entries(d.model_choices || {}).map(([p, ms]) => `<datalist id="dl-set-${esc(p)}">${ms.map((m) => `<option value="${esc(m)}">`).join("")}</datalist>`).join("");
+  const gsec = d.secrets?.GEMINI_API_KEY || {};
   $("#main").innerHTML = `<section class="settings">
     <header class="lib-head">
       <div><div class="kicker">管理员</div><h1 class="rep-title">网页设置</h1></div>
-      <div class="toolbar"><button class="btn small" id="set-save" type="button" disabled>保存</button><button class="btn ghost small" id="set-reset" type="button" disabled>撤销修改</button></div>
+      <div class="toolbar">
+        <button class="btn ghost small" id="cfg-gemini-key-top" type="button" data-cfg-secret="GEMINI_API_KEY">🔑 ${gsec.set ? "修改 GEMINI_API_KEY" : "配置 GEMINI_API_KEY"}</button>
+        <button class="btn small" id="set-save" type="button" disabled>保存</button>
+        <button class="btn ghost small" id="set-reset" type="button" disabled>撤销修改</button>
+      </div>
     </header>
     <p class="muted set-intro">这里的修改保存在数据目录的 <code>settings.json</code>，<b>立即生效、无需重启</b>（对之后新开始的剖析生效，正在运行的不受影响），升级程序不会丢失。
       网页上改过的项优先于 .env；点“恢复”即回到 .env / 默认值。${d.updated_at ? `上次修改：${esc(fmtTime(d.updated_at))}${d.updated_by ? `（${esc(d.updated_by)}）` : ""}。` : ""}</p>
     <div class="notice set-msg hidden" id="set-msg" role="status"></div>
     ${d.groups.map((g) => `<section class="set-group"><h3>${esc(g.name)}</h3>${g.fields.map(settingRow).join("")}</section>`).join("")}
-    ${readonlyHTML(d.readonly)}
+    ${readonlyHTML(d.readonly, d.secrets)}
     ${dls}
   </section>`;
 }
@@ -3099,6 +3222,8 @@ document.addEventListener("click", async (e) => {
   if (e.target.id === "logout-btn") { doLogout(); return; }
   if (e.target.id === "set-save") { const ch = settingsChanges(); if (Object.keys(ch).length) await saveSettings(ch); return; }
   if (e.target.id === "set-reset") { renderSettings(); return; }
+  const cs = e.target.closest("[data-cfg-secret]");
+  if (cs && cs.dataset.cfgSecret === "GEMINI_API_KEY") { openGeminiKeyDialog(); return; }
   const sr = e.target.closest("[data-set-revert]");
   if (sr) { await saveSettings({ [sr.dataset.setRevert]: null }); return; }
   if (e.target.closest("[data-login-cancel]")) { $("#login-dlg").close(); return; }

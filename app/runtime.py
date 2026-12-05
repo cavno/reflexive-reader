@@ -28,8 +28,15 @@ _lock = threading.RLock()
 _BASE: dict[str, object] = {}      # 启动时来自 .env / 默认值的取值，用于“恢复 .env 值”
 _OVERRIDES: dict[str, object] = {}  # 当前生效的网页设置
 _META: dict[str, object] = {}
-# 允许通过管理员弹窗配置、保存后立即生效的只写密钥（绝不出现在 settings.json 或任何接口明文响应中）
-SECRET_KEYS: dict[str, str] = {"GEMINI_API_KEY": "gemini_api_key"}
+# 允许通过管理员弹窗配置、保存后立即生效的只写密钥（绝不出现在 settings.json 或任何接口明文响应中；
+# 同时接口地址 *_BASE_URL 保持 .env 只读，彻底杜绝通过改写上游地址套取已有密钥的隐患）
+SECRET_KEYS: dict[str, str] = {
+    "GEMINI_API_KEY": "gemini_api_key",
+    "OPENAI_API_KEY": "openai_api_key",
+    "ANTHROPIC_API_KEY": "anthropic_api_key",
+    "OPENROUTER_API_KEY": "openrouter_api_key",
+    "ASR_API_KEY": "asr_api_key",
+}
 _SECRET_BASE: dict[str, str] = {}
 _SECRET_OVERRIDES: dict[str, str] = {}
 _SECRET_META: dict[str, dict] = {}
@@ -132,6 +139,15 @@ FIELDS: list[Field] = [
           "长访谈视频或播客转写耗时较长，默认 600 秒。", 30, 1800),
     Field("ASR_MODEL", "asr_model", "model", G_RUN, "备用语音转写模型（OpenAI 兼容 ASR）",
           "未配置 Gemini 时使用 OPENAI_API_KEY 或 ASR_API_KEY 调用的转写模型（默认 whisper-1 / gpt-4o-mini-transcribe）。", cli=True),
+    Field("OPENAI_API_MODE", "openai_api_mode", "choice", G_RUN, "OpenAI 接口形态",
+          "auto = 官方地址自动用 Responses API、第三方兼容接口用 Chat Completions；也可手动固定。",
+          choices=("auto", "responses", "chat")),
+    Field("CLI_KEEP_API_KEYS", "cli_keep_api_keys", "bool", G_RUN, "订阅 CLI 子进程保留 API 密钥",
+          "默认关闭（确保 claude_cli / codex_cli / agy_cli 走付费订阅登录而非 API 计费）；gemini_api_cli 不受此项影响。"),
+    Field("MAX_UPLOAD_MB", "max_upload_mb", "int", G_RUN, "单文件上传上限（MB）",
+          "对新建剖析上传生效（10~500 MB）；如前面有 Nginx 反代需确保 client_max_body_size 不低于此值。", 10, 500),
+    Field("MAX_IMPORT_MB", "max_import_mb", "int", G_RUN, "资料库备份导入上限（MB）",
+          "对资料库 ZIP / JSON 批量导入生效（50~2048 MB）。", 50, 2048),
     Field("PUBLIC_ACCESS", "public_access", "bool", G_GUEST, "允许访客浏览",
           "关闭 = 整站私有，未登录只能看到登录页。"),
     Field("PUBLIC_SOURCE_TEXT", "public_source_text", "bool", G_GUEST, "向访客公开原文", "原文标签页、导出时附带原文。"),

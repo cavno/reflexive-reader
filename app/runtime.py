@@ -22,11 +22,17 @@ from pathlib import Path
 
 from .config import CLI_PROVIDERS, MODEL_CHOICES, MODELS_ENV, PROVIDERS, _normalize_provider, discover_agy_models
 
-PATH: Path | None = None  # 测试可替换；默认 <DATA_DIR>/settings.json
+PATH: Path | None = None          # 测试可替换；默认 <DATA_DIR>/settings.json
+SECRETS_PATH: Path | None = None  # 测试可替换；默认 <DATA_DIR>/secrets.json（权限 600，仅写不回传明文）
 _lock = threading.RLock()
 _BASE: dict[str, object] = {}      # 启动时来自 .env / 默认值的取值，用于“恢复 .env 值”
 _OVERRIDES: dict[str, object] = {}  # 当前生效的网页设置
 _META: dict[str, object] = {}
+# 允许通过管理员弹窗配置、保存后立即生效的只写密钥（绝不出现在 settings.json 或任何接口明文响应中）
+SECRET_KEYS: dict[str, str] = {"GEMINI_API_KEY": "gemini_api_key"}
+_SECRET_BASE: dict[str, str] = {}
+_SECRET_OVERRIDES: dict[str, str] = {}
+_SECRET_META: dict[str, dict] = {}
 
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,99}$")  # 不允许以 - 开头（避免被 CLI 当成参数）
 
@@ -265,8 +271,121 @@ def _write_file(data: dict) -> None:
     tmp.replace(p)
 
 
+def secrets_path() -> Path:
+    if SECRETS_PATH is not None:
+        return SECRETS_PATH
+    from .config import settings
+    return settings.data_dir / "secrets.json"
+
+
+def mask_secret(val: str | None) -> str:
+    """返回脱敏后的密钥预览（绝不暴露明文）。"""
+    s = str(val or "").strip()
+    if not s:
+        return ""
+    if len(s) >= 10:
+        return f"{s[:4]}••••{s[-4:]}"
+    return "••••"
+
+
+def _read_secrets_file() -> dict:
+    try:
+        raw = json.loads(secrets_path().read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_secrets_file(data: dict) -> None:
+    p = secrets_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    tmp.replace(p)
+
+
+def apply_secrets(s) -> None:
+    """启动时叠加 <DATA_DIR>/secrets.json 中管理员通过弹窗保存的只写密钥。"""
+    with _lock:
+        for key, attr in SECRET_KEYS.items():
+            _SECRET_BASE.setdefault(key, str(getattr(s, attr, "") or "").strip())
+        data = _read_secrets_file()
+        _SECRET_OVERRIDES.clear()
+        _SECRET_META.clear()
+        vals = data.get("values") if isinstance(data.get("values"), dict) else {}
+        metas = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+        for key, attr in SECRET_KEYS.items():
+            raw_v = vals.get(key)
+            if isinstance(raw_v, str) and raw_v.strip():
+                clean = raw_v.strip()
+                _SECRET_OVERRIDES[key] = clean
+                setattr(s, attr, clean)
+                if isinstance(metas.get(key), dict):
+                    _SECRET_META[key] = dict(metas[key])
+            else:
+                setattr(s, attr, _SECRET_BASE.get(key, ""))
+
+
+def update_secret(s, key: str, value: str | None, user: str = "") -> dict:
+    """保存或清除只写密钥，写入 <DATA_DIR>/secrets.json（0600）并立即在内存中生效、无需重启。"""
+    with _lock:
+        if key not in SECRET_KEYS:
+            raise SettingsError(f"{key} 不支持在网页弹窗修改。")
+        attr = SECRET_KEYS[key]
+        _SECRET_BASE.setdefault(key, str(getattr(s, attr, "") or "").strip())
+        new_vals = dict(_SECRET_OVERRIDES)
+        new_meta = {k: dict(v) for k, v in _SECRET_META.items()}
+
+        if value is None or not str(value).strip():
+            new_vals.pop(key, None)
+            new_meta.pop(key, None)
+            setattr(s, attr, _SECRET_BASE.get(key, ""))
+        else:
+            clean = str(value).strip().strip('"').strip("'")
+            if any(ch.isspace() or ord(ch) < 32 for ch in clean):
+                raise SettingsError("密钥不能包含空格、换行或控制字符，请检查是否粘贴了多余内容。")
+            if not (10 <= len(clean) <= 256):
+                raise SettingsError("密钥长度异常（应为 10~256 个字符），请检查是否完整复制。")
+            new_vals[key] = clean
+            new_meta[key] = {"updated_at": round(time.time(), 3), "updated_by": user}
+            setattr(s, attr, clean)
+
+        _write_secrets_file({"version": 1, "values": new_vals, "meta": new_meta})
+        _SECRET_OVERRIDES.clear()
+        _SECRET_OVERRIDES.update(new_vals)
+        _SECRET_META.clear()
+        _SECRET_META.update(new_meta)
+        return describe_secrets(s)[key]
+
+
+def describe_secrets(s) -> dict:
+    """返回只写密钥的状态与脱敏预览，绝不返回任何明文。"""
+    with _lock:
+        out: dict[str, dict] = {}
+        for key, attr in SECRET_KEYS.items():
+            cur = str(getattr(s, attr, "") or "").strip()
+            base = _SECRET_BASE.get(key, "")
+            in_web = key in _SECRET_OVERRIDES and bool(_SECRET_OVERRIDES[key])
+            source = "web" if in_web else ("env" if cur else "unset")
+            meta = _SECRET_META.get(key) or {}
+            out[key] = {
+                "key": key,
+                "set": bool(cur),
+                "masked": mask_secret(cur),
+                "source": source,
+                "has_env": bool(base),
+                "updated_at": meta.get("updated_at") if in_web else None,
+                "updated_by": meta.get("updated_by") if in_web else None,
+            }
+        return out
+
+
 def apply(s) -> list[str]:
-    """启动时调用：记下 .env / 默认值，再叠加 settings.json 中合法的项。返回被忽略（不合法 / 已不支持）的键。"""
+    """启动时调用：记下 .env / 默认值，再叠加 settings.json 与 secrets.json 中合法的项。返回被忽略的键。"""
     with _lock:
         for f in FIELDS:
             _BASE.setdefault(f.key, _get(s, f.attr))
@@ -286,6 +405,7 @@ def apply(s) -> list[str]:
                 continue
             _OVERRIDES[key] = v
             _set(s, f.attr, v)
+        apply_secrets(s)
         return ignored
 
 

@@ -1035,9 +1035,50 @@ def _gemini_rest_delete_file(file_name: str) -> None:
 
 def _gemini_cli_env() -> dict[str, str]:
     env = dict(os.environ)
-    if settings.gemini_api_key and not env.get("GEMINI_API_KEY"):
+    if settings.gemini_api_key:
         env["GEMINI_API_KEY"] = settings.gemini_api_key
     return env
+
+
+def verify_gemini_api_key(api_key: str) -> dict[str, Any]:
+    """用极小请求实测 GEMINI_API_KEY 是否具备 generateContent 权限（区分 200 / 403 ACCESS_DENIED / 400 KEY_INVALID）。"""
+    key = (api_key or "").strip()
+    if not key:
+        return {"ok": False, "model": "", "status_code": None, "detail": "密钥为空。"}
+    cands = _gemini_model_candidates()
+    last_code: int | None = None
+    last_detail = ""
+    for model in cands[:2]:
+        url = f"{settings.gemini_base_url.rstrip('/')}/models/{model}:generateContent"
+        try:
+            with httpx.Client(timeout=20) as client:
+                resp = client.post(
+                    url,
+                    headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                    json={
+                        "contents": [{"role": "user", "parts": [{"text": "Reply OK."}]}],
+                        "generationConfig": {"maxOutputTokens": 8, "temperature": 0},
+                    },
+                )
+        except httpx.HTTPError as exc:
+            return {"ok": False, "model": model, "status_code": None, "detail": f"网络请求失败：{exc}"}
+        last_code = resp.status_code
+        if resp.status_code == 200:
+            return {"ok": True, "model": model, "status_code": 200, "detail": f"连接与权限正常（已验证模型 {model}）。"}
+        try:
+            err_obj = (resp.json() or {}).get("error") or {}
+            msg = str(err_obj.get("message") or "").strip()
+            status = str(err_obj.get("status") or "").strip()
+            last_detail = f"HTTP {resp.status_code} {status}：{msg}" if msg else f"HTTP {resp.status_code}：{resp.text[:220]}"
+        except ValueError:
+            last_detail = f"HTTP {resp.status_code}：{resp.text[:220]}"
+        # 401/403 密钥或项目级权限拒绝时，若两模型同为 403 则无需继续尝试更多模型
+        if resp.status_code in (400, 401) and ("api key" in last_detail.lower() or "api_key_invalid" in last_detail.lower()):
+            return {"ok": False, "model": model, "status_code": resp.status_code, "detail": f"密钥无效：{last_detail}"}
+    extra_hint = ""
+    if last_code == 403:
+        extra_hint = "（Google AI Studio 拒绝了该项目的 API 访问，请检查该密钥所在项目是否已完成验证/启用计费或领取 Pro/Ultra API 额度）"
+    return {"ok": False, "model": cands[0], "status_code": last_code, "detail": f"{last_detail}{extra_hint}"}
 
 
 def _gemini_cli_extract_interaction_text(stdout: str) -> tuple[str, str]:
@@ -1857,7 +1898,7 @@ def _extract_youtube(url: str, info: dict[str, Any]) -> Document:
             f"已识别 YouTube 视频《{real_title}》"
             + (f"（频道：{author}）" if author else "")
             + f"，但未能提取字幕或转写正文：{hint}。"
-            "解决方案：① 配置 GEMINI_API_KEY 或已登录/配置的 gemini-api CLI（推荐，Google 原生直读公开 YouTube 视频）；"
+            "解决方案：① 在右上角「⚙ 设置 → API 密钥 → GEMINI_API_KEY」弹窗填入有效密钥（立即生效、无需重启，推荐由 Google 原生直读公开 YouTube 视频）；"
             "② 或在 .env 中配置 YTDLP_COOKIES_FILE 读取原站字幕；③ 或直接下载 .srt/.vtt 字幕文件后在“文件”栏上传。"
         )
 

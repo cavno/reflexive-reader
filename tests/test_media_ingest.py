@@ -723,3 +723,88 @@ def test_api_analyze_youtube_url_end_to_end(tmp_path, monkeypatch):
     assert job["document"]["meta"]["platform"] == "YouTube"
     assert any("YouTube" in ev["msg"] and "Gemini 原生视频理解转写" in ev["msg"] for ev in job["events"])
 
+
+def test_gemini_api_key_write_only_modal_api_and_persistence(tmp_path, monkeypatch):
+    """验证管理员弹窗配置 GEMINI_API_KEY：权限校验、防 CSRF、0600 落盘、永不回传明文、热生效、连通性验证与清除恢复。"""
+    from fastapi.testclient import TestClient
+    from app import main as app_main, runtime
+
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    monkeypatch.setattr(settings, "app_password", "")
+    monkeypatch.setattr(runtime, "PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(runtime, "SECRETS_PATH", tmp_path / "secrets.json")
+    monkeypatch.setattr(settings, "gemini_api_key", "")
+    monkeypatch.setattr(runtime, "_SECRET_BASE", {"GEMINI_API_KEY": ""})
+    monkeypatch.setattr(runtime, "_SECRET_OVERRIDES", {})
+    monkeypatch.setattr(runtime, "_SECRET_META", {})
+
+    guest_client = TestClient(app_main.app, client=("203.0.113.10", 50000))
+    admin_client = TestClient(app_main.app, client=("127.0.0.1", 50000))
+
+    # 1. 访客禁止访问 / 修改
+    assert guest_client.put(
+        "/api/admin/secrets/gemini-api-key",
+        json={"api_key": "AIzaSyTestSecretKey1234567890", "verify": False},
+    ).status_code == 401
+
+    # 2. 跨站 CSRF 拒绝
+    assert admin_client.put(
+        "/api/admin/secrets/gemini-api-key",
+        json={"api_key": "AIzaSyTestSecretKey1234567890", "verify": False},
+        headers={"Origin": "https://evil.example"},
+    ).status_code == 403
+
+    # 3. 格式校验（过短或含空格拒绝）
+    assert admin_client.put(
+        "/api/admin/secrets/gemini-api-key",
+        json={"api_key": "short", "verify": False},
+    ).status_code == 400
+    assert admin_client.put(
+        "/api/admin/secrets/gemini-api-key",
+        json={"api_key": "AIzaSy bad key with space", "verify": False},
+    ).status_code == 400
+
+    # 4. 保存有效密钥 + 实测验证（mock Google 200）
+    monkeypatch.setattr(
+        media,
+        "verify_gemini_api_key",
+        lambda k: {"ok": True, "model": "gemini-4-hydrogen", "status_code": 200, "detail": "连接与权限正常"},
+    )
+    secret_val = "AIzaSyTestSecretKey9876543210"
+    r = admin_client.put(
+        "/api/admin/secrets/gemini-api-key",
+        json={"api_key": secret_val, "verify": True},
+    )
+    assert r.status_code == 200
+    assert secret_val not in r.text  # 绝不回传明文
+    body = r.json()
+    assert body["secret"]["set"] is True
+    assert body["secret"]["source"] == "web"
+    assert body["secret"]["masked"] == "AIza••••3210"
+    assert body["verification"]["ok"] is True
+    assert settings.gemini_api_key == secret_val  # 立即热生效
+    assert {"key": "GEMINI_API_KEY", "set": True} in body["readonly"]["api_keys"]
+
+    # 文件权限 0600 且重跑 apply() 后持久恢复
+    sec_file = tmp_path / "secrets.json"
+    assert sec_file.exists()
+    assert (sec_file.stat().st_mode & 0o777) == 0o600
+    settings.gemini_api_key = ""
+    runtime.apply_secrets(settings)
+    assert settings.gemini_api_key == secret_val
+
+    # GET /api/admin/settings 也不暴露明文
+    rg = admin_client.get("/api/admin/settings")
+    assert rg.status_code == 200
+    assert secret_val not in rg.text
+    assert rg.json()["secrets"]["GEMINI_API_KEY"]["masked"] == "AIza••••3210"
+
+    # 5. 清除网页覆盖密钥 → 立即恢复为 .env（此处为空）
+    rc = admin_client.put(
+        "/api/admin/secrets/gemini-api-key",
+        json={"api_key": None, "verify": False},
+    )
+    assert rc.status_code == 200
+    assert rc.json()["secret"]["set"] is False
+    assert rc.json()["secret"]["source"] == "unset"
+    assert settings.gemini_api_key == ""

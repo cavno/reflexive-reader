@@ -808,7 +808,9 @@ function header(job) {
   const d = job.document || {};
   const o0 = job.orders?.["0"]?.current || {};
   const lib = job.library || {};
-  const chips = [d.media_type, o0.medium, o0.adler_kind, `${(d.char_count || 0).toLocaleString()} 字符`, d.meta?.author || (o0.author && o0.author !== "未知" ? o0.author : "")].filter(Boolean);
+  const mtypeLabel = ({ video: "视频", audio: "音频", subtitle: "字幕" })[d.media_type] || d.media_type;
+  const mediaDetail = [d.meta?.platform, d.meta?.duration_str, d.meta?.extract_label].filter(Boolean);
+  const chips = [mtypeLabel, ...mediaDetail, o0.medium, o0.adler_kind, `${(d.char_count || 0).toLocaleString()} 字符`, d.meta?.author || (o0.author && o0.author !== "未知" ? o0.author : "")].filter(Boolean);
   const prov = job.options?.provider;
   if (prov || job.options?.model) chips.push(`${providerLabel(prov)} · ${modelLabel(job.options?.model, isCliId(prov))}`);
   const handoffs = job.resume_info?.handoffs || [];
@@ -1525,9 +1527,17 @@ async function submit(e) {
   const extras = cmpExtras();
   if (extras.length) fd.append("targets", JSON.stringify([{ provider: $("#provider-select").value, model }, ...extras.map(([provider, m]) => ({ provider, model: m }))]));
   fd.append("strict", $("#strict-input").checked ? "1" : "0");
-  const btn = $("#submit-btn"); btn.disabled = true; btn.textContent = "解析中…"; formMsg("");
+  const btn = $("#submit-btn"); btn.disabled = true;
+  const isMediaFile = S.src === "file" && S.file && /\.(mp3|m4a|wav|ogg|oga|opus|flac|aac|aiff|wma|mp4|webm|mov|mkv|m4v|avi|flv|3gp)$/i.test(S.file.name || "");
+  btn.textContent = (S.src === "url" || isMediaFile) ? "解析 / 提取中…" : "解析中…";
+  formMsg(
+    S.src === "url"
+      ? "正在解析网址（若为视频或播客，将自动提取字幕或调用云端转写，长访谈可能需要 30–120 秒，请勿关闭页面）…"
+      : (isMediaFile ? "正在上传并转写音视频正文（长音频/视频可能需要 30–120 秒，请耐心等待）…" : "")
+  );
   try {
     const res = await api("/api/analyze", { method: "POST", body: fd });
+    formMsg("");
     await loadHistory();
     if ((res.job_ids || []).length > 1) go(`compare/${res.doc_hash}`);
     else await openJob(res.job_id);
@@ -2415,8 +2425,10 @@ async function buildReportHTML(job, opt) {
   if (opt.events) add("x-events", "运行日志", `<div class="x-events">${(job.events || []).map((e) => `<div class="${esc(e.level)}">${esc(fmtFull(e.t))}　${esc(e.msg)}</div>`).join("")}</div>`, "", "var(--ink-3)");
 
   const usage = job.usage || {};
+  const mtypeCn = ({ video: "视频", audio: "音频", subtitle: "字幕" })[d.media_type] || d.media_type;
+  const mediaExtra = [d.meta?.platform, d.meta?.duration_str, d.meta?.extract_label].filter(Boolean).join(" · ");
   const meta = [
-    ["来源", d.source], ["类型", d.media_type], ["篇幅", d.char_count ? `${d.char_count.toLocaleString()} 字符` : ""],
+    ["来源", d.source], ["类型", [mtypeCn, mediaExtra].filter(Boolean).join(" · ")], ["篇幅", d.char_count ? `${d.char_count.toLocaleString()} 字符` : ""],
     ["作者", d.meta?.author || (o0.author && o0.author !== "未知" ? o0.author : "")],
     ["模型", `${providerLabel(p)} · ${modelLabel(job.options?.model, isCliId(p))}`],
     ["严格分阶", job.options?.strict === false ? "关" : "开"],

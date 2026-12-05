@@ -264,7 +264,11 @@ def _start_jobs(doc: Document, pairs: list[tuple[str, str]], *, max_rounds: int 
             options["rerun_of"] = rerun_of
         job = store.create(document, options, framework_public())
         store.save_text(job["id"], doc.text)
-        store.event(job["id"], f"已解析《{doc.title}》：{doc.media_type}，{doc.char_count:,} 字符。"
+        meta_bits = [x for x in ((doc.meta or {}).get("platform"), (doc.meta or {}).get("duration_str"),
+                                 (doc.meta or {}).get("extract_label"),
+                                 "命中本地转写缓存" if (doc.meta or {}).get("cached") else "") if x]
+        meta_note = f"（{' · '.join(meta_bits)}）" if meta_bits else ""
+        store.event(job["id"], f"已解析《{doc.title}》：{doc.media_type}{meta_note}，{doc.char_count:,} 字符。"
                     f"模型：{settings.label_for(p)} {m}" + (f"（第 {len(ids) + 1}/{len(pairs)} 个对比模型）"
                                                          if len(pairs) > 1 else ""))
         submit(job["id"], doc, options)

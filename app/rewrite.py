@@ -41,8 +41,8 @@ BOOK_MEDIA = frozenset({"书籍", "教材", "小说/叙事", "诗歌/戏剧"})
 STRICT_NON_PAPER_MEDIA = frozenset({"教材", "小说/叙事", "诗歌/戏剧"})
 NON_PAPER_ADLER = frozenset({"想象文学"})
 BOOK_MEDIA_TYPES = frozenset({"epub"})
-# 非 EPUB、非文学且篇幅在上限内的以下格式，避免因零阶将带分章结构的长文标成「书籍」而误杀
-PAPER_OVERRIDE_MEDIA_TYPES = frozenset({"docx", "markdown", "md", "pdf"})
+# 非 EPUB、非文学且篇幅在上限内的以下格式，避免因零阶将带分章结构的长文/访谈逐字稿标成「书籍」而误杀
+PAPER_OVERRIDE_MEDIA_TYPES = frozenset({"docx", "markdown", "md", "pdf", "video", "audio", "subtitle"})
 BOOK_PDF_MAX_PAGES = 80
 PAPER_PDF_MAX_PAGES = 100
 MAX_REWRITE_VERSIONS = 20

@@ -375,10 +375,11 @@ class Settings:
     # 整书在模型上下文窗口内 100% 原文直读 + 100% 完整前序，绝不压缩为语义卡片；设为 0 退回单条无状态模式
     agy_session_mode: bool = field(default_factory=lambda: _env("AGY_SESSION_MODE", "1") not in ("0", "false", "no"))
     # agy 无损会话整书直读上限：
-    # - 新版按混合语言估算 Token 判定（默认 550,000 tokens ≈ 55 万中文或 180–200 万英文字符，适配 1M 窗口并留足五阶与思考余量）；
-    # - 保留 AGY_SESSION_MAX_CHARS 向下兼容（用户/测试显式调小或调大时自动协同）。
+    # - Antigravity 平台当前实际单会话上下文上限为 512K tokens；默认按 380,000 tokens 留足 0–4 阶、反身轮与思考余量
+    #   （等价 ~40 万中文字符或 ~135–145 万英文字符，115 万字符英文原著 ~30.8 万 tokens 仍直接 100% 无损）；
+    # - 若平台放宽至 1M/2M，可在网页设置调大 AGY_SESSION_MAX_TOKENS（最高 1,600,000）；同时保留 AGY_SESSION_MAX_CHARS 向下兼容。
     agy_session_max_chars: int = field(default_factory=lambda: max(50_000, _int("AGY_SESSION_MAX_CHARS", 550_000)))
-    agy_session_max_tokens: int = field(default_factory=lambda: max(50_000, _int("AGY_SESSION_MAX_TOKENS", 550_000)))
+    agy_session_max_tokens: int = field(default_factory=lambda: max(50_000, _int("AGY_SESSION_MAX_TOKENS", 380_000)))
     # codex 无损全量持久会话模式（默认开启）：利用 codex exec --json + codex exec resume <thread_id>
     # 将整书原文以低思考开销一次性（或大段）无损灌入持久线程，跨阶复用全量上下文与 ~99.9% KV 缓存，绝不压语义卡片；设为 0 退回无状态模式
     codex_session_mode: bool = field(default_factory=lambda: _env("CODEX_SESSION_MODE", "1") not in ("0", "false", "no"))

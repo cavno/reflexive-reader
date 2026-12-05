@@ -104,9 +104,13 @@ _KW = {
                 "socket hang up", "unexpected eof", "fetch failed", "econnaborted", "ehostunreach",
                 "reconnecting"),
     "blocked": ("blockreason", "safety", "content_filter", "content policy", "refusal", "prohibited_content",
-                "moderation"),
+                "moderation", "blocked by content safety", "copyrighted works", "copyrighted material",
+                "recitation"),
     "bad_request": ("unknown option", "unexpected argument", "unrecognized", "unknown argument", "unknown flag",
                     "invalid_request", "invalid argument", "invalid_argument"),
+    "server_error": ("unspecified provider stop reason", "response attempt was discarded",
+                     "output retries exhausted", "agent executor error", "internal server error",
+                     "internal_error", "bad_gateway", '"code_kind":"grpc"'),
     "invalid": ("不是 json", "无法解析", "未返回内容", "未返回结构化结果", "not valid json",
                 "返回空内容", "输出为空"),
 }
@@ -202,6 +206,8 @@ def classify(exc: BaseException | str, *, status: int | None = None) -> str:
         return "blocked"
     if _has(low, "bad_request"):
         return "bad_request"
+    if _has(low, "server_error"):
+        return "server_error"
     if "未配置" in msg or "找不到命令行工具" in msg:
         return "not_configured"
     return "unknown"  # 规则 5

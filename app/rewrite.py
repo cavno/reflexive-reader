@@ -1197,7 +1197,11 @@ class _RewriteSessionRunner:
                 self._activate_super_window()
                 return False
 
-            from .cli_llm import ResumeUnsupportedError
+            from .cli_llm import (
+                ProviderDiscardedError,
+                ResumeUnsupportedError,
+                SessionExpiredError,
+            )
 
             if self.cancel_check():
                 raise Cancelled()
@@ -1206,7 +1210,12 @@ class _RewriteSessionRunner:
                 "无损灌入持久上下文（零摘要、零截断）…"
             )
             segments = self.client.split_document_segments(self.text, system=self.system)
-            batch_size = 3 if self.provider == "agy_cli" else 1
+            low_model = (self.model or "").lower()
+            batch_size = (
+                1
+                if self.provider != "agy_cli" or any(k in low_model for k in ("carbon", "xhigh", "opus"))
+                else 3
+            )
             title = str(self.doc_meta.get("title") or "原文")
             try:
                 self.conv_id = self.client.ingest_session_segments(
@@ -1230,6 +1239,13 @@ class _RewriteSessionRunner:
             except ResumeUnsupportedError:
                 self.conv_id = ""
                 self.all_turns_in_session = False
+            except (SessionExpiredError, ProviderDiscardedError):
+                # 上游模型在单会话灌入中连续丢弃响应时，直接切换第二层「全篇编号地图 + 逐章 100% 原文回查」
+                self.conv_id = ""
+                self.all_turns_in_session = False
+                self.on_stage("阶段 0/3：单会话灌入受上游限制，自动切换为「全篇分卷地图 + 逐章 100% 原文回查」精写…")
+                self._activate_super_window()
+                return False
 
         # 2) 无状态客户端或持久会话不可用时：判定是否可直读，否则自动切入第二层超窗口逐章原文回查
         if self._exceeds_stateless_window():
@@ -1255,7 +1271,11 @@ class _RewriteSessionRunner:
         document_override: str = "",
         extra_prompt_bytes: int = 0,
     ) -> dict:
-        from .cli_llm import ResumeUnsupportedError, SessionExpiredError
+        from .cli_llm import (
+            ProviderDiscardedError,
+            ResumeUnsupportedError,
+            SessionExpiredError,
+        )
 
         if self.cancel_check():
             raise Cancelled()
@@ -1271,8 +1291,8 @@ class _RewriteSessionRunner:
                 self.conv_id = getattr(self.client, "last_conversation_id", "") or self.conv_id
                 _pace_cli_turn(self.provider, self.cancel_check)
                 return out
-            except (SessionExpiredError, ResumeUnsupportedError):
-                # 会话过期或不支持续接时无缝降级：能直读就直读，超窗就切到第二层索引回查，绝不丢已写章节
+            except (SessionExpiredError, ResumeUnsupportedError, ProviderDiscardedError):
+                # 会话过期、上游丢弃或不支持续接时无缝降级：能直读就直读，超窗就切到第二层索引回查，绝不丢已写章节
                 self.conv_id = ""
                 self.all_turns_in_session = False
                 if self._exceeds_stateless_window():

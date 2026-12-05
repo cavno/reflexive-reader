@@ -248,10 +248,10 @@ def test_token_estimator_bilingual_and_english_megabook_admission():
     assert en_prof["lang_hint"] == "英文为主"
     assert 260_000 <= en_prof["est_tokens"] <= 360_000
 
-    # 无论 Antigravity（550k tokens）还是 Codex（380k tokens），115 万字符英文原著都可直接 100% 无损进持久会话！
+    # 无论 Antigravity（380k tokens 适配 512K 窗口）还是 Codex（380k tokens），115 万字符英文原著都可直接 100% 无损进持久会话！
     fits_agy, _, agy_lim = longtext.fits_session_lossless(en_book, "agy_cli", "gemini-4-pro")
     fits_codex, _, codex_lim = longtext.fits_session_lossless(en_book, "codex_cli", "gpt-5.4")
-    assert fits_agy is True and agy_lim == 550_000
+    assert fits_agy is True and agy_lim == 380_000
     assert fits_codex is True and codex_lim == 380_000
 
     # 通过元信息+摘录外推的估算误差应 < 6%
@@ -583,3 +583,216 @@ def test_tier1_and_tier2_stateful_session_rewrite(isolated_store: Path, monkeypa
     ch_stateless = [c for c in cli_super.stateless_tool_calls if c["tool_name"] == rewrite.CHAPTER_TOOL_NAME]
     assert len(ch_stateless) >= 3
     assert all("<chapter_verbatim_sources" in c["prompt"] for c in ch_stateless)
+
+
+# ---------------------------------------------------------------- 6. Gemini 4 Carbon 中断根因与自愈回归测试
+def test_carbon_error_classification_and_no_retry_amplification():
+    """验证 carbon中断代码.md 中的真实报错被准确归类为 server_error（不再是 unknown），且不触发 3 倍盲目重试放大。"""
+    from app import cli_llm, health
+
+    raw_carbon_err = (
+        'Antigravity CLI 调用失败（退出码 3）。输出：agent executor error: generating and executing: '
+        'A response attempt was discarded due to an unspecified provider stop reason\n'
+        'Output retries exhausted after 4 attempts | AGY_ERROR: '
+        '{"short_error":"agent executor error: generating and executing: A response attempt was discarded due to '
+        'an unspecified provider stop reason\\nOutput retries exhausted after 4 attempts","status":"UNKNOWN",'
+        '"error_code":2,"code_kind":"grpc","retryable":false,"error_id":"e2c7aadb-1538-45b4-84ea-f9deba243a0b-33"}'
+    )
+    assert health.classify(raw_carbon_err) == "server_error"
+    hint = cli_llm.failure_hint(raw_carbon_err)
+    assert "Carbon" in hint or "分卷无损" in hint
+    assert cli_llm._is_provider_discarded_error(raw_carbon_err) is True
+    assert cli_llm._is_non_retryable_exhausted_error(raw_carbon_err) is True
+
+    # 版权安全过滤误杀也应准确归类为 blocked
+    copyright_err = (
+        "agent executor error: generating and executing: A response attempt was blocked by content safety filters: "
+        "The generated content was filtered because it may contain material that resembles existing copyrighted works."
+    )
+    assert health.classify(copyright_err) == "blocked"
+
+
+def test_agy_ingest_prompt_has_no_json_contradiction_and_recovers_partial_batch_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """验证 agy 灌书轮：
+    1) 彻底消除 NO_TOOLS_TOP/NO_TOOLS_NOTE 的“直接输出 JSON”与“仅回复 OK”自相矛盾；
+    2) 批内第 3/3 轮遭遇 Carbon unspecified provider stop reason 时，仍立即回调保存前 2 段已提交进度（绝不重复灌入）；
+    3) 对 Output retries exhausted 不触发 3 倍 Python 级重复重试放大。
+    """
+    import json as _json
+    import stat
+    from app import cli_llm
+
+    log_file = tmp_path / "agy_calls.jsonl"
+    fake_agy = tmp_path / "fake-agy"
+    fake_agy.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        f"log_path = {str(log_file)!r}\n"
+        "stdin_lines = [ln for ln in sys.stdin.read().splitlines() if ln.strip()]\n"
+        "msgs = [json.loads(ln)['message']['content'] for ln in stdin_lines]\n"
+        "with open(log_path, 'a', encoding='utf-8') as f:\n"
+        "    f.write(json.dumps({'args': sys.argv[1:], 'msgs': msgs}, ensure_ascii=False) + '\\n')\n"
+        "cid = 'conv-carbon-partial-1'\n"
+        "print(json.dumps({'event': 'init', 'init': {'conversation_id': cid}}))\n"
+        "# 前两轮成功，第 3 轮复现 carbon中断代码.md 的真实报错\n"
+        "for i in range(min(2, len(msgs))):\n"
+        "    print(json.dumps({'event': 'result', 'result': {'conversation_id': cid, 'status': 'SUCCESS', 'response': 'OK'}}))\n"
+        "err = 'agent executor error: generating and executing: A response attempt was discarded due to an unspecified provider stop reason\\nOutput retries exhausted after 4 attempts'\n"
+        "print(json.dumps({'event': 'result', 'result': {'conversation_id': cid, 'status': 'ERROR', 'error': err}}))\n"
+        "print('AGY_ERROR: ' + json.dumps({'short_error': err, 'status': 'UNKNOWN', 'error_code': 2, 'code_kind': 'grpc', 'retryable': False}), file=sys.stderr)\n"
+        "sys.exit(3)\n",
+        encoding="utf-8",
+    )
+    fake_agy.chmod(fake_agy.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(settings, "agy_cli_path", str(fake_agy))
+    monkeypatch.setattr(settings, "cli_timeout", 60)
+
+    cli = cli_llm.AgyCLIClient(model="gemini-4-carbon-high")
+    saved_progress: list[tuple[str, int]] = []
+    with pytest.raises(cli_llm.ProviderDiscardedError) as ei:
+        cli.ingest_session_segments(
+            system="系统提示",
+            doc_title="人类简史",
+            doc_header='<document title="人类简史">\n',
+            segments=["第一段内容" * 50, "第二段内容" * 50, "第三段内容" * 50],
+            start_index=0,
+            conversation_id="",
+            batch_size=3,
+            on_batch_done=lambda cid, done_idx: saved_progress.append((cid, done_idx)),
+        )
+
+    assert ei.value.kind == "server_error"
+    assert getattr(ei.value, "completed_turns", 0) == 2
+    # 批内前 2 段已立即落盘断点
+    assert saved_progress == [("conv-carbon-partial-1", 2)]
+
+    # 仅调用 1 次（绝不因 server_error 对已耗尽重试的 Carbon 盲目放大 3 倍重试）
+    calls = [_json.loads(ln) for ln in log_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(calls) == 1
+    for m in calls[0]["msgs"]:
+        assert "直接输出 JSON 文本" not in m
+        assert "输出一个完整的 JSON 对象" not in m
+        assert "仅回复 OK" in m
+
+
+def test_carbon_session_recovery_rebuild_volume_fallback_and_dirty_guard(
+    isolated_store: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """端到端验证 Gemini 4 Carbon 灌书与改写自愈全路径：
+    1) Carbon 模型自动使用 batch_size=1 逐段原子灌入；
+    2) 续跑遇到已损坏的旧会话（模拟 950b6cf3…）→ 自动抛弃旧会话重建干净会话并成功完成；
+    3) 全新会话仍遭遇上游 Carbon 长上下文连续丢弃 → 自动平滑切入第二层「分卷无损 + 原文回查」成功完稿；
+    4) 超时标记 dirty=True → 下次续跑绝不向脏会话重复灌入；
+    5) 深度改写单会话遭遇 ProviderDiscardedError → 自动切入超窗逐章原文回查模式完稿。
+    """
+    from app.cli_llm import ProviderDiscardedError, SessionCorruptedError
+
+    text = _make_structured_multivolume_text() + "\n\n" + _make_structured_multivolume_text()
+    monkeypatch.setattr(settings, "agy_session_mode", True)
+    monkeypatch.setattr(settings, "ultra_long_mode", "auto")
+    monkeypatch.setattr(settings, "evidence_retrieval", True)
+    monkeypatch.setattr(settings, "cli_call_cooldown", 0)
+
+    class _CarbonSimClient(_StatefulSessionFakeClient):
+        def __init__(self, *, mode: str) -> None:
+            super().__init__(provider_name="agy_cli", model="gemini-4-carbon-high")
+            self.mode = mode
+            self.seen_batch_sizes: list[int] = []
+            self.seen_resumes: list[str] = []
+
+        def split_document_segments(self, t: str, *, system: str = "") -> list[str]:
+            # 让 ~3 万字符测试文本切出 4 段，充分覆盖多段灌书与分卷场景
+            step = max(3_500, len(t) // 4 + 1)
+            return [t[i : i + step] for i in range(0, max(1, len(t)), step)]
+
+        def ingest_session_segments(
+            self, *, system: str, doc_title: str, doc_header: str, segments: list[str],
+            start_index: int = 0, conversation_id: str = "", batch_size: int = 3,
+            on_batch_done=None, **kwargs,
+        ) -> str:
+            self.seen_batch_sizes.append(batch_size)
+            self.seen_resumes.append(conversation_id)
+            if self.mode == "poisoned_old_cid" and conversation_id == "950b6cf3-poisoned":
+                raise SessionCorruptedError(
+                    "unspecified provider stop reason / Output retries exhausted after 4 attempts",
+                    kind="server_error",
+                )
+            if self.mode == "always_discard_full_book" and len(segments) >= 3:
+                raise ProviderDiscardedError(
+                    "unspecified provider stop reason / Output retries exhausted after 4 attempts",
+                    kind="server_error",
+                )
+            if self.mode == "timeout_once":
+                self.mode = "ok"
+                exc = LLMError("timeout during ingest", kind="timeout")
+                exc.session_ambiguous = True  # type: ignore[attr-defined]
+                if callable(on_batch_done):
+                    on_batch_done("conv-timedout-1", 1)
+                raise exc
+            return super().ingest_session_segments(
+                system=system, doc_title=doc_title, doc_header=doc_header, segments=segments,
+                start_index=start_index, conversation_id=conversation_id, batch_size=batch_size,
+                on_batch_done=on_batch_done, **kwargs,
+            )
+
+    # --- 场景 1：旧会话 950b6cf3-poisoned 损坏 → 自动抛弃重建干净会话，batch_size=1，100% 无损完成
+    j1, d1 = _create_job("人类简史-损坏会话自愈", text, provider="agy_cli", model="gemini-4-carbon-high")
+    cli1 = _CarbonSimClient(mode="poisoned_old_cid")
+    segs1 = cli1.split_document_segments(text)
+    store.mutate(j1["id"], lambda r: r.setdefault("checkpoint", {}).update({
+        "session": {
+            "mode": "agy_stream", "provider": "agy_cli", "model": "gemini-4-carbon-high",
+            "total_segments": len(segs1), "ingested_segments": 2,
+            "conversation_id": "950b6cf3-poisoned", "synced_orders": {}, "done": False,
+        }
+    }))
+    monkeypatch.setattr(pipeline_mod, "make_client", lambda m, p: cli1)
+    run_job(j1["id"], d1, j1["options"], resume=True)
+    out1 = store.get(j1["id"])
+    assert out1 is not None and out1["status"] == "done", out1.get("error") if out1 else "missing"
+    assert cli1.seen_batch_sizes and all(bs == 1 for bs in cli1.seen_batch_sizes)
+    assert cli1.seen_resumes == ["950b6cf3-poisoned", ""]
+    assert out1["fidelity"]["document_mode"] == "full_session"
+    assert out1["fidelity"]["lossless"] is True
+
+    # --- 场景 2：Carbon 在全新单会话仍持续丢弃响应 → 自动切换第二层「分卷无损 + 原文回查」成功完稿
+    j2, d2 = _create_job("人类简史-自动分卷降级", text, provider="agy_cli", model="gemini-4-carbon-high")
+    cli2 = _CarbonSimClient(mode="always_discard_full_book")
+    monkeypatch.setattr(pipeline_mod, "make_client", lambda m, p: cli2)
+    run_job(j2["id"], d2, j2["options"])
+    out2 = store.get(j2["id"])
+    assert out2 is not None and out2["status"] == "done", out2.get("error") if out2 else "missing"
+    assert out2["fidelity"]["document_mode"] == "volume_lossless_verify"
+    assert out2["fidelity"]["quasi_lossless"] is True
+    assert out2["fidelity"]["volumes_count"] >= 2
+    assert out2["fidelity"]["verified_spans"] >= 1
+
+    # --- 场景 3：超时标记 dirty=True（ultra_long_mode=digest 时不自动分卷，而是暂停保存 dirty 标志，续跑新建干净会话绝不重复灌入）
+    monkeypatch.setattr(settings, "ultra_long_mode", "digest")
+    j3, d3 = _create_job("人类简史-脏会话防护", text, provider="agy_cli", model="gemini-4-carbon-high")
+    cli3 = _CarbonSimClient(mode="timeout_once")
+    monkeypatch.setattr(pipeline_mod, "make_client", lambda m, p: cli3)
+    run_job(j3["id"], d3, j3["options"])
+    paused3 = store.get(j3["id"])
+    assert paused3 is not None and paused3["status"] == "error"
+    assert paused3["checkpoint"]["session"]["dirty"] is True
+    # 续跑：因为 dirty=True，绝不传回旧的 conv-timedout-1，而是以 conversation_id="" 新建干净会话
+    cli3.seen_resumes.clear()
+    run_job(j3["id"], d3, j3["options"], resume=True)
+    out3 = store.get(j3["id"])
+    assert out3 is not None and out3["status"] == "done", out3.get("error") if out3 else "missing"
+    assert cli3.seen_resumes == [""]
+
+    # --- 场景 4：深度改写单会话遭遇 ProviderDiscardedError → 自动切换超窗逐章原文回查完稿
+    monkeypatch.setattr(settings, "ultra_long_mode", "auto")
+    cli_rw = _CarbonSimClient(mode="always_discard_full_book")
+    monkeypatch.setattr(rewrite, "make_client", lambda m, p: cli_rw)
+    store.prepare_job_rewrite(j1["id"], provider="agy_cli", model="gemini-4-carbon-high", language="中文")
+    rewrite.run_job_rewrite(j1["id"], provider="agy_cli", model="gemini-4-carbon-high")
+    rw_done = store.get(j1["id"])["rewrite"]
+    assert rw_done["status"] == "done", rw_done.get("error")
+    assert rw_done["fidelity"]["context_mode"] == "super_window_retrieval"
+    assert rw_done["fidelity"]["quasi_lossless"] is True
+    assert rw_done["fidelity"]["verified_spans"] >= 1

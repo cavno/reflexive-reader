@@ -104,8 +104,11 @@ def mermaid_cld(order2: dict) -> str:
 
 def job_to_markdown(job: dict) -> str:
     doc = job.get("document", {})
+    dmeta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
+    media_extras = [x for x in (dmeta.get("platform"), dmeta.get("duration_str"), dmeta.get("extract_label")) if x]
+    media_suffix = f" · {' · '.join(media_extras)}" if media_extras else ""
     out = [f"# 五阶反身剖析：{doc.get('title', '')}\n",
-           f"- 来源：{doc.get('source', '')}（{doc.get('media_type', '')}，{doc.get('char_count', 0):,} 字符）",
+           f"- 来源：{doc.get('source', '')}（{doc.get('media_type', '')}，{doc.get('char_count', 0):,} 字符{media_suffix}）",
            f"- 模型：{(job.get('options') or {}).get('provider', '')} {(job.get('options') or {}).get('model', '')}".rstrip()]
     fid = job.get("fidelity") if isinstance(job.get("fidelity"), dict) else None
     if fid and (fid.get("document_label") or fid.get("prior_label")):

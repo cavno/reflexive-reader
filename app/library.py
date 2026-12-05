@@ -35,9 +35,16 @@ ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$")
 MAX_ZIP_UNCOMPRESSED = 3 * 1024 ** 3  # 防 ZIP 炸弹：解压总量上限 3 GB
 
 FORMAT_LABELS = {"pdf": "PDF", "epub": "EPUB", "docx": "DOCX", "txt": "TXT", "md": "Markdown",
-                 "html": "HTML", "url": "网页", "paste": "粘贴文本", "other": "其他"}
-_MEDIA_TO_FORMAT = {"pdf": "pdf", "epub": "epub", "docx": "docx", "text": "txt", "txt": "txt",
-                    "markdown": "md", "md": "md", "html": "html", "htm": "html", "url": "url"}
+                 "html": "HTML", "url": "网页", "video": "视频", "audio": "音频", "subtitle": "字幕",
+                 "paste": "粘贴文本", "other": "其他"}
+_MEDIA_TO_FORMAT = {
+    "pdf": "pdf", "epub": "epub", "docx": "docx", "text": "txt", "txt": "txt",
+    "markdown": "md", "md": "md", "html": "html", "htm": "html", "url": "url",
+    "video": "video", "audio": "audio", "subtitle": "subtitle",
+    "mp4": "video", "webm": "video", "mov": "video", "mkv": "video", "m4v": "video",
+    "mp3": "audio", "m4a": "audio", "wav": "audio", "ogg": "audio", "flac": "audio", "aac": "audio", "opus": "audio",
+    "srt": "subtitle", "vtt": "subtitle",
+}
 
 
 class LibraryError(Exception):

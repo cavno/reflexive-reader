@@ -1,6 +1,8 @@
 """把各种上传媒介统一解析成纯文本 + 元数据。
 
-支持：PDF / EPUB / DOCX / TXT / Markdown / HTML 文件、网页 URL、直接粘贴的文本。
+支持：PDF / EPUB / DOCX / TXT / Markdown / HTML / 字幕（SRT/VTT）/ 音视频文件、
+网页 URL（含 YouTube / B站 / 小宇宙 / Apple Podcasts / Podcast RSS / Vimeo / TED / 嵌入式音视频与音视频直链）、
+直接粘贴的文本。
 """
 from __future__ import annotations
 
@@ -9,6 +11,7 @@ import posixpath
 import re
 import zipfile
 from dataclasses import dataclass, field
+from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import httpx
@@ -19,7 +22,7 @@ from bs4 import BeautifulSoup
 class Document:
     title: str
     source: str  # 文件名 / URL / "粘贴文本"
-    media_type: str  # pdf / epub / docx / text / markdown / html / url
+    media_type: str  # pdf / epub / docx / text / markdown / html / url / video / audio / subtitle
     text: str
     meta: dict = field(default_factory=dict)
 
@@ -203,7 +206,10 @@ def parse_html(data: bytes, name: str) -> Document:
 
 
 def parse_file(data: bytes, filename: str) -> Document:
+    from . import media
+
     lower = filename.lower()
+    ext = Path(lower).suffix
     if lower.endswith(".pdf") or data[:5] == b"%PDF-":
         return parse_pdf(data, filename)
     if lower.endswith(".epub"):
@@ -214,34 +220,129 @@ def parse_file(data: bytes, filename: str) -> Document:
         return parse_html(data, filename)
     if lower.endswith((".md", ".markdown")):
         return parse_text(data, filename, "markdown")
+    if ext in media.SUBTITLE_EXTS:
+        return media.parse_subtitle_bytes(data, filename)
+    if ext in media.MEDIA_EXTS:
+        return media.extract_media_file(data, filename)
     if lower.endswith((".txt", ".text", ".rst", ".org", ".csv")) or "." not in lower:
         return parse_text(data, filename, "text")
-    raise IngestError(f"暂不支持的文件类型：{filename}（支持 PDF / EPUB / DOCX / TXT / MD / HTML）")
+    raise IngestError(
+        f"暂不支持的文件类型：{filename}"
+        "（支持 PDF / EPUB / DOCX / TXT / MD / HTML / SRT / VTT 及 MP3 / M4A / WAV / OGG / MP4 / WEBM 等音视频）"
+    )
 
 
 def parse_url(url: str) -> Document:
-    if not re.match(r"^https?://", url):
-        url = "http://" + url
+    from . import media
+    from .config import settings
+
+    url = (url or "").strip()
+    if not url:
+        raise IngestError("请填写网址。")
+    if not re.match(r"^https?://", url, re.I):
+        url = "https://" + url
+
+    # 1. 已知视频 / 音频 / 播客 / 字幕直链平台，直接走多媒体提取引擎（不拿空 HTML 壳）
+    classified = media.classify_media_url(url)
+    if classified is not None:
+        return media.extract_media_url(url, classified)
+
+    # 2. 流式探测响应头：先看重定向后的真实网址与 Content-Type，防止大音视频直链把内存撑爆
+    max_non_media_bytes = max(20, int(settings.max_upload_mb)) * 1024 * 1024
+    raw_bytes = b""
+    ctype = ""
+    final_url = url
+    encoding = None
     try:
-        with httpx.Client(follow_redirects=True, timeout=40, headers={
-            "User-Agent": "Mozilla/5.0 (ReflexiveReader/1.0)"
-        }) as client:
-            resp = client.get(url)
-            resp.raise_for_status()
+        with httpx.Client(
+            follow_redirects=True,
+            timeout=40,
+            headers={
+                "User-Agent": media._UA,
+                "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+            },
+        ) as client:
+            with client.stream("GET", url) as resp:
+                resp.raise_for_status()
+                final_url = str(resp.url)
+                ctype = (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                encoding = resp.encoding
+
+                # 短链重定向到了 YouTube / B站 / 小宇宙 / Apple Podcasts / 音视频直链
+                redir_cls = media.classify_media_url(final_url) if final_url != url else None
+                if redir_cls is not None:
+                    doc = media.extract_media_url(final_url, redir_cls)
+                    doc.source = url
+                    doc.meta["url"] = url
+                    return doc
+
+                # 无扩展名但响应头明确为音频或视频流
+                if ctype.startswith(("audio/", "video/")) or ctype == "application/ogg":
+                    kind = "video" if ctype.startswith("video/") else "audio"
+                    doc = media.extract_media_url(
+                        final_url,
+                        {
+                            "platform": "direct_video" if kind == "video" else "direct_audio",
+                            "platform_label": "视频直链" if kind == "video" else "音频直链",
+                            "media_kind": kind,
+                            "canonical_url": final_url,
+                        },
+                    )
+                    doc.source = url
+                    doc.meta["url"] = url
+                    return doc
+
+                buf = bytearray()
+                for chunk in resp.iter_bytes(chunk_size=131072):
+                    buf.extend(chunk)
+                    if len(buf) > max_non_media_bytes:
+                        raise IngestError(f"网页返回内容超过 {max_non_media_bytes // (1024 * 1024)} MB 上限。")
+                raw_bytes = bytes(buf)
+    except IngestError:
+        raise
     except httpx.HTTPError as exc:
         raise IngestError(f"无法获取网页：{exc}") from exc
-    ctype = resp.headers.get("content-type", "").lower()
-    if "pdf" in ctype or resp.content[:5] == b"%PDF-":
-        doc = parse_pdf(resp.content, url)
-    elif "epub" in ctype:
-        doc = parse_epub(resp.content, url)
-    elif "html" in ctype or "xml" in ctype or not ctype:
-        title, text = _html_to_text(resp.text)
+
+    # 3. 字幕直链 MIME
+    if ctype in ("text/vtt", "application/x-subrip", "text/srt"):
+        doc = media.parse_subtitle_bytes(raw_bytes, Path(final_url).name or "subtitle.vtt")
+        doc.source = url
+        doc.meta["url"] = url
+        return doc
+
+    if "pdf" in ctype or raw_bytes[:5] == b"%PDF-":
+        doc = parse_pdf(raw_bytes, url)
+        doc.media_type = "url"
+        doc.meta["url"] = url
+        return doc
+    if "epub" in ctype:
+        doc = parse_epub(raw_bytes, url)
+        doc.media_type = "url"
+        doc.meta["url"] = url
+        return doc
+
+    text_body = raw_bytes.decode(encoding, errors="replace") if encoding else _decode(raw_bytes)
+
+    # 4. 播客 RSS / Atom XML 订阅源
+    if "xml" in ctype or "rss" in ctype or "atom" in ctype or media.is_podcast_rss_xml(text_body):
+        if media.is_podcast_rss_xml(text_body):
+            return media.extract_podcast_rss_from_xml(text_body, url)
+
+    # 5. HTML 页面：先探测嵌入的音视频/播客/字幕轨道，再做空壳/反爬页面拦截
+    if "html" in ctype or "xml" in ctype or not ctype:
+        title, text = _html_to_text(text_body)
+        embedded = media.try_extract_embedded_media_from_html(url, text_body, title, text)
+        if embedded is not None:
+            return embedded
+        shell_err = media.detect_empty_or_shell_html(url, title, text, text_body)
+        if shell_err:
+            raise IngestError(shell_err)
         if not text:
             raise IngestError("网页中没有可提取的正文。")
-        doc = Document(title or url, url, "url", text)
-    else:
-        doc = parse_text(resp.content, url)
+        doc = Document(title or url, url, "url", text, {"url": url})
+        return doc
+
+    doc = parse_text(raw_bytes, url)
     doc.media_type = "url"
     doc.meta["url"] = url
     return doc

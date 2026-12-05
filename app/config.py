@@ -413,6 +413,20 @@ class Settings:
     # 资料库导入（备份 ZIP 可能包含很多本书的原文）的单文件上限
     max_import_mb: int = field(default_factory=lambda: _int("MAX_IMPORT_MB", 1024))
 
+    # —— 音视频 / 播客 / 非文字网址解析 ——
+    # Gemini 多模态原生转写模型（用于 YouTube 网址直读与音视频文件转写；留空自动按 gemini-4-hydrogen -> gemini-3.8-flash 选）
+    media_transcribe_model: str = field(default_factory=lambda: _env("MEDIA_TRANSCRIBE_MODEL", "gemini-4-hydrogen"))
+    # 从网址下载音视频用于云端转写时的单文件体积上限（MB；避免小内存服务器爆盘或爆内存）
+    media_max_download_mb: int = field(default_factory=lambda: max(10, min(500, _int("MEDIA_MAX_DOWNLOAD_MB", 120))))
+    # 单次音视频抓取/转写超时（秒）
+    media_timeout: int = field(default_factory=lambda: max(30, min(1800, _int("MEDIA_TIMEOUT", 600))))
+    # 可选：Netscape 格式 cookies.txt 路径（用于 yt-dlp 读取需要登录/地区验证的字幕或音频流；仅限 .env 配置）
+    ytdlp_cookies_file: str = field(default_factory=lambda: _env("YTDLP_COOKIES_FILE"))
+    # 可选：OpenAI 兼容语音转写接口（如 OpenAI Whisper / Groq / SiliconFlow）；未填时若配了 OPENAI_API_KEY 自动兜底
+    asr_api_url: str = field(default_factory=lambda: _env("ASR_API_URL"))
+    asr_api_key: str = field(default_factory=lambda: _env("ASR_API_KEY"))
+    asr_model: str = field(default_factory=lambda: _env("ASR_MODEL", "whisper-1"))
+
     # 反身迭代
     default_max_rounds: int = field(default_factory=lambda: _int("DEFAULT_MAX_ROUNDS", 3))
     output_language: str = field(default_factory=lambda: os.environ.get("OUTPUT_LANGUAGE", "简体中文"))

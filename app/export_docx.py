@@ -1599,10 +1599,15 @@ def job_to_docx(
             extras.append(f"回查原文 {int(fid['verified_spans'])} 段")
         ext_s = f" · {' · '.join(extras)}" if extras else ""
         fid_str = f"{fid.get('document_label', '')} ｜ {fid.get('prior_label', '')}（{badge}）{ext_s}"
+    dmeta = d.get("meta") if isinstance(d.get("meta"), dict) else {}
+    media_extras = [x for x in (dmeta.get("platform"), dmeta.get("duration_str"), dmeta.get("extract_label")) if x]
+    type_cell = f"{d.get('media_type') or 'text'} · {int(d.get('char_count') or 0):,} 字符" + (
+        f" · {' · '.join(media_extras)}" if media_extras else ""
+    )
     meta_pairs = [
         ("来源", d.get("source")),
-        ("类型 / 篇幅", f"{d.get('media_type') or 'text'} · {int(d.get('char_count') or 0):,} 字符"),
-        ("作者", (d.get("meta") or {}).get("author") or (o0.get("author") if o0.get("author") not in ("", "未知", None) else "")),
+        ("类型 / 篇幅", type_cell),
+        ("作者", dmeta.get("author") or (o0.get("author") if o0.get("author") not in ("", "未知", None) else "")),
         ("剖析模型", f"{settings.label_for(prov)} · {mod_lbl}" if prov else mod_lbl),
         ("上下文保真", fid_str),
         ("严格分阶", "关" if opts.get("strict") is False else "开"),

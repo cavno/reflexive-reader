@@ -808,3 +808,75 @@ def test_gemini_api_key_write_only_modal_api_and_persistence(tmp_path, monkeypat
     assert rc.json()["secret"]["set"] is False
     assert rc.json()["secret"]["source"] == "unset"
     assert settings.gemini_api_key == ""
+
+
+def test_all_write_only_api_keys_and_safe_runtime_settings(tmp_path, monkeypatch):
+    """验证全部 5 个 API 密钥均支持只写弹窗热更新、危险项被严拒，且安全运行项支持热生效。"""
+    from fastapi.testclient import TestClient
+    from app import main as app_main, runtime
+
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    monkeypatch.setattr(settings, "app_password", "")
+    monkeypatch.setattr(runtime, "PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(runtime, "SECRETS_PATH", tmp_path / "secrets.json")
+    for attr in runtime.SECRET_KEYS.values():
+        monkeypatch.setattr(settings, attr, "")
+    monkeypatch.setattr(runtime, "_SECRET_BASE", {k: "" for k in runtime.SECRET_KEYS})
+    monkeypatch.setattr(runtime, "_SECRET_OVERRIDES", {})
+    monkeypatch.setattr(runtime, "_SECRET_META", {})
+
+    admin_client = TestClient(app_main.app, client=("127.0.0.1", 50000))
+
+    # 危险项绝不允许通过密钥弹窗接口写入
+    for bad in ("SECRET_KEY", "OPENAI_BASE_URL", "CLAUDE_CLI_PATH", "DATA_DIR"):
+        assert admin_client.put(
+            f"/api/admin/secrets/{bad}",
+            json={"api_key": "some-long-value-123456", "verify": False},
+        ).status_code == 400
+
+    # 其余 4 项 API 密钥（OpenAI / Anthropic / OpenRouter / ASR）均支持只写弹窗热更新且永不回传明文
+    monkeypatch.setattr(
+        media,
+        "verify_api_key",
+        lambda name, val: {"ok": True, "model": name, "status_code": 200, "detail": "OK"},
+    )
+    samples = {
+        "OPENAI_API_KEY": "sk-proj-test-openai-0001",
+        "ANTHROPIC_API_KEY": "sk-ant-api03-test-0002",
+        "OPENROUTER_API_KEY": "sk-or-v1-test-openrouter-0003",
+        "ASR_API_KEY": "gsk_test_groq_whisper_0004",
+    }
+    for key_name, val in samples.items():
+        r = admin_client.put(
+            f"/api/admin/secrets/{key_name}",
+            json={"api_key": val, "verify": True},
+        )
+        assert r.status_code == 200
+        assert val not in r.text
+        data = r.json()
+        assert data["secret"]["key"] == key_name
+        assert data["secret"]["set"] is True
+        assert data["secret"]["source"] == "web"
+        assert data["verification"]["ok"] is True
+        assert getattr(settings, runtime.SECRET_KEYS[key_name]) == val
+
+    # 安全可热改参数：OPENAI_API_MODE / CLI_KEEP_API_KEYS / MAX_UPLOAD_MB / MAX_IMPORT_MB
+    orig_mode = settings.openai_api_mode
+    orig_keep = settings.cli_keep_api_keys
+    orig_up = settings.max_upload_mb
+    orig_imp = settings.max_import_mb
+    try:
+        ru = admin_client.put(
+            "/api/admin/settings",
+            json={"values": {"OPENAI_API_MODE": "chat", "CLI_KEEP_API_KEYS": True, "MAX_UPLOAD_MB": 150, "MAX_IMPORT_MB": 512}},
+        )
+        assert ru.status_code == 200
+        assert settings.openai_api_mode == "chat"
+        assert settings.cli_keep_api_keys is True
+        assert settings.max_upload_mb == 150
+        assert settings.max_import_mb == 512
+    finally:
+        settings.openai_api_mode = orig_mode
+        settings.cli_keep_api_keys = orig_keep
+        settings.max_upload_mb = orig_up
+        settings.max_import_mb = orig_imp

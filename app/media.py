@@ -1081,6 +1081,59 @@ def verify_gemini_api_key(api_key: str) -> dict[str, Any]:
     return {"ok": False, "model": cands[0], "status_code": last_code, "detail": f"{last_detail}{extra_hint}"}
 
 
+def verify_api_key(key_name: str, api_key: str) -> dict[str, Any]:
+    """针对不同服务商的只写密钥执行零成本或极低成本实测连通性探针。"""
+    k = str(key_name or "").upper()
+    val = (api_key or "").strip()
+    if not val:
+        return {"ok": False, "model": "", "status_code": None, "detail": "密钥为空。"}
+    if k == "GEMINI_API_KEY":
+        return verify_gemini_api_key(val)
+
+    url = ""
+    headers: dict[str, str] = {}
+    label = k
+    if k == "OPENAI_API_KEY":
+        url = f"{settings.openai_base_url.rstrip('/')}/models"
+        headers = {"Authorization": f"Bearer {val}"}
+        label = "OpenAI / 兼容接口"
+    elif k == "ANTHROPIC_API_KEY":
+        url = f"{settings.anthropic_base_url.rstrip('/')}/v1/models"
+        headers = {"x-api-key": val, "anthropic-version": settings.anthropic_version}
+        label = "Anthropic Claude"
+    elif k == "OPENROUTER_API_KEY":
+        url = f"{settings.openrouter_base_url.rstrip('/')}/auth/key"
+        headers = {"Authorization": f"Bearer {val}"}
+        label = "OpenRouter"
+    elif k == "ASR_API_KEY":
+        if settings.asr_api_url:
+            return {"ok": True, "model": settings.asr_model or "whisper-1", "status_code": None,
+                    "detail": "已保存自定义 ASR 密钥（第三方转写端点将在实际转写时校验）。"}
+        url = f"{settings.openai_base_url.rstrip('/')}/models"
+        headers = {"Authorization": f"Bearer {val}"}
+        label = "OpenAI 兼容 ASR"
+    else:
+        return {"ok": False, "model": "", "status_code": None, "detail": f"不支持验证的密钥项：{k}"}
+
+    try:
+        with httpx.Client(timeout=15) as client:
+            resp = client.get(url, headers=headers)
+    except httpx.HTTPError as exc:
+        return {"ok": False, "model": label, "status_code": None, "detail": f"网络请求失败：{exc}"}
+    if resp.status_code == 200:
+        return {"ok": True, "model": label, "status_code": 200, "detail": f"{label} 鉴权与连通性正常（HTTP 200）。"}
+    detail = f"HTTP {resp.status_code}：{resp.text[:220]}"
+    try:
+        j = resp.json()
+        err = j.get("error") if isinstance(j, dict) else None
+        msg = err.get("message") if isinstance(err, dict) else (err if isinstance(err, str) else "")
+        if msg:
+            detail = f"HTTP {resp.status_code}：{msg}"
+    except ValueError:
+        pass
+    return {"ok": False, "model": label, "status_code": resp.status_code, "detail": detail}
+
+
 def _gemini_cli_extract_interaction_text(stdout: str) -> tuple[str, str]:
     """解析 `gemini-api generate --output-format json` 输出，返回 `(text, status)`。"""
     raw = (stdout or "").strip()

@@ -1340,9 +1340,14 @@ async def library_import(files: list[UploadFile] = File(...), mode: str = Form("
 
 # ---------------------------------------------------------------- 网页设置（仅管理员；/api/admin/* 不在访客白名单内）
 def _readonly_settings() -> dict:
-    """只能在 .env 里改的项：只读展示，帮助排错。密钥只显示“已设置 / 未设置”，绝不返回内容。"""
-    keys = {"ANTHROPIC_API_KEY": settings.anthropic_api_key, "OPENAI_API_KEY": settings.openai_api_key,
-            "GEMINI_API_KEY": settings.gemini_api_key, "OPENROUTER_API_KEY": settings.openrouter_api_key}
+    """只读或脱敏展示项。API 密钥只显示“已设置 / 未设置”，绝不返回明文。"""
+    keys = {
+        "ANTHROPIC_API_KEY": settings.anthropic_api_key,
+        "OPENAI_API_KEY": settings.openai_api_key,
+        "GEMINI_API_KEY": settings.gemini_api_key,
+        "OPENROUTER_API_KEY": settings.openrouter_api_key,
+        "ASR_API_KEY": settings.asr_api_key,
+    }
     clis = []
     for p in CLI_PROVIDERS:
         clis.append({"provider": p, "label": settings.label_for(p),
@@ -1350,8 +1355,13 @@ def _readonly_settings() -> dict:
                      "resolved": settings.cli_resolved_for(p), "error": settings.config_error_for(p)})
     return {
         "api_keys": [{"key": k, "set": bool(v)} for k, v in keys.items()],
-        "base_urls": {"ANTHROPIC_BASE_URL": settings.anthropic_base_url, "OPENAI_BASE_URL": settings.openai_base_url,
-                      "GEMINI_BASE_URL": settings.gemini_base_url, "OPENROUTER_BASE_URL": settings.openrouter_base_url},
+        "base_urls": {
+            "ANTHROPIC_BASE_URL": settings.anthropic_base_url,
+            "OPENAI_BASE_URL": settings.openai_base_url,
+            "GEMINI_BASE_URL": settings.gemini_base_url,
+            "OPENROUTER_BASE_URL": settings.openrouter_base_url,
+            **({"ASR_API_URL": settings.asr_api_url} if settings.asr_api_url else {}),
+        },
         "openai_api_mode": settings.openai_api_mode,
         "clis": clis,
         "cli_keep_api_keys": settings.cli_keep_api_keys,
@@ -1394,30 +1404,44 @@ def admin_settings_update(request: Request, req: SettingsUpdate) -> dict:
     return {**_settings_payload(), "changed": changed}
 
 
-class GeminiKeyUpdate(BaseModel):
+class SecretKeyUpdate(BaseModel):
     api_key: str | None = None
     verify: bool = True
 
 
-@app.put("/api/admin/secrets/gemini-api-key")
-async def admin_update_gemini_api_key(request: Request, req: GeminiKeyUpdate) -> dict:
-    """管理员弹窗配置/清除 GEMINI_API_KEY：写入 <DATA_DIR>/secrets.json（0600），立即生效、无需重启，永不回传明文。"""
-    from .media import verify_gemini_api_key
+async def _handle_secret_key_update(request: Request, raw_key: str, req: SecretKeyUpdate) -> dict:
+    from .media import verify_api_key
 
+    norm = re.sub(r"[^A-Za-z0-9]+", "_", str(raw_key or "").strip()).strip("_").upper()
+    if norm not in runtime.SECRET_KEYS:
+        raise HTTPException(400, f"{raw_key} 不支持在网页弹窗修改（仅支持：{', '.join(runtime.SECRET_KEYS)}）。")
     user = request.state.auth.get("user") or "local"
     try:
-        sec = runtime.update_secret(settings, "GEMINI_API_KEY", req.api_key, user)
+        sec = runtime.update_secret(settings, norm, req.api_key, user)
     except runtime.SettingsError as exc:
         raise HTTPException(400, str(exc)) from None
 
     action = "更新了" if (req.api_key and req.api_key.strip()) else "清除了网页覆盖的"
-    print(f"[secrets] {user} {action} GEMINI_API_KEY（当前状态：{'已设置' if sec['set'] else '未设置'}，来源：{sec['source']}）", flush=True)
+    print(f"[secrets] {user} {action} {norm}（当前状态：{'已设置' if sec['set'] else '未设置'}，来源：{sec['source']}）", flush=True)
 
     verification = None
     if req.api_key and req.api_key.strip() and req.verify:
-        verification = await run_in_threadpool(verify_gemini_api_key, settings.gemini_api_key)
+        attr = runtime.SECRET_KEYS[norm]
+        verification = await run_in_threadpool(verify_api_key, norm, getattr(settings, attr, ""))
 
     return {**_settings_payload(), "secret": sec, "verification": verification}
+
+
+@app.put("/api/admin/secrets/gemini-api-key")
+async def admin_update_gemini_api_key(request: Request, req: SecretKeyUpdate) -> dict:
+    """兼容路径：管理员弹窗配置/清除 GEMINI_API_KEY。"""
+    return await _handle_secret_key_update(request, "GEMINI_API_KEY", req)
+
+
+@app.put("/api/admin/secrets/{secret_key}")
+async def admin_update_secret_key(request: Request, secret_key: str, req: SecretKeyUpdate) -> dict:
+    """管理员弹窗配置/清除允许热更新的只写 API 密钥（写入 <DATA_DIR>/secrets.json，0600，立即生效、无需重启，永不回传明文）。"""
+    return await _handle_secret_key_update(request, secret_key, req)
 
 
 app.mount("/static", StaticFiles(directory=Path(STATIC)), name="static")

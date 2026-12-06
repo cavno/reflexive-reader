@@ -24,6 +24,7 @@ from .config import CLI_PROVIDERS, MODEL_CHOICES, MODELS_ENV, PROVIDERS, _normal
 
 PATH: Path | None = None          # 测试可替换；默认 <DATA_DIR>/settings.json
 SECRETS_PATH: Path | None = None  # 测试可替换；默认 <DATA_DIR>/secrets.json（权限 600，仅写不回传明文）
+COOKIES_PATH: Path | None = None  # 测试可替换；默认 <DATA_DIR>/media-cookies.txt（权限 600，仅写不回传明文）
 _lock = threading.RLock()
 _BASE: dict[str, object] = {}      # 启动时来自 .env / 默认值的取值，用于“恢复 .env 值”
 _OVERRIDES: dict[str, object] = {}  # 当前生效的网页设置
@@ -398,6 +399,199 @@ def describe_secrets(s) -> dict:
                 "updated_by": meta.get("updated_by") if in_web else None,
             }
         return out
+
+
+_ALLOWED_COOKIE_HINT_DOMAINS = {
+    "bilibili.com": ".bilibili.com",
+    ".bilibili.com": ".bilibili.com",
+    "youtube.com": ".youtube.com",
+    ".youtube.com": ".youtube.com",
+}
+
+
+def cookies_path() -> Path:
+    if COOKIES_PATH is not None:
+        return COOKIES_PATH
+    from .config import settings
+    return settings.data_dir / "media-cookies.txt"
+
+
+def effective_cookies_file(s) -> Path | None:
+    """返回当前生效的媒体站点 cookies.txt 路径（网页只写文件优先于 .env YTDLP_COOKIES_FILE）。"""
+    wp = cookies_path()
+    try:
+        if wp.is_file() and wp.stat().st_size > 0:
+            return wp
+    except OSError:
+        pass
+    env_raw = str(getattr(s, "ytdlp_cookies_file", "") or "").strip()
+    if env_raw:
+        ep = Path(os.path.expanduser(env_raw))
+        try:
+            if ep.is_file() and ep.stat().st_size > 0:
+                return ep
+        except OSError:
+            pass
+    return None
+
+
+def _parse_netscape_lines(text: str) -> list[tuple[str, str, str, str, str, str, str]]:
+    rows: list[tuple[str, str, str, str, str, str, str]] = []
+    for raw_ln in (text or "").replace("\r\n", "\n").replace("\r", "\n").splitlines():
+        ln = raw_ln.strip()
+        if not ln:
+            continue
+        http_only = ln.startswith("#HttpOnly_")
+        if ln.startswith("#") and not http_only:
+            continue
+        body = ln[len("#HttpOnly_"):] if http_only else ln
+        parts = body.split("\t")
+        if len(parts) < 7:
+            continue
+        dom = parts[0].strip()
+        name = parts[5].strip()
+        val = parts[6].strip()
+        if (
+            not dom
+            or not name
+            or dom.startswith("#")
+            or any(ch.isspace() or ord(ch) < 32 for ch in dom)
+            or any(ch.isspace() or ord(ch) < 32 for ch in name)
+            or any(ord(ch) < 32 for ch in val)
+        ):
+            continue
+        dom_out = f"#HttpOnly_{dom}" if http_only else dom
+        rows.append((dom_out, parts[1].strip() or "TRUE", parts[2].strip() or "/",
+                     parts[3].strip() or "TRUE", parts[4].strip() or "0", name, val))
+    return rows
+
+
+def _root_domain_of(raw_dom: str) -> str:
+    d = raw_dom.removeprefix("#HttpOnly_").lstrip(".").lower()
+    parts = [p for p in d.split(".") if p]
+    if len(parts) >= 2:
+        return ".".join(parts[-2:])
+    return d
+
+
+def _normalize_cookies_input(raw_text: str, domain_hint: str = "") -> list[tuple[str, str, str, str, str, str, str]]:
+    if len(raw_text.encode("utf-8")) > 512 * 1024:
+        raise SettingsError("Cookies 文件超过 512 KB 上限，请仅导出所需站点（如 B 站 / YouTube）。")
+    rows = _parse_netscape_lines(raw_text)
+    if rows:
+        return rows
+
+    # 兼容直接粘贴浏览器 DevTools 中的 Cookie 请求头（如 `SESSDATA=...; bili_jct=...; buvid3=...`）
+    flat = " ".join((raw_text or "").splitlines()).strip()
+    if flat.lower().startswith("cookie:"):
+        flat = flat[7:].strip()
+    pairs: list[tuple[str, str]] = []
+    for seg in flat.split(";"):
+        seg = seg.strip()
+        if "=" not in seg:
+            continue
+        k, _, v = seg.partition("=")
+        k, v = k.strip(), v.strip()
+        if k and v and not any(ch.isspace() or ord(ch) < 32 for ch in k) and not any(ord(ch) < 32 for ch in v):
+            pairs.append((k, v))
+    if not pairs:
+        raise SettingsError("未识别到有效的 Cookie 条目：请上传标准 Netscape cookies.txt，或粘贴 `SESSDATA=...; buvid3=...` 格式字符串。")
+
+    hint = _ALLOWED_COOKIE_HINT_DOMAINS.get((domain_hint or "").strip().lower(), "")
+    names = {k for k, _ in pairs}
+    if not hint:
+        if names & {"SESSDATA", "bili_jct", "buvid3", "buvid4", "DedeUserID", "b_nut"}:
+            hint = ".bilibili.com"
+        elif names & {"SAPISID", "__Secure-3PSID", "LOGIN_INFO", "VISITOR_INFO1_LIVE", "YSC"}:
+            hint = ".youtube.com"
+        else:
+            raise SettingsError("未能自动识别这些 Cookie 所属站点：请在弹窗中选择目标站点（B 站 / YouTube），或上传标准 Netscape cookies.txt。")
+
+    exp = str(int(time.time()) + 180 * 86400)
+    return [(hint, "TRUE", "/", "TRUE", exp, k, v) for k, v in pairs]
+
+
+def describe_media_cookies(s) -> dict:
+    """返回媒体站点 Cookies 的脱敏摘要（仅域名与条数，绝不回传任何 Cookie 值）。"""
+    with _lock:
+        wp = cookies_path()
+        env_raw = str(getattr(s, "ytdlp_cookies_file", "") or "").strip()
+        has_env = bool(env_raw and Path(os.path.expanduser(env_raw)).is_file())
+        source = "unset"
+        target: Path | None = None
+        updated_at: float | None = None
+        if wp.is_file() and wp.stat().st_size > 0:
+            source = "web"
+            target = wp
+            try:
+                updated_at = round(wp.stat().st_mtime, 3)
+            except OSError:
+                pass
+        elif has_env:
+            source = "env"
+            target = Path(os.path.expanduser(env_raw))
+
+        domains: list[str] = []
+        count = 0
+        if target is not None:
+            try:
+                rows = _parse_netscape_lines(target.read_text(encoding="utf-8", errors="replace"))
+                count = len(rows)
+                seen: set[str] = set()
+                for r in rows:
+                    rd = _root_domain_of(r[0])
+                    if rd and rd not in seen:
+                        seen.add(rd)
+                        domains.append(rd)
+            except OSError:
+                pass
+        return {
+            "set": count > 0,
+            "source": source if count > 0 else "unset",
+            "domains": domains[:12],
+            "count": count,
+            "has_env": has_env,
+            "updated_at": updated_at if source == "web" and count > 0 else None,
+        }
+
+
+def update_media_cookies(
+    s,
+    raw_text: str | None,
+    *,
+    domain_hint: str = "",
+    merge: bool = True,
+    user: str = "",
+) -> dict:
+    """管理员弹窗保存或清除媒体站点 Cookies（固定写入 <DATA_DIR>/media-cookies.txt，0600，绝不回传明文）。"""
+    with _lock:
+        wp = cookies_path()
+        if raw_text is None or not str(raw_text).strip():
+            wp.unlink(missing_ok=True)
+            return describe_media_cookies(s)
+
+        new_rows = _normalize_cookies_input(raw_text, domain_hint=domain_hint)
+        merged_map: dict[tuple[str, str, str], tuple[str, str, str, str, str, str, str]] = {}
+        if merge and wp.is_file():
+            try:
+                for r in _parse_netscape_lines(wp.read_text(encoding="utf-8", errors="replace")):
+                    merged_map[(r[0].removeprefix("#HttpOnly_").lower(), r[2], r[5])] = r
+            except OSError:
+                pass
+        for r in new_rows:
+            merged_map[(r[0].removeprefix("#HttpOnly_").lower(), r[2], r[5])] = r
+
+        lines = ["# Netscape HTTP Cookie File", "# Managed via Reflexive Reader admin write-only modal"]
+        lines.extend("\t".join(r) for r in merged_map.values())
+        wp.parent.mkdir(parents=True, exist_ok=True)
+        tmp = wp.with_suffix(".tmp")
+        tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        tmp.replace(wp)
+        return describe_media_cookies(s)
 
 
 def apply(s) -> list[str]:

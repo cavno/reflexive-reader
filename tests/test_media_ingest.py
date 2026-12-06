@@ -1011,3 +1011,190 @@ def test_bare_url_in_paste_box_auto_routes_to_parse_url(tmp_path, monkeypatch):
     job = st.get(r.json()["job_id"])
     assert job["document"]["title"] == "从信仰生活出发，破解中国文化密码【程乐松】"
     assert job["document"]["media_type"] == "video"
+
+
+def test_media_cookies_write_only_modal_api_and_merge(tmp_path, monkeypatch):
+    """验证管理员弹窗配置媒体站点 Cookies：权限、CSRF、格式校验、0600 落盘、绝不回传明文、多站点合并与清除。"""
+    from fastapi.testclient import TestClient
+    from app import main as app_main, runtime
+
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    monkeypatch.setattr(settings, "app_password", "")
+    monkeypatch.setattr(settings, "ytdlp_cookies_file", "")
+    monkeypatch.setattr(runtime, "PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(runtime, "SECRETS_PATH", tmp_path / "secrets.json")
+    monkeypatch.setattr(runtime, "COOKIES_PATH", tmp_path / "media-cookies.txt")
+
+    guest_client = TestClient(app_main.app, client=("203.0.113.10", 50000))
+    admin_client = TestClient(app_main.app, client=("127.0.0.1", 50000))
+
+    bili_sess = "bili_secret_sessdata_999888"
+    bili_jct = "bili_secret_jct_777666"
+    yt_sapisid = "yt_secret_sapisid_555444"
+
+    # 1. 访客禁止写入
+    assert guest_client.put(
+        "/api/admin/secrets/media-cookies",
+        json={"cookies_text": f"SESSDATA={bili_sess}; buvid3=ABC"},
+    ).status_code == 401
+
+    # 2. 跨站 CSRF 拒绝
+    assert admin_client.put(
+        "/api/admin/secrets/media-cookies",
+        json={"cookies_text": f"SESSDATA={bili_sess}; buvid3=ABC"},
+        headers={"Origin": "https://evil.example"},
+    ).status_code == 403
+
+    # 3. 无效或无法识别站点的字符串返回 400
+    assert admin_client.put(
+        "/api/admin/secrets/media-cookies",
+        json={"cookies_text": "not_a_cookie_at_all"},
+    ).status_code == 400
+    assert admin_client.put(
+        "/api/admin/secrets/media-cookies",
+        json={"cookies_text": "foo=bar; baz=qux"},
+    ).status_code == 400
+
+    # 4. 粘贴 B 站 Cookie 请求头字符串：自动识别 .bilibili.com，0600 落盘，绝不回传明文
+    r1 = admin_client.put(
+        "/api/admin/secrets/media-cookies",
+        json={"cookies_text": f"Cookie: SESSDATA={bili_sess}; bili_jct={bili_jct}; buvid3=BUV123"},
+    )
+    assert r1.status_code == 200
+    assert bili_sess not in r1.text
+    assert bili_jct not in r1.text
+    mc1 = r1.json()["media_cookies"]
+    assert mc1["set"] is True
+    assert mc1["source"] == "web"
+    assert mc1["domains"] == ["bilibili.com"]
+    assert mc1["count"] == 3
+
+    ck_file = tmp_path / "media-cookies.txt"
+    assert ck_file.exists()
+    assert (ck_file.stat().st_mode & 0o777) == 0o600
+    assert media._ytdlp_base_opts().get("cookiefile") == str(ck_file)
+
+    # GET /api/admin/settings 也不回传任何 Cookie 明文
+    rg = admin_client.get("/api/admin/settings")
+    assert rg.status_code == 200
+    assert bili_sess not in rg.text
+    assert rg.json()["media_cookies"]["domains"] == ["bilibili.com"]
+
+    # 5. 追加合并标准 Netscape YouTube cookies（含 #HttpOnly_ 行与无前导点 TRUE 行）
+    yt_netscape = (
+        "# Netscape HTTP Cookie File\n"
+        f"#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t2147483647\tLOGIN_INFO\t{yt_sapisid}\n"
+        "youtube.com\tTRUE\t/\tTRUE\t2147483647\tYSC\tysc_tok_123\n"
+    )
+    r2 = admin_client.put(
+        "/api/admin/secrets/media-cookies",
+        json={"cookies_text": yt_netscape, "merge": True},
+    )
+    assert r2.status_code == 200
+    assert yt_sapisid not in r2.text
+    assert bili_sess not in r2.text
+    mc2 = r2.json()["media_cookies"]
+    assert set(mc2["domains"]) == {"bilibili.com", "youtube.com"}
+    assert mc2["count"] == 5
+
+    # 6. 清除网页 Cookies → 删除文件并恢复未设置
+    r3 = admin_client.put(
+        "/api/admin/secrets/media-cookies",
+        json={"cookies_text": None},
+    )
+    assert r3.status_code == 200
+    assert not ck_file.exists()
+    assert r3.json()["media_cookies"]["set"] is False
+    assert r3.json()["media_cookies"]["source"] == "unset"
+    assert r3.json()["media_cookies"]["count"] == 0
+
+
+def test_bilibili_cookies_unlock_ai_subtitles_and_412_guidance(tmp_path, monkeypatch):
+    """验证 B 站未登录 412 给出清晰弹窗指引；配置含 #HttpOnly_ SESSDATA 后按域名隔离发送并直接解锁免费 AI 字幕。"""
+    from app import runtime
+
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    monkeypatch.setattr(settings, "ytdlp_cookies_file", "")
+    monkeypatch.setattr(runtime, "COOKIES_PATH", tmp_path / "media-cookies.txt")
+    monkeypatch.setattr(media, "_ytdlp_probe", lambda u: None)
+
+    seen_cookie_headers: dict[str, str] = {}
+    bili_sess = "sess_only_for_bilibili_412"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        ck = request.headers.get("cookie", "")
+        seen_cookie_headers[request.url.host] = ck
+        if "x/web-interface/view" in u:
+            if f"SESSDATA={bili_sess}" not in ck:
+                return httpx.Response(412, text="Precondition Failed")
+            return httpx.Response(200, json={
+                "code": 0,
+                "data": {
+                    "title": "从信仰生活出发，破解中国文化密码【程乐松】",
+                    "owner": {"name": "程乐松"},
+                    "desc": "文化哲学讲座",
+                    "duration": 375,
+                    "cid": 44157570343,
+                    "subtitle": {"list": []},
+                },
+            })
+        if "x/player/v2" in u:
+            assert f"SESSDATA={bili_sess}" in ck
+            return httpx.Response(200, json={
+                "code": 0,
+                "data": {
+                    "subtitle": {
+                        "subtitles": [
+                            {"lan": "ai-zh", "subtitle_url": "//aisubtitle.hdslb.com/bfs/ai_subtitle/test.json"}
+                        ]
+                    }
+                },
+            })
+        if "aisubtitle.hdslb.com" in u:
+            # 严格按域名隔离：.bilibili.com 的 SESSDATA 绝不可泄漏给 hdslb.com 或任何其他域名
+            assert bili_sess not in ck
+            return httpx.Response(200, json={
+                "body": [
+                    {"from": 1.0, "to": 6.0, "content": "大家好，今天我们从信仰生活出发，一起探讨中国文化的深层秩序与精神脉络。"},
+                    {"from": 6.5, "to": 12.0, "content": "理解这一文化密码的关键，在于观察日常仪式与价值认同之间的内在张力。"},
+                ]
+            })
+        raise AssertionError(f"unexpected url: {u}")
+
+    transport = httpx.MockTransport(handler)
+    orig_client = media.httpx.Client
+    monkeypatch.setattr(media.httpx, "Client", lambda *a, **kw: orig_client(*a, transport=transport, **kw))
+
+    # 1. 无 Cookies 时遭遇 B 站 412 风控 → 明确提示 412 与「媒体站点 Cookies」弹窗指引（绝不报 500）
+    class _412YDL:
+        def __init__(self, opts): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def download(self, urls): raise RuntimeError("ERROR: [BiliBili] 1x7kHzbEnf: HTTP Error 412: Precondition Failed")
+
+    import yt_dlp
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", _412YDL)
+
+    with pytest.raises(IngestError) as ei:
+        parse_url("https://www.bilibili.com/video/BV1x7kHzbEnf/")
+    msg = str(ei.value)
+    assert "412" in msg
+    assert "媒体站点 Cookies" in msg
+    assert "SESSDATA" in msg
+
+    # 2. 保存含 #HttpOnly_ 的 B 站 Netscape Cookies 后，httpx 带上 SESSDATA 直连 view + player/v2 解锁免费 AI 字幕
+    bili_netscape = (
+        "# Netscape HTTP Cookie File\n"
+        f"#HttpOnly_.bilibili.com\tTRUE\t/\tTRUE\t2147483647\tSESSDATA\t{bili_sess}\n"
+        ".bilibili.com\tTRUE\t/\tFALSE\t2147483647\tbuvid3\tBUV_XYZ\n"
+    )
+    runtime.update_media_cookies(settings, bili_netscape, merge=False, user="admin")
+    seen_cookie_headers.clear()
+
+    doc = parse_url("https://www.bilibili.com/video/BV1x7kHzbEnf/")
+    assert doc.title == "从信仰生活出发，破解中国文化密码【程乐松】"
+    assert doc.meta["extract_method"] == "bilibili_cc"
+    assert "中国文化的深层秩序" in doc.text
+    assert f"SESSDATA={bili_sess}" in seen_cookie_headers.get("api.bilibili.com", "")
+    assert bili_sess not in seen_cookie_headers.get("aisubtitle.hdslb.com", "")

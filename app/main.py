@@ -1382,7 +1382,12 @@ def _readonly_settings() -> dict:
 
 
 def _settings_payload() -> dict:
-    return {**runtime.describe(settings), "readonly": _readonly_settings(), "secrets": runtime.describe_secrets(settings)}
+    return {
+        **runtime.describe(settings),
+        "readonly": _readonly_settings(),
+        "secrets": runtime.describe_secrets(settings),
+        "media_cookies": runtime.describe_media_cookies(settings),
+    }
 
 
 @app.get("/api/admin/settings")
@@ -1413,6 +1418,12 @@ class SecretKeyUpdate(BaseModel):
     verify: bool = True
 
 
+class MediaCookiesUpdate(BaseModel):
+    cookies_text: str | None = None
+    domain_hint: str = ""
+    merge: bool = True
+
+
 async def _handle_secret_key_update(request: Request, raw_key: str, req: SecretKeyUpdate) -> dict:
     from .media import verify_api_key
 
@@ -1434,6 +1445,27 @@ async def _handle_secret_key_update(request: Request, raw_key: str, req: SecretK
         verification = await run_in_threadpool(verify_api_key, norm, getattr(settings, attr, ""))
 
     return {**_settings_payload(), "secret": sec, "verification": verification}
+
+
+@app.put("/api/admin/secrets/media-cookies")
+def admin_update_media_cookies(request: Request, req: MediaCookiesUpdate) -> dict:
+    """管理员弹窗保存或清除媒体站点 Cookies（固定写入 <DATA_DIR>/media-cookies.txt，0600，立即生效、永不回传明文）。"""
+    user = request.state.auth.get("user") or "local"
+    try:
+        mc = runtime.update_media_cookies(
+            settings,
+            req.cookies_text,
+            domain_hint=req.domain_hint,
+            merge=req.merge,
+            user=user,
+        )
+    except runtime.SettingsError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+    action = "更新了" if (req.cookies_text and req.cookies_text.strip()) else "清除了网页"
+    dom_str = ", ".join(mc.get("domains") or []) or "无"
+    print(f"[secrets] {user} {action}媒体站点 Cookies（来源：{mc['source']}，站点：{dom_str}，条数：{mc['count']}）", flush=True)
+    return {**_settings_payload(), "media_cookies": mc}
 
 
 @app.put("/api/admin/secrets/gemini-api-key")

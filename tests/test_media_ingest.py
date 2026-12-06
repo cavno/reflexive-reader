@@ -880,3 +880,134 @@ def test_all_write_only_api_keys_and_safe_runtime_settings(tmp_path, monkeypatch
         settings.cli_keep_api_keys = orig_keep
         settings.max_upload_mb = orig_up
         settings.max_import_mb = orig_imp
+
+
+def test_bilibili_playurl_ranged_audio_avoids_567_and_no_500(tmp_path, monkeypatch):
+    """复现 BV1x7kHzbEnf 场景：无 CC 字幕时优先走 playurl DASH HTTP Range 分片（避开 mcdn 567），失败也只抛 IngestError 而非 HTTP 500。"""
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    monkeypatch.setattr(media, "_ytdlp_probe", lambda u: None)
+
+    audio_payload = b"0123456789" * 50  # 500 bytes 模拟 m4a 音频
+    range_headers_seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        if "x/web-interface/view" in u:
+            return httpx.Response(200, json={
+                "code": 0,
+                "data": {
+                    "title": "从信仰生活出发，破解中国文化密码【程乐松】",
+                    "owner": {"name": "程乐松"},
+                    "desc": "文化哲学讲座",
+                    "duration": 375,
+                    "cid": 44157570343,
+                    "subtitle": {"list": []},
+                },
+            })
+        if "x/player/v2" in u:
+            return httpx.Response(200, json={"code": 0, "data": {"subtitle": {"subtitles": []}}})
+        if "x/player/playurl" in u:
+            return httpx.Response(200, json={
+                "code": 0,
+                "data": {
+                    "dash": {
+                        "audio": [{
+                            "id": 30216,
+                            "bandwidth": 65691,
+                            "baseUrl": "https://xy.mcdn.bilivideo.cn/bad.m4s",
+                            "backupUrl": ["https://upos-sz-mirrorcosov.bilivideo.com/good.m4s"],
+                        }]
+                    }
+                },
+            })
+        if "mcdn.bilivideo.cn" in u:
+            return httpx.Response(567, text="blocked")
+        if "upos-sz-mirrorcosov.bilivideo.com" in u:
+            rng = request.headers.get("range", "")
+            range_headers_seen.append(rng)
+            assert rng.startswith("bytes="), f"expected HTTP Range header, got {rng!r}"
+            start_s, end_s = rng.removeprefix("bytes=").split("-", 1)
+            s = int(start_s)
+            e = min(len(audio_payload) - 1, int(end_s))
+            chunk = audio_payload[s:e + 1]
+            return httpx.Response(
+                206,
+                content=chunk,
+                headers={"content-type": "video/mp4", "content-range": f"bytes {s}-{e}/{len(audio_payload)}"},
+            )
+        raise AssertionError(f"unexpected url: {u}")
+
+    transport = httpx.MockTransport(handler)
+    orig_client = media.httpx.Client
+    monkeypatch.setattr(media.httpx, "Client", lambda *a, **kw: orig_client(*a, transport=transport, **kw))
+    monkeypatch.setattr(
+        media,
+        "_transcribe_local_media_file",
+        lambda path, mime_type, media_kind, title="": (
+            "[00:00] 程乐松：今天我们从信仰生活出发，探讨中国文化的内在结构与秩序逻辑。",
+            "gemini_media",
+        ),
+    )
+
+    doc = parse_url("https://www.bilibili.com/video/BV1x7kHzbEnf/")
+    assert doc.title == "从信仰生活出发，破解中国文化密码【程乐松】"
+    assert doc.media_type == "video"
+    assert doc.meta["author"] == "程乐松"
+    assert doc.meta["extract_method"] == "gemini_media"
+    assert len(range_headers_seen) >= 1
+    assert "中国文化的内在结构" in doc.text
+
+    # 模拟全部下载渠道均失败（含 yt-dlp DownloadError）→ 必须是 IngestError（对应 HTTP 422），绝不能泄漏 HTTP 500
+    monkeypatch.setattr(media, "_load_media_cache", lambda u: None)
+    monkeypatch.setattr(media, "_bilibili_download_audio", lambda **kw: (_ for _ in ()).throw(IngestError("模拟 playurl 失败")))
+
+    class _BoomYDL:
+        def __init__(self, opts): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def download(self, urls): raise RuntimeError("HTTP Error 567: Unknown Status")
+
+    import yt_dlp
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", _BoomYDL)
+
+    with pytest.raises(IngestError) as ei:
+        parse_url("https://www.bilibili.com/video/BV1x7kHzbEnf/")
+    assert "从信仰生活出发" in str(ei.value)
+    assert "567" in str(ei.value)
+
+
+def test_bare_url_in_paste_box_auto_routes_to_parse_url(tmp_path, monkeypatch):
+    """用户在「粘贴」框直接粘贴单条视频网址时自动识别为网址抓取，避免对 40 字网址做无意义剖析或报 500。"""
+    from fastapi.testclient import TestClient
+    from app import main as app_main
+    from app.store import JobStore
+
+    st = JobStore(tmp_path)
+    monkeypatch.setattr(app_main, "store", st)
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    monkeypatch.setattr(settings, "app_password", "")
+    monkeypatch.setattr(app_main, "submit", lambda job_id, doc, options: None)
+
+    seen_urls: list[str] = []
+
+    def fake_parse_url(u: str):
+        seen_urls.append(u)
+        return ingest.Document(
+            title="从信仰生活出发，破解中国文化密码【程乐松】",
+            source=u,
+            media_type="video",
+            text="# 《从信仰生活出发，破解中国文化密码【程乐松】》\n\n[00:00] 完整讲座逐字稿。",
+            meta={"platform": "Bilibili", "author": "程乐松", "extract_label": "Gemini 多模态音视频转写"},
+        )
+
+    monkeypatch.setattr(app_main, "parse_url", fake_parse_url)
+    client = TestClient(app_main.app, client=("127.0.0.1", 50000))
+    r = client.post(
+        "/api/analyze",
+        data={"text": "https://www.bilibili.com/video/BV1x7kHzbEnf/", "provider": "fake", "model": "fake"},
+    )
+    assert r.status_code == 200
+    assert seen_urls == ["https://www.bilibili.com/video/BV1x7kHzbEnf/"]
+    job = st.get(r.json()["job_id"])
+    assert job["document"]["title"] == "从信仰生活出发，破解中国文化密码【程乐松】"
+    assert job["document"]["media_type"] == "video"

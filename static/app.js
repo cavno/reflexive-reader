@@ -3019,7 +3019,7 @@ const SECRET_KEY_INFO = {
   },
 };
 
-function readonlyHTML(ro, secrets = {}) {
+function readonlyHTML(ro, secrets = {}, mediaCookies = {}) {
   const row = (k, v) => `<tr><th>${k}</th><td>${v}</td></tr>`;
   const code = (s) => `<code>${esc(s)}</code>`;
   const src = ro.sources || {};
@@ -3035,12 +3035,21 @@ function readonlyHTML(ro, secrets = {}) {
     }
     return `${code(k.key)} ${k.set ? "<b class=\"ok-text\">已设置</b>" : "<span class=\"muted\">未设置</span>"}`;
   };
+  const mc = mediaCookies || {};
+  const mcSrcTxt = mc.source === "web" ? "网页弹窗" : (mc.source === "env" ? ".env" : "");
+  const mcDomains = (mc.domains || []).join(", ");
+  const mcBadge = mc.set
+    ? `<b class="ok-text">已设置</b> <span class="muted">（${[mcSrcTxt, mcDomains, mc.count ? `${mc.count} 条` : ""].filter(Boolean).map(esc).join(" · ")}）</span>`
+    : `<span class="muted">未设置</span>`;
+  const mcLine = `${code("media-cookies.txt")} ${mcBadge} <button class="btn ghost small" type="button" data-cfg-cookies="1" style="margin-left:8px;padding:2px 10px;font-size:12px">${mc.set ? "更新 / 清除…" : "弹窗配置…"}</button>`
+    + `<br><span class="muted">用于 B 站解除云服务器 IP 412 风控并解锁免费 AI 字幕，以及读取 YouTube 原站字幕（固定 <code>600</code> 权限保存于数据目录、按域名严格隔离、绝不回传明文）。</span>`;
   return `<details class="set-ro" open>
-    <summary>API 密钥（网页只写弹窗）与服务器安全锁死项（.env 只读）</summary>
-    <p class="muted">下方全部 <b>API 密钥</b> 均支持管理员弹窗以“只写脱敏”方式热更新（以 <code>600</code> 权限保存于数据目录 <code>secrets.json</code>，不进 Git 仓库、接口永不回传明文、<b>立即生效免重启</b>）。
+    <summary>API 密钥与媒体 Cookies（网页只写弹窗）· 服务器安全锁死项（.env 只读）</summary>
+    <p class="muted">下方全部 <b>API 密钥</b> 与 <b>媒体站点 Cookies</b> 均支持管理员弹窗以“只写脱敏”方式热更新（以 <code>600</code> 权限保存于数据目录，不进 Git 仓库、接口永不回传明文、<b>立即生效免重启</b>）。
       而 <b>接口地址（*_BASE_URL）</b>、<b>CLI 路径与参数</b>、<b>数据目录</b>、<b>并发线程数</b>、<b>管理员与 Cookie 签名</b> 因涉及防密钥外发套取（SSRF）、防远程命令执行（RCE）与防自锁安全红线，刻意保持 <code>/opt/reflexive-reader/.env</code> 只读。</p>
     <table class="ro-table"><tbody>
       ${row("API 密钥（支持弹窗配置）", ro.api_keys.map(apiKeyLine).join("<br>"))}
+      ${row("媒体站点 Cookies（YouTube / B站）", mcLine)}
       ${row("接口地址（安全只读）", Object.entries(ro.base_urls).map(([k, v]) => `${code(k)} ${esc(v)}`).join("<br>") + `<br><span class="muted">当前 OPENAI_API_MODE：${code(ro.openai_api_mode)}（已在上方“剖析参数”开放热修改）</span>`)}
       ${row("命令行工具（路径只读）", ro.clis.map((c) => `${code(c.provider)} 路径 ${code(c.path)}${c.args ? "（有追加参数）" : ""} → ${c.error ? `<span class="err-text">${esc(c.error)}</span>` : `<span class="ok-text">${esc(c.resolved || "可用")}</span>`}`).join("<br>")
         + `<br><span class="muted">当前 CLI_KEEP_API_KEYS：${code(ro.cli_keep_api_keys ? "1" : "0")}（已在上方“剖析参数”开放热修改）；gemini_api_cli 始终使用 GEMINI_API_KEY</span>`)}
@@ -3050,6 +3059,134 @@ function readonlyHTML(ro, secrets = {}) {
       ${row("登录 Cookie（只读）", `签名密钥：${esc(ro.secret_key)} · ${code("COOKIE_SECURE")} ${esc(ro.cookie_secure)} · ${code("TRUSTED_PROXIES")} ${esc((ro.trusted_proxies || []).join(", "))}`)}
     </tbody></table>
   </details>`;
+}
+
+function openMediaCookiesDialog() {
+  const dlg = $("#secret-dlg");
+  const titleEl = $("#secret-dlg-title");
+  const body = $("#secret-dlg-body");
+  if (!dlg || !body) return;
+  if (titleEl) titleEl.textContent = "配置媒体站点 Cookies（B站 / YouTube）";
+  const mc = S.settings?.media_cookies || {};
+  const statusLine = mc.set
+    ? `当前状态：<b class="ok-text">已设置</b>（来源：${mc.source === "web" ? "网页弹窗" : ".env"}${mc.domains?.length ? ` · 站点：<code>${esc(mc.domains.join(", "))}</code>` : ""}${mc.count ? ` · ${mc.count} 条` : ""}）`
+    : `当前状态：<span class="muted">未设置</span>`;
+  body.innerHTML = `<form id="media-cookies-form" autocomplete="off">
+    <p class="muted" style="font-size:12.5px;line-height:1.55;margin:0 0 10px">
+      用于在云主机访问 <b>B 站</b> 时解除未登录 <code>HTTP 412</code> 风控并自动解锁免费 AI 字幕，或在访问 <b>YouTube</b> 时读取原站字幕。<br>
+      Cookies 以 <code>600</code> 权限保存于数据目录固定路径 <code>media-cookies.txt</code>（不入 Git 仓库、按目标域名严格隔离、<b>立即生效免重启</b>，接口永不回传明文）。
+    </p>
+    <div style="font-size:12.5px;margin-bottom:10px">${statusLine}</div>
+    <div class="field">
+      <label for="cookies-file-input"><span>方式一：选择导出的 Netscape <code>cookies.txt</code> 文件（可选）</span></label>
+      <input type="file" id="cookies-file-input" accept=".txt,text/plain">
+    </div>
+    <div class="field">
+      <label for="cookies-text-input"><span>方式二：直接粘贴 <code>cookies.txt</code> 全文，或浏览器 DevTools 中的 <code>Cookie</code> 字符串</span></label>
+      <textarea id="cookies-text-input" rows="6" spellcheck="false" placeholder="示例 1（B 站最简方式，从浏览器开发者工具任意 bilibili.com 请求头复制 Cookie，或仅粘贴）：&#10;SESSDATA=...; bili_jct=...; buvid3=...&#10;&#10;示例 2（浏览器插件导出的标准 Netscape cookies.txt 全文）：&#10;# Netscape HTTP Cookie File&#10;.bilibili.com&#9;TRUE&#9;/&#9;TRUE&#9;...&#9;SESSDATA&#9;..."></textarea>
+    </div>
+    <div class="field">
+      <label for="cookies-domain-hint"><span>纯 <code>key=value</code> 格式时的所属站点（Netscape 文件自带域名可留“自动识别”）</span></label>
+      <select id="cookies-domain-hint">
+        <option value="">自动识别（根据 SESSDATA / buvid3 / SAPISID 等字段）</option>
+        <option value="bilibili.com">B 站（.bilibili.com）</option>
+        <option value="youtube.com">YouTube（.youtube.com）</option>
+      </select>
+    </div>
+    <label class="chk" style="margin:6px 0 10px"><input type="checkbox" id="cookies-merge" checked> 保留并合并已保存的其他站点 Cookies（取消勾选则全量覆盖）</label>
+    <div id="secret-dlg-msg"></div>
+    <div class="dlg-actions" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:12px">
+      <div>${mc.source === "web" ? `<button class="btn ghost small" type="button" id="cookies-clear" title="清除网页保存的 media-cookies.txt">清除网页 Cookies</button>` : ""}</div>
+      <div style="display:flex;gap:8px">
+        <button class="btn ghost small" type="button" id="cookies-cancel">取消</button>
+        <button class="btn small" type="submit" id="cookies-save">保存并立即生效</button>
+      </div>
+    </div>
+  </form>`;
+
+  const fileInput = $("#cookies-file-input");
+  const textInput = $("#cookies-text-input");
+  const hintSel = $("#cookies-domain-hint");
+  const mergeChk = $("#cookies-merge");
+  const msgEl = $("#secret-dlg-msg");
+  const saveBtn = $("#cookies-save");
+  const clearBtn = $("#cookies-clear");
+  const setMsg = (txt, err = false) => {
+    msgEl.innerHTML = txt ? `<div class="notice ${err ? "err" : ""}">${esc(txt)}</div>` : "";
+  };
+
+  $("#cookies-cancel").addEventListener("click", () => dlg.close());
+  fileInput.addEventListener("change", async () => {
+    const f = fileInput.files?.[0];
+    if (!f) return;
+    if (f.size > 512 * 1024) {
+      setMsg("所选文件超过 512 KB 上限，请仅导出 B 站 / YouTube 站点的 cookies.txt。", true);
+      fileInput.value = "";
+      return;
+    }
+    try {
+      textInput.value = await f.text();
+      setMsg(`已载入本地文件 ${f.name}（${(f.size / 1024).toFixed(1)} KB），点击“保存并立即生效”提交。`);
+    } catch (err) {
+      setMsg(`读取文件失败：${err.message}`, true);
+    }
+  });
+
+  if (clearBtn) {
+    clearBtn.addEventListener("click", async () => {
+      clearBtn.disabled = true; saveBtn.disabled = true;
+      setMsg("正在清除网页保存的媒体站点 Cookies…");
+      try {
+        const res = await api("/api/admin/secrets/media-cookies", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ cookies_text: null }),
+        });
+        S.settings = res;
+        renderSettings();
+        dlg.close();
+        toast("已清除网页保存的媒体站点 Cookies，立即生效。");
+      } catch (err) {
+        setMsg(`清除失败：${err.message}`, true);
+        clearBtn.disabled = false; saveBtn.disabled = false;
+      }
+    });
+  }
+
+  $("#media-cookies-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const raw = textInput.value.trim();
+    if (!raw) { setMsg("请先选择 cookies.txt 文件，或粘贴有效的 Cookies 内容。", true); return; }
+    saveBtn.disabled = true;
+    if (clearBtn) clearBtn.disabled = true;
+    saveBtn.textContent = "保存中…";
+    setMsg("正在校验并保存媒体站点 Cookies…");
+    try {
+      const res = await api("/api/admin/secrets/media-cookies", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          cookies_text: raw,
+          domain_hint: hintSel.value,
+          merge: mergeChk.checked,
+        }),
+      });
+      S.settings = res;
+      renderSettings();
+      dlg.close();
+      const info = res.media_cookies || {};
+      const doms = (info.domains || []).join(", ");
+      toast(`媒体站点 Cookies 已保存（${doms ? `${doms} · ` : ""}${info.count || 0} 条），立即生效、无需重启！`);
+    } catch (err) {
+      setMsg(`保存失败：${err.message}`, true);
+      saveBtn.disabled = false;
+      if (clearBtn) clearBtn.disabled = false;
+      saveBtn.textContent = "保存并立即生效";
+    }
+  });
+
+  dlg.showModal();
+  setTimeout(() => textInput.focus(), 30);
 }
 
 function openSecretKeyDialog(secretKey) {
@@ -3174,11 +3311,13 @@ function renderSettings() {
   const d = S.settings;
   const dls = Object.entries(d.model_choices || {}).map(([p, ms]) => `<datalist id="dl-set-${esc(p)}">${ms.map((m) => `<option value="${esc(m)}">`).join("")}</datalist>`).join("");
   const gsec = d.secrets?.GEMINI_API_KEY || {};
+  const mc = d.media_cookies || {};
   $("#main").innerHTML = `<section class="settings">
     <header class="lib-head">
       <div><div class="kicker">管理员</div><h1 class="rep-title">网页设置</h1></div>
       <div class="toolbar">
         <button class="btn ghost small" id="cfg-gemini-key-top" type="button" data-cfg-secret="GEMINI_API_KEY">🔑 ${gsec.set ? "修改 GEMINI_API_KEY" : "配置 GEMINI_API_KEY"}</button>
+        <button class="btn ghost small" id="cfg-cookies-top" type="button" data-cfg-cookies="1">🍪 ${mc.set ? "更新媒体 Cookies" : "配置媒体 Cookies"}</button>
         <button class="btn small" id="set-save" type="button" disabled>保存</button>
         <button class="btn ghost small" id="set-reset" type="button" disabled>撤销修改</button>
       </div>
@@ -3187,7 +3326,7 @@ function renderSettings() {
       网页上改过的项优先于 .env；点“恢复”即回到 .env / 默认值。${d.updated_at ? `上次修改：${esc(fmtTime(d.updated_at))}${d.updated_by ? `（${esc(d.updated_by)}）` : ""}。` : ""}</p>
     <div class="notice set-msg hidden" id="set-msg" role="status"></div>
     ${d.groups.map((g) => `<section class="set-group"><h3>${esc(g.name)}</h3>${g.fields.map(settingRow).join("")}</section>`).join("")}
-    ${readonlyHTML(d.readonly, d.secrets)}
+    ${readonlyHTML(d.readonly, d.secrets, d.media_cookies)}
     ${dls}
   </section>`;
 }
@@ -3267,6 +3406,7 @@ document.addEventListener("click", async (e) => {
   if (e.target.id === "set-reset") { renderSettings(); return; }
   const cs = e.target.closest("[data-cfg-secret]");
   if (cs && cs.dataset.cfgSecret) { openSecretKeyDialog(cs.dataset.cfgSecret); return; }
+  if (e.target.closest("[data-cfg-cookies]")) { openMediaCookiesDialog(); return; }
   const sr = e.target.closest("[data-set-revert]");
   if (sr) { await saveSettings({ [sr.dataset.setRevert]: null }); return; }
   if (e.target.closest("[data-login-cancel]")) { $("#login-dlg").close(); return; }

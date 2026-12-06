@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import html as html_lib
+import http.cookiejar
 import json
 import mimetypes
 import os
@@ -1694,6 +1695,63 @@ def _transcribe_local_media_file(
     )
 
 
+# ---------------------------------------------------------------- 媒体站点 Cookies（只写文件 / .env）
+def _resolve_cookies_file() -> str:
+    from . import runtime
+
+    p = runtime.effective_cookies_file(settings)
+    return str(p) if p is not None else ""
+
+
+def _load_cookie_jar() -> http.cookiejar.CookieJar | None:
+    """将 Netscape cookies.txt（含 #HttpOnly_ 条目如 B 站 SESSDATA）加载为严格按域名隔离的 CookieJar。"""
+    from . import runtime
+
+    path_str = _resolve_cookies_file()
+    if not path_str:
+        return None
+    try:
+        rows = runtime._parse_netscape_lines(Path(path_str).read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
+    if not rows:
+        return None
+    jar = http.cookiejar.CookieJar()
+    for raw_dom, flag, cpath, secure_s, exp_s, name, val in rows:
+        dom = raw_dom.removeprefix("#HttpOnly_")
+        include_sub = flag.upper() == "TRUE"
+        if include_sub and not dom.startswith("."):
+            dom = "." + dom
+        initial_dot = dom.startswith(".")
+        domain_specified = initial_dot or include_sub
+        try:
+            exp = int(exp_s)
+            expires = exp if exp > 0 else None
+        except ValueError:
+            expires = None
+        ck = http.cookiejar.Cookie(
+            version=0,
+            name=name,
+            value=val,
+            port=None,
+            port_specified=False,
+            domain=dom,
+            domain_specified=domain_specified,
+            domain_initial_dot=initial_dot,
+            path=cpath or "/",
+            path_specified=True,
+            secure=(secure_s.upper() == "TRUE"),
+            expires=expires,
+            discard=False,
+            comment=None,
+            comment_url=None,
+            rest={"HttpOnly": None} if raw_dom.startswith("#HttpOnly_") else {},
+            rfc2109=False,
+        )
+        jar.set_cookie(ck)
+    return jar
+
+
 # ---------------------------------------------------------------- yt-dlp 统一封装
 def _ytdlp_base_opts() -> dict[str, Any]:
     opts: dict[str, Any] = {
@@ -1704,8 +1762,9 @@ def _ytdlp_base_opts() -> dict[str, Any]:
         "socket_timeout": 25,
         "extractor_retries": 1,
     }
-    if settings.ytdlp_cookies_file and Path(os.path.expanduser(settings.ytdlp_cookies_file)).is_file():
-        opts["cookiefile"] = os.path.expanduser(settings.ytdlp_cookies_file)
+    cookiefile = _resolve_cookies_file()
+    if cookiefile:
+        opts["cookiefile"] = cookiefile
     return opts
 
 
@@ -1767,7 +1826,7 @@ def _fetch_and_parse_caption(
     chapters: list[dict[str, Any]] | None = None,
     headers: dict[str, str] | None = None,
 ) -> str:
-    with httpx.Client(follow_redirects=True, timeout=30, headers=_media_headers(headers)) as client:
+    with httpx.Client(follow_redirects=True, timeout=30, headers=_media_headers(headers), cookies=_load_cookie_jar()) as client:
         resp = client.get(track_url)
         resp.raise_for_status()
         raw_text = resp.text
@@ -1887,7 +1946,7 @@ def _extract_balanced_json(text: str, marker: str) -> dict[str, Any] | None:
 def _probe_youtube_watch_html(canonical_url: str) -> dict[str, Any]:
     """轻量读取 watch HTML 中的 ytInitialPlayerResponse（若遇云主机 LOGIN_REQUIRED 则优雅返回空字幕）。"""
     try:
-        with httpx.Client(follow_redirects=True, timeout=20, headers=_media_headers()) as client:
+        with httpx.Client(follow_redirects=True, timeout=20, headers=_media_headers(), cookies=_load_cookie_jar()) as client:
             r = client.get(canonical_url)
             if r.status_code != 200:
                 return {}
@@ -2028,7 +2087,7 @@ def _extract_youtube(url: str, info: dict[str, Any]) -> Document:
             + (f"（频道：{author}）" if author else "")
             + f"，但未能提取字幕或转写正文：{hint}。"
             "解决方案：① 在右上角「⚙ 设置 → API 密钥 → GEMINI_API_KEY」弹窗填入有效密钥（立即生效、无需重启，推荐由 Google 原生直读公开 YouTube 视频）；"
-            "② 或在 .env 中配置 YTDLP_COOKIES_FILE 读取原站字幕；③ 或直接下载 .srt/.vtt 字幕文件后在“文件”栏上传。"
+            "② 或在「⚙ 设置 → 媒体站点 Cookies（YouTube / B站）」弹窗上传/粘贴 Cookies 读取原站字幕；③ 或直接下载 .srt/.vtt 字幕文件后在“文件”栏上传。"
         )
 
     extra_meta = {"video_id": info["video_id"]}
@@ -2083,7 +2142,8 @@ def _bilibili_download_audio(
         base_params["avid"] = aid
 
     candidates: list[tuple[str, str, str]] = []  # (url, suffix, mime)
-    with httpx.Client(follow_redirects=True, timeout=20, headers=_media_headers(bili_hdrs)) as client:
+    jar = _load_cookie_jar()
+    with httpx.Client(follow_redirects=True, timeout=20, headers=_media_headers(bili_hdrs), cookies=jar) as client:
         # 1. 优先 DASH 纯音频轨（体积小、人声清晰、不下载视频画面）
         try:
             r = client.get("https://api.bilibili.com/x/player/playurl", params={**base_params, "fnval": 16})
@@ -2141,11 +2201,12 @@ def _extract_bilibili(url: str, info: dict[str, Any]) -> Document:
     bvid = info.get("bvid") or ""
     aid = info.get("aid") or ""
     part_no = int(info.get("part") or 1)
+    jar = _load_cookie_jar()
 
     # b23.tv 短链解析
     if not bvid and not aid:
         try:
-            with httpx.Client(follow_redirects=True, timeout=20, headers=_media_headers()) as client:
+            with httpx.Client(follow_redirects=True, timeout=20, headers=_media_headers(), cookies=jar) as client:
                 r = client.get(url)
                 resolved_url = str(r.url)
             m_bv = _BILI_BV_RE.search(resolved_url)
@@ -2168,14 +2229,16 @@ def _extract_bilibili(url: str, info: dict[str, Any]) -> Document:
     duration_sec: int | None = None
     cid = 0
     transcript, extract_method = "", ""
-    bili_headers = {"Referer": "https://www.bilibili.com"}
+    bili_headers = {"Referer": "https://www.bilibili.com/"}
+    view_http_status = 0
 
-    # 1. B站公开 view API 拿真实标题、UP主、简介、分P cid 与字幕列表
+    # 1. B站公开 view API 拿真实标题、UP主、简介、分P cid 与字幕列表（带用户 Cookies 时可同时解锁免费 AI 字幕与绕开未登录 412）
     if bvid or aid:
         params = {"bvid": bvid} if bvid else {"aid": aid}
         try:
-            with httpx.Client(follow_redirects=True, timeout=20, headers=_media_headers(bili_headers)) as client:
+            with httpx.Client(follow_redirects=True, timeout=20, headers=_media_headers(bili_headers), cookies=jar) as client:
                 vr = client.get("https://api.bilibili.com/x/web-interface/view", params=params)
+                view_http_status = vr.status_code
                 if vr.status_code == 200:
                     vd = (vr.json() or {}).get("data") or {}
                     title = str(vd.get("title") or "").strip()
@@ -2193,7 +2256,7 @@ def _extract_bilibili(url: str, info: dict[str, Any]) -> Document:
                     else:
                         cid = int(vd.get("cid") or 0)
 
-                    # CC 字幕检查（view.subtitle.list + player/v2）
+                    # CC / AI 字幕检查（view.subtitle.list + player/v2，带登录态 Cookie 时可直接返回免费 ai-zh 字幕）
                     sub_list = list((vd.get("subtitle") or {}).get("list") or [])
                     if not sub_list and cid and bvid:
                         pr = client.get("https://api.bilibili.com/x/player/v2", params={"bvid": bvid, "cid": cid})
@@ -2257,10 +2320,18 @@ def _extract_bilibili(url: str, info: dict[str, Any]) -> Document:
                     dl_errors.append(f"yt-dlp 音轨：{exc}")
             if audio_path is None:
                 real_name = title or bvid or url
+                is_412 = view_http_status == 412 or any("412" in e for e in dl_errors)
+                hint_412 = (
+                    "原因：B 站对当前云服务器 IP 的未登录访问触发了 HTTP 412 风控拦截。"
+                    "解决方案：① 在网页「⚙ 设置 → 媒体站点 Cookies（YouTube / B站）」弹窗粘贴或上传您自己的 B 站 Cookies（如浏览器里的 SESSDATA=...; buvid3=...，只写 0600 保存、不入 Git、立即生效，且能自动解锁 B 站免费 AI 字幕）；"
+                    "② 或在本机下载音频/视频/字幕文件后通过「文件」栏直接上传。"
+                    if is_412 else ""
+                )
                 raise IngestError(
                     f"已识别 B 站视频《{real_name}》"
                     + (f"（UP主：{author}）" if author else "")
                     + f"，该视频无公开 CC 字幕且音轨下载失败：{'；'.join(dl_errors)}。"
+                    + (f" {hint_412}" if hint_412 else "")
                 )
             transcript, extract_method = _transcribe_local_media_file(
                 audio_path, mime_type=mime, media_kind="audio", title=title or bvid or url

@@ -203,7 +203,11 @@ async def analyze(
         elif url.strip():
             doc = await run_in_threadpool(parse_url, url.strip())
         elif text.strip():
-            doc = parse_pasted(text, title.strip() or None)
+            raw_text = text.strip()
+            if re.fullmatch(r"https?://\S+", raw_text, re.I):
+                doc = await run_in_threadpool(parse_url, raw_text)
+            else:
+                doc = parse_pasted(text, title.strip() or None)
         else:
             raise HTTPException(400, "请上传文件、填写网址或粘贴文本。")
     except IngestError as exc:

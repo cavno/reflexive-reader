@@ -884,6 +884,76 @@ def _stream_download_to_temp(
         if tmp_path.stat().st_size == 0:
             raise IngestError("下载到的音视频文件为空。")
         return tmp_path, ctype
+    except IngestError:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    except (httpx.HTTPError, OSError) as exc:
+        tmp_path.unlink(missing_ok=True)
+        raise IngestError(f"媒体文件下载失败：{exc}") from exc
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _stream_download_ranged_to_temp(
+    url: str,
+    *,
+    suffix: str = ".m4a",
+    headers: dict[str, str] | None = None,
+    max_mb: int | None = None,
+    chunk_bytes: int = 1024 * 1024,
+) -> tuple[Path, str]:
+    """按标准 HTTP Range 分片（默认 1 MiB）流式下载 DASH 音频流到临时文件，避免部分 CDN 拒绝无 Range 全量 GET（如 B 站 HTTP 567）。"""
+    if not re.match(r"^https?://", url, re.I):
+        raise IngestError("仅支持 http:// 或 https:// 音视频地址。")
+    limit_mb = max_mb or int(settings.media_max_download_mb)
+    limit_bytes = limit_mb * 1024 * 1024
+    fd, tmp_name = tempfile.mkstemp(prefix="rr-media-", suffix=suffix)
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        offset = 0
+        total: int | None = None
+        ctype = ""
+        with httpx.Client(follow_redirects=True, timeout=min(180, settings.media_timeout), headers=_media_headers(headers)) as client:
+            with tmp_path.open("wb") as fp:
+                while total is None or offset < total:
+                    end = min(total - 1, offset + chunk_bytes - 1) if total is not None else offset + chunk_bytes - 1
+                    with client.stream("GET", url, headers={"Range": f"bytes={offset}-{end}"}) as resp:
+                        resp.raise_for_status()
+                        if not ctype:
+                            ctype = (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                        cr = resp.headers.get("content-range") or ""
+                        m = re.search(r"/(\d+)$", cr)
+                        if m:
+                            total = int(m.group(1))
+                            if total > limit_bytes:
+                                mb = total / (1024 * 1024)
+                                raise IngestError(
+                                    f"媒体文件体积约 {mb:.1f} MB，超过当前下载上限 {limit_mb} MB"
+                                    "（可在设置中调大 MEDIA_MAX_DOWNLOAD_MB）。"
+                                )
+                        chunk_got = 0
+                        for buf in resp.iter_bytes(chunk_size=131072):
+                            chunk_got += len(buf)
+                            if offset + chunk_got > limit_bytes:
+                                raise IngestError(
+                                    f"媒体文件下载已超过 {limit_mb} MB 上限"
+                                    "（可在设置中调大 MEDIA_MAX_DOWNLOAD_MB）。"
+                                )
+                            fp.write(buf)
+                        offset += chunk_got
+                        if resp.status_code == 200 or chunk_got == 0:
+                            break
+        if tmp_path.stat().st_size == 0:
+            raise IngestError("下载到的音视频文件为空。")
+        return tmp_path, ctype
+    except IngestError:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    except (httpx.HTTPError, OSError) as exc:
+        tmp_path.unlink(missing_ok=True)
+        raise IngestError(f"分片下载媒体失败：{exc}") from exc
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -1620,7 +1690,7 @@ def _transcribe_local_media_file(
         raise IngestError(f"《{title or path.name}》云端音视频转写失败：{'；'.join(errors)}")
     raise IngestError(
         f"已识别《{title or path.name}》为音视频内容，但未找到可用的字幕/文字稿，且服务端尚未配置云端转写能力。"
-        "请配置 GEMINI_API_KEY（或安装并配置 gemini-api CLI），或配置 OPENAI_API_KEY / ASR_API_KEY 后重试。"
+        "请在网页「⚙ 设置 → API 密钥」弹窗中配置 GEMINI_API_KEY、OPENAI_API_KEY 或 ASR_API_KEY（立即生效、无需重启）后重试。"
     )
 
 
@@ -1737,6 +1807,7 @@ def _ytdlp_download_audio(url: str) -> tuple[Path, str]:
         "format": "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[ext=webm]/bestaudio/worst",
         "outtmpl": outtmpl,
         "max_filesize": limit_bytes,
+        "http_chunk_size": 1024 * 1024,
     })
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
@@ -1753,6 +1824,11 @@ def _ytdlp_download_audio(url: str) -> tuple[Path, str]:
         final_path = Path(final_name)
         shutil.move(str(chosen), str(final_path))
         return final_path, _guess_mime(final_path.name, "audio/mp4")
+    except IngestError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        msg = re.sub(r"[\r\n]+", " ", str(exc)).strip()
+        raise IngestError(f"音轨下载失败：{msg}") from exc
     finally:
         shutil.rmtree(td, ignore_errors=True)
 
@@ -1977,6 +2053,89 @@ def _extract_youtube(url: str, info: dict[str, Any]) -> Document:
 
 
 # ---------------------------------------------------------------- 平台提取器：Bilibili
+def _bilibili_cdn_rank(u: str) -> tuple[int, int]:
+    """海外/云服务器优先走 upos/akamai 官方镜像，避开易返回 HTTP 567 的 mcdn P2P 节点。"""
+    low = (u or "").lower()
+    if "mcdn.bilivideo" in low or ".pcdn." in low:
+        return (2, len(low))
+    if "akamaized.net" in low or "mirrorcosov" in low or "upos-" in low:
+        return (0, len(low))
+    return (1, len(low))
+
+
+def _bilibili_download_audio(
+    *,
+    bvid: str = "",
+    aid: str = "",
+    cid: int = 0,
+    headers: dict[str, str] | None = None,
+) -> tuple[Path, str]:
+    """通过 B 站官方 playurl 接口下载低码率纯音轨（优先 upos/Akamai 镜像，避开 mcdn 567 拦截）。"""
+    if not cid or (not bvid and not aid):
+        raise IngestError("缺少 B 站视频 cid，无法请求 playurl 音轨。")
+    bili_hdrs = {"Referer": "https://www.bilibili.com/", "Origin": "https://www.bilibili.com"}
+    if headers:
+        bili_hdrs.update(headers)
+    base_params: dict[str, Any] = {"cid": cid, "qn": 32}
+    if bvid:
+        base_params["bvid"] = bvid
+    else:
+        base_params["avid"] = aid
+
+    candidates: list[tuple[str, str, str]] = []  # (url, suffix, mime)
+    with httpx.Client(follow_redirects=True, timeout=20, headers=_media_headers(bili_hdrs)) as client:
+        # 1. 优先 DASH 纯音频轨（体积小、人声清晰、不下载视频画面）
+        try:
+            r = client.get("https://api.bilibili.com/x/player/playurl", params={**base_params, "fnval": 16})
+            if r.status_code == 200:
+                dash = ((r.json() or {}).get("data") or {}).get("dash") or {}
+                audios = [a for a in (dash.get("audio") or []) if isinstance(a, dict)]
+                audios.sort(key=lambda a: int(a.get("bandwidth") or 10**9))
+                for a in audios[:3]:
+                    urls = [a.get("baseUrl") or a.get("base_url")] + list(a.get("backupUrl") or a.get("backup_url") or [])
+                    valid = sorted({str(u).strip() for u in urls if u}, key=_bilibili_cdn_rank)
+                    for u in valid:
+                        candidates.append((u, ".m4a", "audio/mp4"))
+        except Exception:  # noqa: BLE001
+            pass
+
+        # 2. 兜底单文件 HTML5 MP4（durl）
+        if not candidates:
+            try:
+                r2 = client.get(
+                    "https://api.bilibili.com/x/player/playurl",
+                    params={**base_params, "fnval": 1, "platform": "html5"},
+                )
+                if r2.status_code == 200:
+                    durls = ((r2.json() or {}).get("data") or {}).get("durl") or []
+                    for d in durls[:1]:
+                        if not isinstance(d, dict):
+                            continue
+                        urls = [d.get("url")] + list(d.get("backup_url") or [])
+                        valid = sorted({str(u).strip() for u in urls if u}, key=_bilibili_cdn_rank)
+                        for u in valid:
+                            candidates.append((u, ".mp4", "video/mp4"))
+            except Exception:  # noqa: BLE001
+                pass
+
+    if not candidates:
+        raise IngestError("B 站 playurl 接口未返回可用的音视频流地址。")
+
+    last_err: Exception | None = None
+    seen: set[str] = set()
+    for stream_url, suffix, mime in candidates:
+        if stream_url in seen:
+            continue
+        seen.add(stream_url)
+        try:
+            path, _ = _stream_download_ranged_to_temp(stream_url, suffix=suffix, headers=bili_hdrs)
+            return path, mime
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+            continue
+    raise IngestError(f"所有 B 站音轨镜像均下载失败：{last_err}")
+
+
 def _extract_bilibili(url: str, info: dict[str, Any]) -> Document:
     resolved_url = url
     bvid = info.get("bvid") or ""
@@ -2084,8 +2243,25 @@ def _extract_bilibili(url: str, info: dict[str, Any]) -> Document:
 
     if not transcript:
         audio_path: Path | None = None
+        dl_errors: list[str] = []
         try:
-            audio_path, mime = _ytdlp_download_audio(canonical_url)
+            if cid and (bvid or aid):
+                try:
+                    audio_path, mime = _bilibili_download_audio(bvid=bvid, aid=aid, cid=cid, headers=bili_headers)
+                except Exception as exc:  # noqa: BLE001
+                    dl_errors.append(f"B站 playurl 音轨：{exc}")
+            if audio_path is None:
+                try:
+                    audio_path, mime = _ytdlp_download_audio(canonical_url)
+                except Exception as exc:  # noqa: BLE001
+                    dl_errors.append(f"yt-dlp 音轨：{exc}")
+            if audio_path is None:
+                real_name = title or bvid or url
+                raise IngestError(
+                    f"已识别 B 站视频《{real_name}》"
+                    + (f"（UP主：{author}）" if author else "")
+                    + f"，该视频无公开 CC 字幕且音轨下载失败：{'；'.join(dl_errors)}。"
+                )
             transcript, extract_method = _transcribe_local_media_file(
                 audio_path, mime_type=mime, media_kind="audio", title=title or bvid or url
             )
@@ -2469,14 +2645,17 @@ def _extract_direct_media(url: str, info: dict[str, Any]) -> Document:
     title = Path(raw_name).stem or url
 
     if media_kind == "subtitle":
-        with httpx.Client(follow_redirects=True, timeout=30, headers=_media_headers()) as client:
-            resp = client.get(url)
-            resp.raise_for_status()
-            doc = parse_subtitle_bytes(resp.content, raw_name or "subtitle.srt")
-            doc.source = url
-            doc.meta["url"] = url
-            _save_media_cache(canonical_url, doc)
-            return doc
+        try:
+            with httpx.Client(follow_redirects=True, timeout=30, headers=_media_headers()) as client:
+                resp = client.get(url)
+                resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise IngestError(f"无法获取字幕文件：{exc}") from exc
+        doc = parse_subtitle_bytes(resp.content, raw_name or "subtitle.srt")
+        doc.source = url
+        doc.meta["url"] = url
+        _save_media_cache(canonical_url, doc)
+        return doc
 
     media_path: Path | None = None
     try:
@@ -2512,17 +2691,22 @@ def extract_media_url(url: str, info: dict[str, Any] | None = None) -> Document:
     if not meta:
         raise IngestError(f"无法识别的媒体网址：{url}")
     plat = meta["platform"]
-    if plat == "youtube":
-        return _extract_youtube(url, meta)
-    if plat == "bilibili":
-        return _extract_bilibili(url, meta)
-    if plat == "xiaoyuzhou":
-        return _extract_xiaoyuzhou(url, meta)
-    if plat == "apple_podcasts":
-        return _extract_apple_podcasts(url, meta)
-    if plat in ("direct_audio", "direct_video", "direct_subtitle"):
-        return _extract_direct_media(url, meta)
-    return _extract_generic_ytdlp(url, meta)
+    try:
+        if plat == "youtube":
+            return _extract_youtube(url, meta)
+        if plat == "bilibili":
+            return _extract_bilibili(url, meta)
+        if plat == "xiaoyuzhou":
+            return _extract_xiaoyuzhou(url, meta)
+        if plat == "apple_podcasts":
+            return _extract_apple_podcasts(url, meta)
+        if plat in ("direct_audio", "direct_video", "direct_subtitle"):
+            return _extract_direct_media(url, meta)
+        return _extract_generic_ytdlp(url, meta)
+    except IngestError:
+        raise
+    except (httpx.HTTPError, subprocess.SubprocessError, OSError) as exc:
+        raise IngestError(f"多媒体网址解析失败（{meta.get('platform_label') or plat}）：{exc}") from exc
 
 
 def _iter_jsonld_objects(soup: BeautifulSoup) -> list[dict[str, Any]]:

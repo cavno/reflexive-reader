@@ -12,6 +12,7 @@ import re
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
 import httpx
@@ -53,7 +54,9 @@ def _clean(text: str) -> str:
 
 
 def _html_to_text(html: str, prefer_main: bool = True) -> tuple[str, str]:
-    soup = BeautifulSoup(html, "lxml")
+    # XHTML 章节以 <?xml ...?> 开头时先剥离声明，避免 BeautifulSoup+lxml 触发 XMLParsedAsHTMLWarning
+    cleaned_html = re.sub(r"^\s*<\?xml[^>]*\?>", "", html or "", count=1)
+    soup = BeautifulSoup(cleaned_html, "lxml")
     title = ""
     if soup.title and soup.title.string:
         title = soup.title.string.strip()
@@ -79,6 +82,56 @@ def _html_to_text(html: str, prefer_main: bool = True) -> tuple[str, str]:
         level = int(h.name[1])
         h.insert_before("\n" + "#" * level + " ")
     return title, _clean(root.get_text())
+
+
+def _xml_local(tag: object) -> str:
+    """提取 XML 标签的本地名（小写），自动忽略 lxml 的 Comment/PI 节点及命名空间/未声明前缀。"""
+    if not isinstance(tag, str):
+        return ""
+    if "}" in tag:
+        return tag.rsplit("}", 1)[-1].lower()
+    if ":" in tag:
+        return tag.rsplit(":", 1)[-1].lower()
+    return tag.lower()
+
+
+def _xml_text(el) -> str:
+    """安全提取 XML 元素纯文本，兼容 lxml 禁用外部实体后残留的 _Entity / _Comment 子节点。"""
+    if not isinstance(el.tag, str):
+        return ""
+    try:
+        return "".join(el.itertext()).strip()
+    except (TypeError, ValueError):
+        return (el.text or "").strip()
+
+
+def _parse_xml_tolerant(raw: bytes):
+    """容错解析 EPUB 元数据 XML：优先标准库，失败后降级到禁用外部实体的 lxml 容错模式。"""
+    try:
+        return ET.fromstring(raw)
+    except ET.ParseError:
+        pass
+    from lxml import etree
+
+    # 先按多编码自动转码并剥离非法 XML 1.0 控制字符与声明编码冲突，再启用 recover=True（严禁 XXE/网络访问）
+    decoded = _decode(raw)
+    decoded = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", decoded)
+    decoded = re.sub(r"^\s*<\?xml[^>]*\?>", "", decoded, count=1)
+    parser = etree.XMLParser(
+        recover=True,
+        resolve_entities=False,
+        no_network=True,
+        load_dtd=False,
+        huge_tree=False,
+    )
+    root = etree.fromstring(decoded.encode("utf-8"), parser=parser)
+    if root is None:
+        raise ValueError("XML 内容为空或无法恢复")
+    return root
+
+
+def _natural_sort_key(path: str) -> list[object]:
+    return [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r"(\d+)", path)]
 
 
 # ---------------------------------------------------------------- parsers
@@ -110,50 +163,208 @@ def parse_pdf(data: bytes, name: str) -> Document:
 
 def parse_epub(data: bytes, name: str) -> Document:
     try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
+        zf_ctx = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
         raise IngestError("EPUB 文件损坏或不是有效的 zip 包。") from exc
-    ns = {
-        "c": "urn:oasis:names:tc:opendocument:xmlns:container",
-        "opf": "http://www.idpf.org/2007/opf",
-        "dc": "http://purl.org/dc/elements/1.1/",
-    }
-    try:
-        container = ET.fromstring(zf.read("META-INF/container.xml"))
-        opf_path = container.find(".//c:rootfile", ns).attrib["full-path"]
-        opf = ET.fromstring(zf.read(opf_path))
-    except Exception as exc:  # noqa: BLE001
-        raise IngestError(f"EPUB 结构无法解析：{exc}") from exc
-    base = posixpath.dirname(opf_path)
-    title_el = opf.find(".//dc:title", ns)
-    creator_el = opf.find(".//dc:creator", ns)
-    manifest = {
-        item.attrib["id"]: item.attrib["href"]
-        for item in opf.findall(".//opf:manifest/opf:item", ns)
-        if "id" in item.attrib and "href" in item.attrib
-    }
-    spine = [ref.attrib.get("idref") for ref in opf.findall(".//opf:spine/opf:itemref", ns)]
-    chapters = []
-    for idref in spine:
-        href = manifest.get(idref)
-        if not href:
-            continue
-        path = posixpath.normpath(posixpath.join(base, href.split("#")[0]))
-        try:
-            html = _decode(zf.read(path))
-        except KeyError:
-            continue
-        _, txt = _html_to_text(html, prefer_main=False)
-        if txt.strip():
-            chapters.append(txt)
-    text = _clean("\n\n".join(chapters))
-    if not text:
-        raise IngestError("EPUB 中没有可提取的文字。")
-    meta = {"chapters": len(chapters)}
-    if creator_el is not None and creator_el.text:
-        meta["author"] = creator_el.text.strip()
-    title = title_el.text.strip() if title_el is not None and title_el.text else name
-    return Document(title, name, "epub", text, meta)
+
+    with zf_ctx as zf:
+        names = [n for n in zf.namelist() if not n.endswith("/")]
+        exact_set = set(names)
+        norm_map: dict[str, str] = {}
+        lower_map: dict[str, str] = {}
+        for n in names:
+            norm = posixpath.normpath(n.replace("\\", "/")).lstrip("/")
+            norm_map.setdefault(norm, n)
+            lower_map.setdefault(norm.lower(), n)
+
+        def _resolve_member(candidate: str) -> str | None:
+            if not candidate:
+                return None
+            variants = [candidate]
+            unq = unquote(candidate)
+            if unq != candidate:
+                variants.append(unq)
+            for cand in variants:
+                if cand in exact_set:
+                    return cand
+                norm = posixpath.normpath(cand.replace("\\", "/")).lstrip("/")
+                if norm in norm_map:
+                    return norm_map[norm]
+                hit = lower_map.get(norm.lower())
+                if hit is not None:
+                    return hit
+            return None
+
+        def _resolve_href(base_dir: str, href: str) -> str | None:
+            raw_href = (href or "").split("#", 1)[0].strip()
+            if not raw_href:
+                return None
+            for cand in (raw_href, unquote(raw_href)):
+                joined = posixpath.join(base_dir, cand) if base_dir else cand
+                hit = _resolve_member(joined) or _resolve_member(cand)
+                if hit is not None:
+                    return hit
+            return None
+
+        # 1. 定位 OPF：优先 META-INF/container.xml（容错解析），失败则自动扫描包内 .opf 文件
+        opf_member: str | None = None
+        container_member = _resolve_member("META-INF/container.xml")
+        if container_member is not None:
+            try:
+                container = _parse_xml_tolerant(zf.read(container_member))
+                for el in container.iter():
+                    if _xml_local(el.tag) == "rootfile":
+                        full_path = next(
+                            (v for k, v in el.attrib.items() if k.lower() == "full-path" and v),
+                            "",
+                        )
+                        hit = _resolve_member(full_path)
+                        if hit is not None:
+                            opf_member = hit
+                            break
+            except Exception:  # noqa: BLE001
+                opf_member = None
+
+        if opf_member is None:
+            opf_candidates = [n for n in names if n.lower().endswith(".opf")]
+            opf_candidates.sort(key=lambda n: (n.count("/"), n.lower()))
+            if opf_candidates:
+                opf_member = opf_candidates[0]
+
+        # 2. 解析 OPF 元数据、manifest 与 spine（命名空间宽松 + 容错恢复）
+        title = ""
+        author = ""
+        chapter_members: list[str] = []
+        seen_members: set[str] = set()
+
+        def _is_doc_item(href: str, media_type: str) -> bool:
+            mt = (media_type or "").lower()
+            hl = (href or "").split("#", 1)[0].lower()
+            if mt:
+                if "html" in mt:
+                    return True
+                if any(mt.startswith(p) for p in ("image/", "audio/", "video/", "font/", "text/css")):
+                    return False
+                if "ncx" in mt or "svg" in mt or "javascript" in mt or "opentype" in mt:
+                    return False
+            return hl.endswith((".xhtml", ".html", ".htm", ".xml")) and not hl.endswith((".ncx", ".opf"))
+
+        if opf_member is not None:
+            try:
+                opf = _parse_xml_tolerant(zf.read(opf_member))
+            except Exception as exc:  # noqa: BLE001
+                opf = None
+                opf_err: Exception | None = exc
+            else:
+                opf_err = None
+
+            if opf is not None:
+                base = posixpath.dirname(opf_member)
+                manifest: dict[str, tuple[str, str]] = {}
+                manifest_order: list[tuple[str, str]] = []
+                spine_refs: list[str] = []
+                in_metadata_title = ""
+
+                for el in opf.iter():
+                    loc = _xml_local(el.tag)
+                    if loc == "metadata":
+                        for child in el.iter():
+                            cloc = _xml_local(child.tag)
+                            if cloc == "title" and not in_metadata_title:
+                                txt = _xml_text(child)
+                                if txt:
+                                    in_metadata_title = txt
+                            elif cloc == "creator" and not author:
+                                txt = _xml_text(child)
+                                if txt:
+                                    author = txt
+                    elif loc == "title" and not title:
+                        txt = _xml_text(el)
+                        if txt:
+                            title = txt
+                    elif loc == "creator" and not author:
+                        txt = _xml_text(el)
+                        if txt:
+                            author = txt
+                    elif loc == "item":
+                        item_id = el.attrib.get("id") or ""
+                        href = el.attrib.get("href") or ""
+                        mtype = el.attrib.get("media-type") or ""
+                        if href:
+                            manifest_order.append((href, mtype))
+                            if item_id:
+                                manifest[item_id] = (href, mtype)
+                    elif loc == "itemref":
+                        idref = el.attrib.get("idref") or ""
+                        if idref:
+                            spine_refs.append(idref)
+
+                title = in_metadata_title or title
+
+                for idref in spine_refs:
+                    entry = manifest.get(idref)
+                    if not entry:
+                        continue
+                    href, mtype = entry
+                    if not _is_doc_item(href, mtype):
+                        continue
+                    member = _resolve_href(base, href)
+                    if member and member not in seen_members:
+                        seen_members.add(member)
+                        chapter_members.append(member)
+
+                # 若 spine 缺失或 idref 未命中，按 manifest 顺序回退读取 HTML/XHTML 文档
+                if not chapter_members:
+                    for href, mtype in manifest_order:
+                        if not _is_doc_item(href, mtype):
+                            continue
+                        member = _resolve_href(base, href)
+                        if member and member not in seen_members:
+                            seen_members.add(member)
+                            chapter_members.append(member)
+        else:
+            opf_err = None
+
+        # 3. 终极兜底：连 OPF 也缺失/损坏时，按自然顺序扫描包内所有 XHTML/HTML 章节
+        if not chapter_members:
+            html_entries = [
+                n for n in names
+                if not n.upper().startswith("META-INF/")
+                and n.lower().endswith((".xhtml", ".html", ".htm"))
+            ]
+            html_entries.sort(key=_natural_sort_key)
+            for member in html_entries:
+                if member not in seen_members:
+                    seen_members.add(member)
+                    chapter_members.append(member)
+
+        if not chapter_members and opf_err is not None:
+            raise IngestError(f"EPUB 结构无法解析：{opf_err}") from opf_err
+
+        chapters = []
+        first_html_title = ""
+        for member in chapter_members:
+            try:
+                html = _decode(zf.read(member))
+            except KeyError:
+                continue
+            htitle, txt = _html_to_text(html, prefer_main=False)
+            if not first_html_title and htitle:
+                first_html_title = htitle
+            if txt.strip():
+                chapters.append(txt)
+
+        text = _clean("\n\n".join(chapters))
+        if not text:
+            if _resolve_member("META-INF/encryption.xml") is not None:
+                raise IngestError("EPUB 中没有可提取的文字（检测到加密元数据，该书可能受 DRM 保护，需先解除 DRM）。")
+            raise IngestError("EPUB 中没有可提取的文字。")
+
+        meta: dict[str, object] = {"chapters": len(chapters)}
+        if author:
+            meta["author"] = author
+        final_title = title or first_html_title or name
+        return Document(final_title, name, "epub", text, meta)
 
 
 def parse_docx(data: bytes, name: str) -> Document:

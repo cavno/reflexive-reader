@@ -3011,6 +3011,12 @@ const SECRET_KEY_INFO = {
     desc: "用于经 OpenRouter 聚合网关调用多家前沿模型。",
     verifyLabel: "保存后立即测试 OpenRouter 密钥状态（免额度）",
   },
+  NYT_API_KEY: {
+    label: "纽约时报 Books API 密钥",
+    placeholder: "粘贴 developer.nytimes.com 应用的 API Key",
+    desc: "用于“探索”中的<b>纽约时报畅销书</b>书单（在 developer.nytimes.com 免费注册应用并启用 Books API）；未配置时其余书单与论文热榜照常可用。",
+    verifyLabel: "保存后立即测试 Books API 连通性（免费接口）",
+  },
   ASR_API_KEY: {
     label: "备用语音转写（ASR）密钥",
     placeholder: "粘贴 Groq / 硅基流动 / OpenAI 兼容语音转写密钥",
@@ -3243,6 +3249,7 @@ function openSecretKeyDialog(secretKey) {
 
   async function refreshAfterSecret(res) {
     S.settings = res;
+    if (S.view === "explore") { S.explore.sources = null; S.explore.cache = {}; openExplore(); return; }
     renderSettings();
     try {
       S.config = await api("/api/config");
@@ -3384,11 +3391,143 @@ async function openSettings() {
   if (matchMedia("(max-width: 860px)").matches) $("#main").scrollIntoView(); else window.scrollTo(0, 0);  // 手机上内容区在侧栏下方
 }
 
+// ------------------------------------------------------------------ 探索：书单 / 论文热榜 → 预填上传表单
+S.explore = { sources: null, source: "", option: {}, cache: {}, data: null, error: "", loading: false, seq: 0 };
+
+async function openExplore() {
+  clearTimeout(S.poll);
+  S.view = "explore"; S.job = null;
+  renderHistory();
+  const X = S.explore;
+  if (!isAdmin()) { $("#main").innerHTML = `<div class="notice err">“探索”用于挑选要剖析的内容，需要管理员登录。</div>`; return; }
+  if (!X.sources) {
+    $("#main").innerHTML = `<section class="explore"><p class="muted">加载中…</p></section>`;
+    try { X.sources = (await api("/api/explore/sources")).sources; }
+    catch (e) { $("#main").innerHTML = `<div class="notice err">${esc(e.message)}</div>`; return; }
+  }
+  if (!X.sources.some((s) => s.key === X.source)) X.source = (X.sources.find((s) => s.enabled) || X.sources[0])?.key || "";
+  await loadExplore();
+  if (matchMedia("(max-width: 860px)").matches) $("#main").scrollIntoView(); else window.scrollTo(0, 0);
+}
+
+const exSrc = () => S.explore.sources?.find((s) => s.key === S.explore.source);
+const exOpt = () => { const s = exSrc(); return S.explore.option[s?.key] || s?.options?.[0]?.value || ""; };
+
+async function loadExplore(refresh = false) {
+  const X = S.explore; const src = exSrc();
+  if (!src || S.view !== "explore") return;
+  const ck = `${src.key}|${exOpt()}`;
+  X.error = ""; X.data = null;
+  if (!src.enabled) { renderExplore(); return; }
+  if (!refresh && X.cache[ck]) { X.data = X.cache[ck]; renderExplore(); return; }
+  const seq = ++X.seq;
+  X.loading = true; renderExplore();
+  try {
+    const d = await api(`/api/explore/${encodeURIComponent(src.key)}?option=${encodeURIComponent(exOpt())}${refresh ? "&refresh=1" : ""}`);
+    if (seq !== X.seq) return;
+    X.data = d; X.cache[ck] = d;
+  } catch (e) {
+    if (seq !== X.seq) return;
+    X.error = e.message;
+  }
+  X.loading = false;
+  if (S.view === "explore") renderExplore();
+}
+
+function exCard(it, i) {
+  const isPaper = it.kind === "paper";
+  const links = (it.links || []).map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label)} ↗</a>`).join("");
+  const desc = it.description ? `<p class="ex-desc">${esc(it.description)}</p>` : "";
+  const actions = isPaper
+    ? `${it.ingest_url ? `<button class="btn small" type="button" data-ex-use="${i}" data-mode="url" title="把论文 PDF 网址填入“网址”，直接剖析全文">剖析全文</button>` : ""}
+       <button class="btn ghost small" type="button" data-ex-use="${i}" data-mode="text" title="把标题与摘要填入“粘贴”">只剖析摘要</button>`
+    : `<button class="btn small" type="button" data-ex-use="${i}" data-mode="file" title="畅销书通常没有公开全文：请上传自己持有的电子书文件">上传电子书</button>
+       ${it.description ? `<button class="btn ghost small" type="button" data-ex-use="${i}" data-mode="text" title="把书名、作者与简介填入“粘贴”">以简介剖析</button>` : ""}`;
+  return `<article class="ex-card">
+    ${it.image ? `<img class="ex-cover ${isPaper ? "paper" : ""}" src="${esc(it.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<div class="ex-cover ex-ph ${isPaper ? "paper" : ""}">${isPaper ? "论文" : "书"}</div>`}
+    <div class="ex-main">
+      <div class="ex-title">${it.rank ? `<span class="ex-rank">${esc(it.rank)}</span>` : ""}${it.url ? `<a href="${esc(it.url)}" target="_blank" rel="noopener noreferrer">${esc(it.title)}</a>` : esc(it.title)}</div>
+      ${it.authors ? `<div class="ex-auth">${esc(it.authors)}</div>` : ""}
+      ${(it.meta || []).length ? `<div class="ex-meta">${it.meta.map((m) => `<span>${esc(m)}</span>`).join("")}</div>` : ""}
+      ${desc}
+      <div class="ex-actions">${actions}<span class="ex-links">${links}</span></div>
+    </div>
+  </article>`;
+}
+
+function renderExplore() {
+  const X = S.explore; const src = exSrc();
+  if (!src) { $("#main").innerHTML = `<div class="notice err">没有可用的探索来源。</div>`; return; }
+  const group = (kind, name) => `<div class="ex-group"><span class="ex-gname">${name}</span>${X.sources.filter((s) => s.kind === kind).map((s) =>
+    `<button type="button" class="ex-src ${s.key === src.key ? "on" : ""} ${s.enabled ? "" : "off"}" data-ex-src="${esc(s.key)}">${esc(s.label)}${s.enabled ? "" : " · 未启用"}</button>`).join("")}</div>`;
+  let body = "";
+  if (!src.enabled) {
+    body = `<div class="notice">${esc(src.label)}需要 <code>${esc(src.needs_key)}</code>。在 developer.nytimes.com 免费注册应用、启用 Books API 后填入即可，保存后立即生效。
+      <div style="margin-top:8px"><button class="btn small" type="button" data-cfg-secret="${esc(src.needs_key)}">🔑 配置 ${esc(src.needs_key)}</button></div></div>`;
+  } else if (X.loading) {
+    body = `<p class="muted ex-loading">正在获取榜单…</p>`;
+  } else if (X.error) {
+    body = `<div class="notice err">${esc(X.error)}</div>`;
+  } else if (X.data) {
+    const d = X.data;
+    body = `${d.warning ? `<div class="notice err">${esc(d.warning)}</div>` : ""}
+      <div class="ex-status muted">${d.list_title ? `${esc(d.list_title)} · ` : ""}${d.items.length} 条${d.note ? ` · ${esc(d.note)}` : ""} · 获取于 ${esc(fmtTime(d.fetched_at))}${d.cached && !d.stale ? "（缓存）" : ""}</div>
+      ${d.items.length ? `<div class="ex-list">${d.items.map(exCard).join("")}</div>` : `<p class="muted">这个榜单暂时是空的。</p>`}`;
+  }
+  $("#main").innerHTML = `<section class="explore">
+    <header class="lib-head">
+      <div><div class="kicker">探索</div><h1 class="rep-title">从书单与热榜挑选要剖析的内容</h1></div>
+      <div class="toolbar">
+        ${src.options.length > 1 ? `<select id="ex-option" aria-label="榜单">${src.options.map((o) => `<option value="${esc(o.value)}" ${o.value === exOpt() ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select>` : ""}
+        ${src.enabled ? `<button class="btn ghost small" type="button" data-ex-refresh="1" ${X.loading ? "disabled" : ""}>刷新</button>` : ""}
+        ${src.homepage ? `<a class="btn ghost small" href="${esc(src.homepage)}" target="_blank" rel="noopener noreferrer">原站 ↗</a>` : ""}
+      </div>
+    </header>
+    <div class="ex-groups">${group("book", "书单")}${group("paper", "论文热榜")}</div>
+    <p class="muted ex-intro">${esc(src.desc)} 论文可一键把 PDF 网址填入左侧表单剖析全文；畅销书一般没有公开全文，请上传自己持有的电子书，或先用简介做一次轻量剖析。</p>
+    ${body}
+  </section>`;
+}
+
+function useExploreItem(i, mode) {
+  const it = S.explore.data?.items?.[i];
+  if (!it) return;
+  const src = exSrc();
+  const title = it.title || "";
+  if (mode === "url" && it.ingest_url) {
+    setSrc("url");
+    $("#url-input").value = it.ingest_url;
+    formMsg(`已填入《${title}》的 PDF 网址。选好服务商与模型后点“开始五阶剖析”。`);
+  } else if (mode === "text") {
+    setSrc("text");
+    $("#title-input").value = title;
+    const lines = [
+      `${it.kind === "paper" ? "论文" : "书名"}：${title}`,
+      it.authors ? `作者：${it.authors}` : "",
+      `来源：${src?.label || ""}${it.rank ? ` 第 ${it.rank} 名` : ""}`,
+      it.url ? `链接：${it.url}` : "",
+      "",
+      `${it.kind === "paper" ? "摘要" : "内容简介"}：`,
+      it.description || "",
+    ].filter((x, k) => x || k === 4);
+    $("#text-input").value = lines.join("\n");
+    formMsg(it.kind === "paper" ? "已填入标题与摘要。只有摘要时剖析会较浅；想剖析全文请改用“剖析全文”。" : "已填入书名、作者与简介。只有简介时剖析会较浅；如有电子书，请改用“文件”上传全文。");
+  } else {
+    setSrc("file");
+    formMsg(`请选择《${title}》的电子书文件（PDF / EPUB / DOCX / TXT）。`);
+    $("#file-input").click();
+  }
+  const sec = $("#new-section");
+  if (matchMedia("(max-width: 860px)").matches) sec?.scrollIntoView({ behavior: "smooth" });
+  toast(`已选用：${title}`, 3000);
+}
+
 // ------------------------------------------------------------------ routing
 function route() {
   const h = decodeURIComponent(location.hash.slice(1)).replace(/\/+$/, "").trim();
   if (h === "library") return openLibrary();
   if (h === "settings") return openSettings();
+  if (h === "explore") return openExplore();
   if (h.startsWith("compare/")) return openCompare(h.slice(8));
   if (h && (S.jobs.some((j) => j.id === h) || h === "example" || /^\d{8}-\d{6}-[0-9a-z_-]+$/i.test(h))) {
     if (S.job?.id !== h || S.view !== "job") openJob(h);
@@ -3429,6 +3568,12 @@ document.addEventListener("click", async (e) => {
   }
   const h = e.target.closest("[data-job]");
   if (h) { openJob(h.dataset.job); return; }
+  if (e.target.closest("[data-explore-open]")) { go("explore"); return; }
+  const exs = e.target.closest("[data-ex-src]");
+  if (exs) { S.explore.source = exs.dataset.exSrc; loadExplore(); return; }
+  if (e.target.closest("[data-ex-refresh]")) { loadExplore(true); return; }
+  const exu = e.target.closest("[data-ex-use]");
+  if (exu) { useExploreItem(Number(exu.dataset.exUse), exu.dataset.mode); return; }
   if (e.target.closest("[data-src]")) { setSrc(e.target.closest("[data-src]").dataset.src); return; }
   if (e.target.closest("[data-quick]")) { S.quick = e.target.closest("[data-quick]").dataset.quick; renderHistory(); return; }
   if (e.target.closest("#open-library, [data-goto-lib]")) { if (location.hash === "#library") openLibrary(); else location.hash = "library"; return; }
@@ -3642,6 +3787,7 @@ document.addEventListener("click", async (e) => {
 
 document.addEventListener("change", (e) => {
   if (e.target.matches("[data-set]")) { updateSettingsDirty(); return; }
+  if (e.target.id === "ex-option") { S.explore.option[S.explore.source] = e.target.value; loadExplore(); return; }
   const L = S.lib;
   if (e.target.matches("[data-facet]")) {
     const k = e.target.dataset.facet; L.sel[k] = L.sel[k] || new Set();

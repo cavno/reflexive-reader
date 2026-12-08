@@ -3011,6 +3011,12 @@ const SECRET_KEY_INFO = {
     desc: "用于经 OpenRouter 聚合网关调用多家前沿模型。",
     verifyLabel: "保存后立即测试 OpenRouter 密钥状态（免额度）",
   },
+  OPENALEX_API_KEY: {
+    label: "OpenAlex API 密钥（可选）",
+    placeholder: "粘贴 openalex.org 账户中的 API Key",
+    desc: "用于“探索”中的 <b>OpenAlex 高被引论文</b>；不填也能用，填了每日限额更高。",
+    verifyLabel: "保存后立即请求 1 条记录测试",
+  },
   NYT_API_KEY: {
     label: "纽约时报 Books API 密钥",
     placeholder: "粘贴 developer.nytimes.com 应用的 API Key",
@@ -3441,6 +3447,8 @@ function exCard(it, i) {
   const actions = isPaper
     ? `${it.ingest_url ? `<button class="btn small" type="button" data-ex-use="${i}" data-mode="url" title="把论文 PDF 网址填入“网址”，直接剖析全文">剖析全文</button>` : ""}
        <button class="btn ghost small" type="button" data-ex-use="${i}" data-mode="text" title="把标题与摘要填入“粘贴”">只剖析摘要</button>`
+    : it.ingest_url
+    ? `<button class="btn small" type="button" data-ex-use="${i}" data-mode="url" title="公版书：把全文网址填入“网址”，直接剖析全文">剖析全文</button>`
     : `<button class="btn small" type="button" data-ex-use="${i}" data-mode="file" title="畅销书通常没有公开全文：请上传自己持有的电子书文件">上传电子书</button>
        ${it.description ? `<button class="btn ghost small" type="button" data-ex-use="${i}" data-mode="text" title="把书名、作者与简介填入“粘贴”">以简介剖析</button>` : ""}`;
   return `<article class="ex-card">
@@ -3484,7 +3492,7 @@ function renderExplore() {
       </div>
     </header>
     <div class="ex-groups">${group("book", "书单")}${group("paper", "论文热榜")}</div>
-    <p class="muted ex-intro">${esc(src.desc)} 论文可一键把 PDF 网址填入左侧表单剖析全文；畅销书一般没有公开全文，请上传自己持有的电子书，或先用简介做一次轻量剖析。</p>
+    <p class="muted ex-intro">${esc(src.desc)} 论文与公版书可一键把全文网址填入左侧表单；畅销书一般没有公开全文，请上传自己持有的电子书，或先用简介做一次轻量剖析。</p>
     ${body}
   </section>`;
 }
@@ -3497,7 +3505,7 @@ function useExploreItem(i, mode) {
   if (mode === "url" && it.ingest_url) {
     setSrc("url");
     $("#url-input").value = it.ingest_url;
-    formMsg(`已填入《${title}》的 PDF 网址。选好服务商与模型后点“开始五阶剖析”。`);
+    formMsg(`已填入《${title}》的全文网址。选好服务商与模型后点“开始五阶剖析”。`);
   } else if (mode === "text") {
     setSrc("text");
     $("#title-input").value = title;

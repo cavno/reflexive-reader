@@ -1368,6 +1368,7 @@ def _readonly_settings() -> dict:
         "OPENROUTER_API_KEY": settings.openrouter_api_key,
         "ASR_API_KEY": settings.asr_api_key,
         "NYT_API_KEY": settings.nyt_api_key,
+        "OPENALEX_API_KEY": settings.openalex_api_key,
     }
     clis = []
     for p in CLI_PROVIDERS:

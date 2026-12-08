@@ -168,13 +168,17 @@ OpenRouter 用一个密钥即可切换 Claude / GPT / Gemini（模型名如 `goo
 
 | 来源 | 说明 | 选用后 |
 |---|---|---|
+| 豆瓣读书 | Top 250 与新书速递；豆瓣已无公开接口，解析公开网页，被拦截时提示并退回缓存 | 上传电子书 / 以简介剖析 |
 | 纽约时报畅销书 | 官方 Books API，9 个常用榜单；需要 `NYT_API_KEY`（[developer.nytimes.com](https://developer.nytimes.com) 免费申请，可在“网页设置”弹窗填写、立即生效） | 上传电子书 / 以简介剖析 |
 | Amazon 畅销书 | 总榜、Kindle、商业、科学、历史；Amazon 没有公开接口，解析公开网页，被反爬拦截时提示并退回缓存 | 上传电子书 / 以简介剖析 |
 | Open Library 热门 | 今日 / 本周 / 本月 / 今年，公开接口无需密钥 | 上传电子书 |
+| 古腾堡公版书 | Project Gutenberg 下载排行（Gutendex 接口），可按语言筛选 | 剖析全文（EPUB / 纯文本） |
 | Hugging Face 热门论文 | 每日论文按社区点赞排序（最新一期 / 近 7 天） | 剖析全文（arXiv PDF 网址）/ 只剖析摘要 |
 | arXiv 最新论文 | 9 个领域按提交时间倒序 | 剖析全文 / 只剖析摘要 |
+| OpenAlex 高被引论文 | 10 个学科近 12 个月被引最多的论文；`OPENALEX_API_KEY` 可选（提高限额，可在网页设置弹窗填写） | 开放获取的剖析全文 / 只剖析摘要 |
+| bioRxiv / medRxiv 预印本 | 生物学 / 医学预印本最近 7 天的新论文（官方接口） | 剖析全文 / 只剖析摘要 |
 
-畅销书一般没有可合法获取的全文：请上传自己持有的电子书，或先用简介做一次轻量剖析。
+畅销书一般没有可合法获取的全文：请上传自己持有的电子书，或先用简介做一次轻量剖析。不接入 Z-Library、Sci-Hub 等传播盗版内容的站点。
 榜单在内存中缓存 `EXPLORE_CACHE_MINUTES` 分钟（默认 60，“刷新”可强制重取）；上游失败时显示上次成功的结果并提示，某个来源不可用不影响其他来源。
 
 ## 资料库：剖析记录的保存、整理、导入导出
@@ -295,7 +299,7 @@ app/
   export_pdf.py  PDF 导出（无头 Chromium；禁用脚本、拦截网络）
   export_docx.py 出版级 Word (.docx) 导出（单篇剖析 / 多模型对比 / 单模型与跨模型改写）
   store.py       持久化存储（jobs/ + compare_rewrites/ + sources/ 原文库 + index.json 索引；旧目录自动迁移）
-  explore.py     探索：纽约时报 / Amazon / Open Library 书单与 Hugging Face / arXiv 论文榜（缓存与降级）
+  explore.py     探索：豆瓣 / 纽约时报 / Amazon / Open Library / 古腾堡书单与 Hugging Face / arXiv / OpenAlex / bioRxiv 论文榜（缓存与降级）
   library.py     资料库：分面元数据、搜索、导入/导出（JSON / ZIP / Markdown 数据块）与命令行
   auth.py        访问权限：访客/管理员、scrypt 密码、签名 Cookie、登录限流、跨站提交检查
   users.py       管理员账号命令行（python -m app.users add / passwd / del / list / hash / logout-all）

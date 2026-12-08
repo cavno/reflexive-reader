@@ -1186,6 +1186,9 @@ def verify_api_key(key_name: str, api_key: str) -> dict[str, Any]:
     elif k == "NYT_API_KEY":
         from .explore import verify_nyt_key
         return verify_nyt_key(val)
+    elif k == "OPENALEX_API_KEY":
+        from .explore import verify_openalex_key
+        return verify_openalex_key(val)
     else:
         return {"ok": False, "model": "", "status_code": None, "detail": f"不支持验证的密钥项：{k}"}
 

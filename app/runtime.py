@@ -38,6 +38,7 @@ SECRET_KEYS: dict[str, str] = {
     "OPENROUTER_API_KEY": "openrouter_api_key",
     "ASR_API_KEY": "asr_api_key",
     "NYT_API_KEY": "nyt_api_key",
+    "OPENALEX_API_KEY": "openalex_api_key",
 }
 _SECRET_BASE: dict[str, str] = {}
 _SECRET_OVERRIDES: dict[str, str] = {}

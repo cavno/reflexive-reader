@@ -443,6 +443,83 @@ def parse_file(data: bytes, filename: str) -> Document:
     )
 
 
+def _parse_jats_xml(raw_bytes: bytes, source: str) -> Document | None:
+    """解析 NIH PubMed Central 官方 JATS XML 开放获取学术论文全文（禁用外部实体防 XXE）。"""
+    try:
+        root = _parse_xml_tolerant(raw_bytes)
+    except Exception:  # noqa: BLE001
+        return None
+    title = ""
+    authors: list[str] = []
+    abstract_parts: list[str] = []
+    body_parts: list[str] = []
+
+    def _flat(el) -> str:
+        return re.sub(r"\s+", " ", _xml_text(el)).strip()
+
+    for el in root.iter():
+        loc = _xml_local(el.tag)
+        if loc == "article-title" and not title:
+            title = _flat(el)
+        elif loc == "contrib" and (el.attrib.get("contrib-type") or "").lower() in ("author", ""):
+            sn = ""
+            gn = ""
+            for ch in el.iter():
+                cl = _xml_local(ch.tag)
+                if cl == "surname" and not sn:
+                    sn = _flat(ch)
+                elif cl == "given-names" and not gn:
+                    gn = _flat(ch)
+            full = " ".join(x for x in (gn, sn) if x)
+            if full and full not in authors:
+                authors.append(full)
+        elif loc == "abstract" and not abstract_parts:
+            for ch in el.iter():
+                if _xml_local(ch.tag) == "p":
+                    t = _flat(ch)
+                    if t:
+                        abstract_parts.append(t)
+        elif loc == "body" and not body_parts:
+            def _walk_body(node, depth: int = 2) -> None:
+                for ch in node:
+                    cl = _xml_local(ch.tag)
+                    if cl == "sec":
+                        sec_title = ""
+                        for sub in ch:
+                            if _xml_local(sub.tag) == "title":
+                                sec_title = _flat(sub)
+                                break
+                        if sec_title:
+                            body_parts.append(f"{'#' * min(depth, 4)} {sec_title}")
+                        _walk_body(ch, depth + 1)
+                    elif cl == "p":
+                        t = _flat(ch)
+                        if t:
+                            body_parts.append(t)
+                    elif cl == "list":
+                        for li in ch.iter():
+                            if _xml_local(li.tag) == "p":
+                                t = _flat(li)
+                                if t:
+                                    body_parts.append(f"- {t}")
+            _walk_body(el, 2)
+
+    sections: list[str] = []
+    if title:
+        sections.append(f"# {title}")
+    if abstract_parts:
+        sections.append("## Abstract\n\n" + "\n\n".join(abstract_parts))
+    if body_parts:
+        sections.append("\n\n".join(body_parts))
+    text = _clean("\n\n".join(sections))
+    if not text or (not abstract_parts and not body_parts):
+        return None
+    meta: dict[str, object] = {"url": source, "format": "jats_xml"}
+    if authors:
+        meta["author"] = ", ".join(authors[:8]) + (" et al." if len(authors) > 8 else "")
+    return Document(title or source, source, "url", text, meta)
+
+
 def parse_url(url: str) -> Document:
     from . import media
     from .config import settings
@@ -459,17 +536,25 @@ def parse_url(url: str) -> Document:
         return media.extract_media_url(url, classified)
 
     # 2. 流式探测响应头：先看重定向后的真实网址与 Content-Type，防止大音视频直链把内存撑爆
+    from urllib.parse import urlparse
+
     max_non_media_bytes = max(20, int(settings.max_upload_mb)) * 1024 * 1024
     raw_bytes = b""
     ctype = ""
     final_url = url
     encoding = None
+    host = (urlparse(url).hostname or "").lower()
+    use_app_ua = (
+        host.endswith((".wikisource.org", ".wikipedia.org", ".wiktionary.org", ".wikimedia.org"))
+        or host == "eutils.ncbi.nlm.nih.gov"
+    )
+    ua = "ReflexiveReader/2.0 (https://github.com/cavno/reflexive-reader)" if use_app_ua else media._UA
     try:
         with httpx.Client(
             follow_redirects=True,
             timeout=40,
             headers={
-                "User-Agent": media._UA,
+                "User-Agent": ua,
                 "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
             },
         ) as client:
@@ -534,10 +619,14 @@ def parse_url(url: str) -> Document:
 
     text_body = raw_bytes.decode(encoding, errors="replace") if encoding else _decode(raw_bytes)
 
-    # 4. 播客 RSS / Atom XML 订阅源
+    # 4. 播客 RSS / Atom XML 订阅源 & PubMed Central JATS XML 学术论文全文
     if "xml" in ctype or "rss" in ctype or "atom" in ctype or media.is_podcast_rss_xml(text_body):
         if media.is_podcast_rss_xml(text_body):
             return media.extract_podcast_rss_from_xml(text_body, url)
+        if "<pmc-articleset" in text_body[:2000].lower() or "<article-title" in text_body[:6000].lower():
+            jats_doc = _parse_jats_xml(raw_bytes, url)
+            if jats_doc is not None:
+                return jats_doc
 
     # 5. HTML 页面：先探测嵌入的音视频/播客/字幕轨道，再做空壳/反爬页面拦截
     if "html" in ctype or "xml" in ctype or not ctype:

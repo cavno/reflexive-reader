@@ -1369,6 +1369,7 @@ def _readonly_settings() -> dict:
         "ASR_API_KEY": settings.asr_api_key,
         "NYT_API_KEY": settings.nyt_api_key,
         "OPENALEX_API_KEY": settings.openalex_api_key,
+        "SEMANTIC_SCHOLAR_API_KEY": settings.semantic_scholar_api_key,
     }
     clis = []
     for p in CLI_PROVIDERS:

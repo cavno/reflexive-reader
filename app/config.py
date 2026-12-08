@@ -448,6 +448,8 @@ class Settings:
     nyt_api_key: str = field(default_factory=lambda: _env("NYT_API_KEY"))
     # OPENALEX_API_KEY：OpenAlex 密钥（可选，免费申请；不填也能用，填了限额更高）
     openalex_api_key: str = field(default_factory=lambda: _env("OPENALEX_API_KEY"))
+    # SEMANTIC_SCHOLAR_API_KEY：Semantic Scholar 密钥（可选，免费申请；不填也能用，填了可避免共享 IP 429 限流）
+    semantic_scholar_api_key: str = field(default_factory=lambda: _env("SEMANTIC_SCHOLAR_API_KEY"))
     # 榜单缓存分钟数：同一榜单在此时间内只请求一次上游；上游失败时退回上次成功的结果
     explore_cache_minutes: int = field(default_factory=lambda: max(1, _int("EXPLORE_CACHE_MINUTES", 60)))
 

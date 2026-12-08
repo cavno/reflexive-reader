@@ -1189,6 +1189,9 @@ def verify_api_key(key_name: str, api_key: str) -> dict[str, Any]:
     elif k == "OPENALEX_API_KEY":
         from .explore import verify_openalex_key
         return verify_openalex_key(val)
+    elif k == "SEMANTIC_SCHOLAR_API_KEY":
+        from .explore import verify_semantic_scholar_key
+        return verify_semantic_scholar_key(val)
     else:
         return {"ok": False, "model": "", "status_code": None, "detail": f"不支持验证的密钥项：{k}"}
 
@@ -2815,7 +2818,7 @@ def try_extract_embedded_media_from_html(
 
     原则：不干扰纯文字长文（若页面本身已有充分正文且非音视频页，返回 None 沿用文章抓取）。
     """
-    soup = BeautifulSoup(html, "lxml")
+    soup = BeautifulSoup(re.sub(r"^\s*<\?xml[^>]*\?>", "", html or "", count=1), "lxml")
     title = article_title
     og_t = soup.find("meta", property="og:title")
     if (_is_generic_shell_title(title) or not title) and og_t and og_t.get("content"):

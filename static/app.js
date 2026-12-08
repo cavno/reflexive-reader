@@ -3017,6 +3017,12 @@ const SECRET_KEY_INFO = {
     desc: "用于“探索”中的 <b>OpenAlex 高被引论文</b>；不填也能用，填了每日限额更高。",
     verifyLabel: "保存后立即请求 1 条记录测试",
   },
+  SEMANTIC_SCHOLAR_API_KEY: {
+    label: "Semantic Scholar API 密钥（可选）",
+    placeholder: "粘贴 semanticscholar.org 申请的 x-api-key",
+    desc: "用于“探索”中的 <b>Semantic Scholar 热门论文</b>；不填也能用，填了可获得独立配额、避免共享 IP 限流（HTTP 429）。",
+    verifyLabel: "保存后立即请求 1 条记录测试",
+  },
   NYT_API_KEY: {
     label: "纽约时报 Books API 密钥",
     placeholder: "粘贴 developer.nytimes.com 应用的 API Key",
@@ -3448,7 +3454,8 @@ function exCard(it, i) {
     ? `${it.ingest_url ? `<button class="btn small" type="button" data-ex-use="${i}" data-mode="url" title="把论文 PDF 网址填入“网址”，直接剖析全文">剖析全文</button>` : ""}
        <button class="btn ghost small" type="button" data-ex-use="${i}" data-mode="text" title="把标题与摘要填入“粘贴”">只剖析摘要</button>`
     : it.ingest_url
-    ? `<button class="btn small" type="button" data-ex-use="${i}" data-mode="url" title="公版书：把全文网址填入“网址”，直接剖析全文">剖析全文</button>`
+    ? `<button class="btn small" type="button" data-ex-use="${i}" data-mode="url" title="公版 / 开放获取图书：把全文网址填入“网址”，直接剖析全文">剖析全文</button>
+       ${it.description ? `<button class="btn ghost small" type="button" data-ex-use="${i}" data-mode="text" title="把书名、作者与简介填入“粘贴”">以简介剖析</button>` : ""}`
     : `<button class="btn small" type="button" data-ex-use="${i}" data-mode="file" title="畅销书通常没有公开全文：请上传自己持有的电子书文件">上传电子书</button>
        ${it.description ? `<button class="btn ghost small" type="button" data-ex-use="${i}" data-mode="text" title="把书名、作者与简介填入“粘贴”">以简介剖析</button>` : ""}`;
   return `<article class="ex-card">

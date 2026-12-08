@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from .config import CLI_PROVIDERS, ROOT, _normalize_provider, settings
-from . import auth, export_pdf, health, runtime
+from . import auth, explore, export_pdf, health, runtime
 from .export_docx import compare_to_docx, job_to_docx, rewrite_to_docx
 from .ingest import Document, IngestError, parse_file, parse_pasted, parse_url
 from .labels import LABELS
@@ -1342,6 +1342,22 @@ async def library_import(files: list[UploadFile] = File(...), mode: str = Form("
     return result
 
 
+# ---------------------------------------------------------------- 探索：书单 / 论文热榜（仅管理员：不在访客白名单内）
+@app.get("/api/explore/sources")
+def explore_sources() -> dict:
+    return {"sources": explore.list_sources(), "cache_minutes": settings.explore_cache_minutes}
+
+
+@app.get("/api/explore/{source}")
+async def explore_list(source: str, option: str = "", refresh: bool = False) -> dict:
+    if source not in explore.SOURCES:
+        raise HTTPException(404, f"未知的探索来源：{source}")
+    try:
+        return await run_in_threadpool(explore.get_list, source, option, refresh)
+    except explore.ExploreError as exc:
+        raise HTTPException(502, str(exc)) from None
+
+
 # ---------------------------------------------------------------- 网页设置（仅管理员；/api/admin/* 不在访客白名单内）
 def _readonly_settings() -> dict:
     """只读或脱敏展示项。API 密钥只显示“已设置 / 未设置”，绝不返回明文。"""
@@ -1351,6 +1367,7 @@ def _readonly_settings() -> dict:
         "GEMINI_API_KEY": settings.gemini_api_key,
         "OPENROUTER_API_KEY": settings.openrouter_api_key,
         "ASR_API_KEY": settings.asr_api_key,
+        "NYT_API_KEY": settings.nyt_api_key,
     }
     clis = []
     for p in CLI_PROVIDERS:

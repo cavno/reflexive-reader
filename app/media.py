@@ -1183,6 +1183,9 @@ def verify_api_key(key_name: str, api_key: str) -> dict[str, Any]:
         url = f"{settings.openai_base_url.rstrip('/')}/models"
         headers = {"Authorization": f"Bearer {val}"}
         label = "OpenAI 兼容 ASR"
+    elif k == "NYT_API_KEY":
+        from .explore import verify_nyt_key
+        return verify_nyt_key(val)
     else:
         return {"ok": False, "model": "", "status_code": None, "detail": f"不支持验证的密钥项：{k}"}
 

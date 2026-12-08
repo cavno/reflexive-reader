@@ -446,6 +446,8 @@ class Settings:
     # —— “探索”书单 / 论文热榜（app/explore.py）——
     # NYT_API_KEY：纽约时报 Books API 密钥（可选，https://developer.nytimes.com 免费申请；未配置时只隐藏 NYT 书单）
     nyt_api_key: str = field(default_factory=lambda: _env("NYT_API_KEY"))
+    # OPENALEX_API_KEY：OpenAlex 密钥（可选，免费申请；不填也能用，填了限额更高）
+    openalex_api_key: str = field(default_factory=lambda: _env("OPENALEX_API_KEY"))
     # 榜单缓存分钟数：同一榜单在此时间内只请求一次上游；上游失败时退回上次成功的结果
     explore_cache_minutes: int = field(default_factory=lambda: max(1, _int("EXPLORE_CACHE_MINUTES", 60)))
 

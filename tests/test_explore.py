@@ -67,6 +67,58 @@ ARXIV_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
   </entry>
 </feed>"""
 
+DOUBAN_TOP250 = """<html><body><table><tr class="item">
+  <td><a class="nbg" href="https://book.douban.com/subject/1007305/"><img src="https://img.doubanio.com/s1.jpg"></a></td>
+  <td><div class="pl2"><a href="https://book.douban.com/subject/1007305/" title="红楼梦">红楼梦</a></div>
+  <p class="pl">[清] 曹雪芹 著 / 人民文学出版社 / 1996-12 / 59.70元</p>
+  <div class="star"><span class="rating_nums">9.6</span></div>
+  <p class="quote"><span class="inq">都云作者痴，谁解其中味？</span></p></td>
+</tr></table></body></html>"""
+
+DOUBAN_LATEST = """<html><body><ul class="chart-dashed-list">
+<li class="media clearfix"><div class="media__img"><a href="https://book.douban.com/subject/37000001/"><img class="subject-cover" src="https://img.doubanio.com/n1.jpg"></a></div>
+<div class="media__body"><h2 class="clearfix"><a class="fleft" href="https://book.douban.com/subject/37000001/">新书一号</a></h2>
+<p class="subject-abstract color-gray">张三 / 2026-11 / 某出版社</p>
+<p class="clearfix w250"><span class="font-small color-red fleft">8.7</span></p>
+<p class="detail">一本关于阅读的新书。</p></div></li>
+</ul></body></html>"""
+
+GUTENDEX_JSON = {"count": 2, "results": [
+    {"id": 1342, "title": "Pride and Prejudice", "authors": [{"name": "Austen, Jane", "birth_year": 1775, "death_year": 1817}],
+     "subjects": ["Courtship -- Fiction"], "languages": ["en"], "download_count": 90000,
+     "formats": {"application/epub+zip": "https://www.gutenberg.org/ebooks/1342.epub3.images",
+                 "text/plain; charset=us-ascii": "https://www.gutenberg.org/ebooks/1342.txt.utf-8",
+                 "image/jpeg": "https://www.gutenberg.org/cache/epub/1342/pg1342.cover.medium.jpg"}},
+    {"id": 7, "title": "Only Text", "authors": [], "download_count": 5,
+     "formats": {"text/plain; charset=utf-8": "https://www.gutenberg.org/files/7/7-0.txt",
+                 "application/octet-stream": "https://www.gutenberg.org/files/7/7-0.zip"}},
+]}
+
+OPENALEX_JSON = {"results": [
+    {"id": "https://openalex.org/W1", "doi": "https://doi.org/10.1/abc", "display_name": "Cited Work",
+     "authorships": [{"author": {"display_name": "Ann"}}, {"author": {"display_name": "Bob"}}],
+     "publication_date": "2026-03-01", "cited_by_count": 321,
+     "primary_location": {"source": {"display_name": "Nature"}, "landing_page_url": "https://nature.com/x"},
+     "best_oa_location": {"pdf_url": "https://example.org/w1.pdf"}, "open_access": {"is_oa": True},
+     "abstract_inverted_index": {"world": [1], "Hello": [0], "again": [2]}},
+    {"id": "https://openalex.org/W2", "doi": None, "display_name": "Arxiv Work", "authorships": [],
+     "cited_by_count": 50, "primary_location": {"landing_page_url": "https://arxiv.org/abs/2501.00001"},
+     "best_oa_location": {"pdf_url": "https://arxiv.org/pdf/2501.00001v2", "landing_page_url": "https://arxiv.org/abs/2501.00001v2"},
+     "open_access": {"is_oa": True}},
+    {"id": "https://openalex.org/W3", "doi": "https://doi.org/10.1/closed", "display_name": "Closed Work",
+     "authorships": [], "cited_by_count": 10, "primary_location": None, "best_oa_location": None,
+     "open_access": {"is_oa": False}},
+]}
+
+BIORXIV_JSON = {"messages": [{"status": "ok"}], "collection": [
+    {"doi": "10.1101/2026.12.01.000001", "title": "Old Version", "authors": "Li, A.; Wang, B.", "date": "2026-12-01",
+     "version": "1", "type": "new results", "category": "cell_biology", "abstract": "v1 abs"},
+    {"doi": "10.1101/2026.12.01.000001", "title": "New Version", "authors": "Li, A.; Wang, B.", "date": "2026-12-06",
+     "version": "2", "type": "new results", "category": "cell_biology", "abstract": "v2 abs"},
+    {"doi": "10.1101/2026.12.03.000002", "title": "Middle Paper", "authors": "Chen, C.", "date": "2026-12-03",
+     "version": "1", "type": "new results", "category": "neuroscience", "abstract": "mid"},
+]}
+
 
 def _resp(status=200, json=None, text=None, content=None):
     req = httpx.Request("GET", "https://example.test/")
@@ -88,6 +140,11 @@ def fake_http(monkeypatch):
         "openlibrary.org/trending": lambda: _resp(json=OL_JSON),
         "huggingface.co/api/daily_papers": lambda: _resp(json=HF_JSON),
         "export.arxiv.org": lambda: _resp(content=ARXIV_XML),
+        "book.douban.com/top250": lambda: _resp(text=DOUBAN_TOP250),
+        "book.douban.com/latest": lambda: _resp(text=DOUBAN_LATEST),
+        "gutendex.com": lambda: _resp(json=GUTENDEX_JSON),
+        "api.openalex.org": lambda: _resp(json=OPENALEX_JSON),
+        "api.biorxiv.org": lambda: _resp(json=BIORXIV_JSON),
     }
 
     def fake(url, *, params=None, headers=None):
@@ -99,6 +156,7 @@ def fake_http(monkeypatch):
 
     monkeypatch.setattr(explore, "http_get", fake)
     monkeypatch.setattr(settings, "nyt_api_key", "")
+    monkeypatch.setattr(settings, "openalex_api_key", "")
     monkeypatch.setattr(settings, "explore_cache_minutes", 60)
     explore.clear_cache()
     yield calls, routes
@@ -108,7 +166,8 @@ def fake_http(monkeypatch):
 def test_nyt_disabled_without_key(fake_http):
     src = {s["key"]: s for s in explore.list_sources()}
     assert src["nyt"]["enabled"] is False and src["nyt"]["needs_key"] == "NYT_API_KEY"
-    assert all(src[k]["enabled"] for k in ("amazon", "openlibrary", "hf_papers", "arxiv"))
+    assert all(src[k]["enabled"] for k in src if k != "nyt")
+    assert {"douban", "gutenberg", "openalex", "biorxiv"} <= set(src)
     with pytest.raises(explore.ExploreError, match="NYT_API_KEY"):
         explore.get_list("nyt")
     assert fake_http[0] == []  # 没有密钥时不发请求
@@ -246,3 +305,70 @@ def test_nyt_key_via_secret_dialog(fake_http, monkeypatch, tmp_path):
     fake_http[1]["api.nytimes.com/svc/books/v3/lists/names"] = lambda: _resp(401, json={})
     v = media.verify_api_key("NYT_API_KEY", "bad")
     assert v["ok"] is False and v["status_code"] == 401
+
+
+def test_no_piracy_sources():
+    names = " ".join(f"{k} {s.label} {s.homepage}" for k, s in explore.SOURCES.items()).lower()
+    for bad in ("z-lib", "zlib", "sci-hub", "scihub", "libgen"):
+        assert bad not in names
+
+
+def test_douban_top250_two_pages(fake_http):
+    d = explore.get_list("douban", "top250")
+    assert [c[0] for c in fake_http[0]] == ["https://book.douban.com/top250?start=0", "https://book.douban.com/top250?start=25"]
+    a = d["items"][0]
+    assert a["title"] == "红楼梦" and a["authors"] == "[清] 曹雪芹 著" and a["id"] == "1007305"
+    assert "豆瓣 9.6 分" in a["meta"] and a["description"] == "都云作者痴，谁解其中味？"
+    assert a["url"] == "https://book.douban.com/subject/1007305/" and a["image"].endswith("s1.jpg")
+    assert len(d["items"]) == 1  # 两页返回同一条目时跨页去重
+
+
+def test_douban_latest_and_block(fake_http):
+    d = explore.get_list("douban", "latest")
+    (b,) = d["items"]
+    assert b["title"] == "新书一号" and b["authors"] == "张三" and "豆瓣 8.7 分" in b["meta"]
+    assert b["description"] == "一本关于阅读的新书。"
+    explore.clear_cache()
+    fake_http[1]["book.douban.com/latest"] = lambda: _resp(text="<html>请访问 sec.douban.com 完成验证</html>")
+    with pytest.raises(explore.ExploreError, match="拦截"):
+        explore.get_list("douban", "latest")
+    fake_http[1]["book.douban.com/top250"] = lambda: _resp(418, text="")
+    with pytest.raises(explore.ExploreError, match="418"):
+        explore.get_list("douban", "top250")
+
+
+def test_gutenberg_fulltext_links(fake_http):
+    d = explore.get_list("gutenberg", "en")
+    assert fake_http[0][-1][1] == {"sort": "popular", "languages": "en"}
+    pp, only = d["items"]
+    assert pp["ingest_url"] == "https://www.gutenberg.org/ebooks/1342.epub3.images"  # 优先 EPUB
+    assert pp["authors"] == "Austen, Jane（1775–1817）" and "公版 · 全文可用" in pp["meta"]
+    assert only["ingest_url"] == "https://www.gutenberg.org/files/7/7-0.txt"  # 不用 zip
+    explore.get_list("gutenberg", "")
+    assert fake_http[0][-1][1] == {"sort": "popular"}
+
+
+def test_openalex_parse_and_optional_key(fake_http, monkeypatch):
+    d = explore.get_list("openalex", "27")
+    params = fake_http[0][-1][1]
+    assert "primary_topic.field.id:27" in params["filter"] and params["sort"] == "cited_by_count:desc"
+    assert "api_key" not in params
+    w1, w2, w3 = d["items"]
+    assert w1["description"] == "Hello world again" and w1["ingest_url"] == "https://example.org/w1.pdf"
+    assert w1["url"] == "https://doi.org/10.1/abc" and "被引 321 次" in w1["meta"] and "Nature" in w1["meta"]
+    assert w2["ingest_url"] == "https://arxiv.org/pdf/2501.00001"
+    assert w3["ingest_url"] == "" and "非开放获取" in w3["meta"]
+    monkeypatch.setattr(settings, "openalex_api_key", "oa-key-9")
+    explore.get_list("openalex", "17", refresh=True)
+    assert fake_http[0][-1][1]["api_key"] == "oa-key-9"
+    assert explore.verify_openalex_key("oa-key-9")["ok"] is True
+
+
+def test_biorxiv_dedup_versions(fake_http):
+    d = explore.get_list("biorxiv", "medrxiv")
+    assert fake_http[0][-1][0] == "https://api.biorxiv.org/details/medrxiv/7d/0/json"
+    a, b = d["items"]
+    assert a["title"] == "New Version" and a["description"] == "v2 abs"
+    assert a["ingest_url"] == "https://www.medrxiv.org/content/10.1101/2026.12.01.000001v2.full.pdf"
+    assert a["authors"] == "Li, A., Wang, B." and "cell biology" in a["meta"]
+    assert b["title"] == "Middle Paper"

@@ -6,6 +6,12 @@
 - openlibrary  Open Library 热门图书（公开 JSON 接口，无需密钥）
 - hf_papers    Hugging Face 每日论文（按点赞数排序的社区热门论文，公开 JSON 接口）
 - arxiv        arXiv 各领域最新论文（官方 Atom 接口）
+- douban       豆瓣读书 Top 250 / 新书速递（无官方接口，尽力解析公开网页；被拦截时报错并退回缓存）
+- gutenberg    Project Gutenberg 公版书下载排行（Gutendex 公开接口；附 EPUB / 纯文本全文链接，可直接剖析全文）
+- openalex     OpenAlex 近一年各学科高被引论文（公开接口；OPENALEX_API_KEY 可选，提高限额）
+- biorxiv      bioRxiv / medRxiv 最新预印本（官方接口）
+
+不接入 Z-Library、Sci-Hub 等传播盗版的站点。
 
 每个条目统一成 Item 字典；论文附带可直接交给“网址”剖析的 PDF 链接（ingest_url），
 书籍通常没有可合法获取的全文，前端提供“以简介剖析”（预填粘贴框）或提示上传电子书文件。
@@ -86,17 +92,45 @@ ARXIV_CATEGORIES = [
     ("stat.ML", "统计机器学习 stat.ML"),
 ]
 
+DOUBAN_LISTS = [("top250", "豆瓣读书 Top 250"), ("latest", "新书速递")]
+
+GUTENBERG_LANGS = [("", "全部语言"), ("zh", "中文"), ("en", "英文"), ("fr", "法文"), ("de", "德文")]
+
+# OpenAlex 学科（field）编号：https://api.openalex.org/fields
+OPENALEX_FIELDS = [
+    ("17", "计算机科学"),
+    ("27", "医学"),
+    ("13", "生物化学、遗传与分子生物学"),
+    ("20", "经济学、计量与金融"),
+    ("33", "社会科学"),
+    ("32", "心理学"),
+    ("31", "物理学与天文学"),
+    ("12", "艺术与人文"),
+    ("14", "商业、管理与会计"),
+    ("23", "环境科学"),
+]
+
+BIORXIV_SERVERS = [("biorxiv", "bioRxiv 生物学"), ("medrxiv", "medRxiv 医学")]
+
 SOURCES: dict[str, Source] = {s.key: s for s in [
+    Source("douban", "豆瓣读书", "book", "豆瓣读书 Top 250 与新书速递（解析公开网页，偶尔会被豆瓣拦截）。",
+           DOUBAN_LISTS, homepage="https://book.douban.com/"),
     Source("nyt", "纽约时报畅销书", "book", "《纽约时报》每周畅销书榜（官方 Books API）。",
            NYT_LISTS, needs_key="NYT_API_KEY", homepage="https://www.nytimes.com/books/best-sellers/"),
     Source("amazon", "Amazon 畅销书", "book", "Amazon.com 每小时更新的图书畅销榜（解析公开网页，偶尔会被反爬拦截）。",
            AMAZON_LISTS, homepage="https://www.amazon.com/gp/bestsellers/books"),
     Source("openlibrary", "Open Library 热门", "book", "Internet Archive 旗下 Open Library 的热门图书（公开接口，无需密钥）。",
            OPENLIBRARY_PERIODS, homepage="https://openlibrary.org/trending"),
+    Source("gutenberg", "古腾堡公版书", "book", "Project Gutenberg 近 30 天下载最多的公版书（Gutendex 接口），可直接剖析全文。",
+           GUTENBERG_LANGS, homepage="https://www.gutenberg.org/browse/scores/top"),
     Source("hf_papers", "Hugging Face 热门论文", "paper", "Hugging Face 每日论文，按社区点赞数排序（AI / ML 方向热榜）。",
            HF_RANGES, homepage="https://huggingface.co/papers"),
     Source("arxiv", "arXiv 最新论文", "paper", "arXiv 各领域最新提交的论文（官方 API）。",
            ARXIV_CATEGORIES, homepage="https://arxiv.org/"),
+    Source("openalex", "OpenAlex 高被引论文", "paper", "OpenAlex 开放学术图谱中近 12 个月各学科被引最多的论文；有开放获取全文的可直接剖析。",
+           OPENALEX_FIELDS, homepage="https://openalex.org/"),
+    Source("biorxiv", "bioRxiv / medRxiv 预印本", "paper", "生物学与医学预印本平台最新发布的论文（官方 API）。",
+           BIORXIV_SERVERS, homepage="https://www.biorxiv.org/"),
 ]}
 
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
@@ -362,9 +396,210 @@ def fetch_arxiv(option: str) -> dict:
     return {"items": items, "note": "按提交时间倒序（arXiv 没有官方热度榜）。"}
 
 
+# ---------------------------------------------------------------- 豆瓣读书（网页解析）
+_DOUBAN_SUBJECT = re.compile(r"https?://book\.douban\.com/subject/(\d+)/?")
+
+
+def _douban_parse(html: str) -> list[dict]:
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "lxml")
+    # Top 250：table tr.item；新书速递：li.media / ul li。统一按“包含条目链接的最小块”解析
+    blocks = soup.select("tr.item, li.media, ul.chart-dashed-list > li, li.subject-item")
+    items: list[dict] = []
+    seen: set[str] = set()
+    for blk in blocks:
+        link = None
+        for a in blk.select("a[href*='book.douban.com/subject/']"):
+            if _clean(a.get("title") or a.get_text(" ")):
+                link = a
+                break
+        if not link:
+            continue
+        m = _DOUBAN_SUBJECT.match(link.get("href", ""))
+        if not m or m.group(1) in seen:
+            continue
+        seen.add(m.group(1))
+        title = _clean(link.get("title") or link.get_text(" "))
+        info_el = blk.select_one("p.pl, p.subject-abstract, .pub, p.color-gray")
+        info = _clean(info_el.get_text(" ")) if info_el else ""
+        authors = info.split(" / ")[0] if info else ""
+        meta = []
+        rating = blk.select_one(".rating_nums, span.font-small.color-red, .rating_num")
+        if rating and _clean(rating.get_text()):
+            meta.append(f"豆瓣 {_clean(rating.get_text())} 分")
+        if info:
+            meta.append(" / ".join(info.split(" / ")[1:])[:60])
+        desc_el = blk.select_one("span.inq, p.detail, .info p")
+        img = blk.select_one("img")
+        url = f"https://book.douban.com/subject/{m.group(1)}/"
+        items.append(_item(id=m.group(1), rank=len(items) + 1, title=title, authors=authors,
+                           description=desc_el.get_text(" ") if desc_el else "",
+                           image=img.get("src", "") if img else "", url=url, meta=meta, kind="book",
+                           links=[{"label": "豆瓣", "url": url}]))
+        if len(items) >= MAX_ITEMS:
+            break
+    return items
+
+
+def fetch_douban(option: str) -> dict:
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "zh-CN,zh;q=0.9",
+               "Referer": "https://book.douban.com/"}
+    if option == "latest":
+        pages = ["https://book.douban.com/latest"]
+    else:
+        pages = ["https://book.douban.com/top250?start=0", "https://book.douban.com/top250?start=25"]
+    items: list[dict] = []
+    for i, url in enumerate(pages):
+        try:
+            html = _get(url, "豆瓣读书", headers=headers).text
+        except ExploreError:
+            if items:  # 第二页失败时保留第一页
+                break
+            raise
+        page = _douban_parse(html)
+        if not page and i == 0:
+            if re.search(r"sec\.douban\.com|验证码|异常请求|captcha", html, re.I):
+                raise ExploreError("豆瓣暂时拦截了服务器的访问（异常请求验证），请稍后再试，或先看其他书单。")
+            raise ExploreError("没能从豆瓣页面中解析出书单（页面结构可能已变更）。")
+        have = {x["id"] for x in items}
+        for it in page:
+            if it["id"] in have:
+                continue
+            it["rank"] = len(items) + 1
+            items.append(it)
+    return {"items": items[:MAX_ITEMS], "note": "评分与排名以豆瓣页面为准。"}
+
+
+# ---------------------------------------------------------------- Project Gutenberg（Gutendex）
+def _gutenberg_fulltext(formats: dict) -> str:
+    for mime in ("application/epub+zip", "text/plain; charset=utf-8", "text/plain; charset=us-ascii", "text/plain"):
+        for k, v in formats.items():
+            if k.startswith(mime) and isinstance(v, str) and v.startswith("http") and not v.endswith(".zip"):
+                return v
+    return ""
+
+
+def fetch_gutenberg(option: str) -> dict:
+    params: dict[str, Any] = {"sort": "popular"}
+    if option:
+        params["languages"] = option
+    data = _json(_get("https://gutendex.com/books/", "Gutendex（古腾堡）", params=params), "Gutendex（古腾堡）")
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        raise ExploreError("Gutendex 返回格式异常。")
+    items = []
+    for b in results[:MAX_ITEMS]:
+        if not isinstance(b, dict) or not b.get("title"):
+            continue
+        formats = b.get("formats") if isinstance(b.get("formats"), dict) else {}
+        authors = []
+        for a in b.get("authors") or []:
+            if isinstance(a, dict) and a.get("name"):
+                yrs = "–".join(str(y) for y in (a.get("birth_year"), a.get("death_year")) if y)
+                authors.append(f"{a['name']}（{yrs}）" if yrs else a["name"])
+        url = f"https://www.gutenberg.org/ebooks/{b.get('id')}"
+        meta = [f"近 30 天下载 {b.get('download_count') or 0} 次", "公版 · 全文可用"]
+        meta += [str(x) for x in (b.get("subjects") or [])[:2]]
+        items.append(_item(
+            id=str(b.get("id")), rank=len(items) + 1, title=b.get("title"), authors="; ".join(authors),
+            description="", image=formats.get("image/jpeg", ""), url=url, ingest_url=_gutenberg_fulltext(formats),
+            meta=meta, kind="book", links=[{"label": "Gutenberg", "url": url}],
+        ))
+    return {"items": items, "note": "公有领域作品，可合法获取全文直接剖析。"}
+
+
+# ---------------------------------------------------------------- OpenAlex
+def _openalex_abstract(inv: Any) -> str:
+    if not isinstance(inv, dict):
+        return ""
+    pos: list[tuple[int, str]] = []
+    for word, idxs in inv.items():
+        for i in idxs if isinstance(idxs, list) else []:
+            if isinstance(i, int):
+                pos.append((i, word))
+    return " ".join(w for _, w in sorted(pos))
+
+
+def fetch_openalex(option: str) -> dict:
+    since = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 365 * 86400))
+    params: dict[str, Any] = {
+        "filter": f"from_publication_date:{since},primary_topic.field.id:{option},type:article",
+        "sort": "cited_by_count:desc", "per_page": 30,
+        "select": "id,doi,display_name,authorships,publication_date,cited_by_count,primary_location,"
+                  "best_oa_location,open_access,abstract_inverted_index",
+    }
+    key = (settings.openalex_api_key or "").strip()
+    if key:
+        params["api_key"] = key
+    data = _json(_get("https://api.openalex.org/works", "OpenAlex", params=params), "OpenAlex")
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        raise ExploreError("OpenAlex 返回格式异常。")
+    items = []
+    for w in results[:MAX_ITEMS]:
+        if not isinstance(w, dict) or not w.get("display_name"):
+            continue
+        names = [((a.get("author") or {}).get("display_name") or "") for a in (w.get("authorships") or [])
+                 if isinstance(a, dict)]
+        names = [n for n in names if n]
+        doi = str(w.get("doi") or "")
+        prim = w.get("primary_location") if isinstance(w.get("primary_location"), dict) else {}
+        venue = ((prim.get("source") or {}) if isinstance(prim.get("source"), dict) else {}).get("display_name") or ""
+        oa = w.get("best_oa_location") if isinstance(w.get("best_oa_location"), dict) else {}
+        pdf = oa.get("pdf_url") or ""
+        landing = doi or prim.get("landing_page_url") or str(w.get("id") or "")
+        arxiv = _arxiv_id(pdf or str(oa.get("landing_page_url") or "")) if "arxiv" in (pdf + str(oa.get("landing_page_url") or "")) else ""
+        meta = [f"被引 {w.get('cited_by_count') or 0} 次", str(w.get("publication_date") or ""), venue]
+        meta.append("开放获取" if (w.get("open_access") or {}).get("is_oa") else "非开放获取")
+        links = [{"label": "DOI" if doi else "原文页", "url": landing}] if landing else []
+        if pdf:
+            links.append({"label": "PDF", "url": pdf})
+        items.append(_item(
+            id=str(w.get("id") or doi), rank=len(items) + 1, title=w.get("display_name"),
+            authors=", ".join(names[:6]) + (" 等" if len(names) > 6 else ""),
+            description=_openalex_abstract(w.get("abstract_inverted_index")), url=landing,
+            ingest_url=f"https://arxiv.org/pdf/{arxiv}" if arxiv else pdf, meta=meta, kind="paper", links=links,
+        ))
+    return {"items": items, "note": f"{since} 以来发表、按被引次数排序；只有开放获取的论文提供全文链接。"}
+
+
+# ---------------------------------------------------------------- bioRxiv / medRxiv
+def fetch_biorxiv(option: str) -> dict:
+    server = option if option in dict(BIORXIV_SERVERS) else "biorxiv"
+    label = "medRxiv" if server == "medrxiv" else "bioRxiv"
+    data = _json(_get(f"https://api.biorxiv.org/details/{server}/7d/0/json", label), label)
+    coll = data.get("collection") if isinstance(data, dict) else None
+    if not isinstance(coll, list):
+        raise ExploreError(f"{label} 返回格式异常。")
+    latest: dict[str, dict] = {}
+    for p in coll:  # 同一 DOI 可能有多个版本：只保留最新版本
+        if isinstance(p, dict) and p.get("doi") and p.get("title"):
+            old = latest.get(p["doi"])
+            if not old or str(p.get("version") or "") > str(old.get("version") or ""):
+                latest[p["doi"]] = p
+    rows = sorted(latest.values(), key=lambda p: str(p.get("date") or ""), reverse=True)
+    items = []
+    for p in rows[:MAX_ITEMS]:
+        doi, ver = p["doi"], p.get("version") or "1"
+        page = f"https://www.{server}.org/content/{doi}v{ver}"
+        authors = [a.strip() for a in str(p.get("authors") or "").split(";") if a.strip()]
+        items.append(_item(
+            id=doi, rank=len(items) + 1, title=p["title"],
+            authors=", ".join(authors[:6]) + (" 等" if len(authors) > 6 else ""),
+            description=p.get("abstract") or "", url=page, ingest_url=f"{page}.full.pdf",
+            meta=[str(p.get("date") or ""), str(p.get("category") or "").replace("_", " "), p.get("type") or ""],
+            kind="paper", links=[{"label": label, "url": page}, {"label": "PDF", "url": f"{page}.full.pdf"}],
+        ))
+    if not items:
+        raise ExploreError(f"{label} 最近 7 天没有返回论文，请稍后再试。")
+    return {"items": items, "note": "最近 7 天发布，按日期倒序（预印本未经同行评审）。"}
+
+
 FETCHERS: dict[str, Callable[[str], dict]] = {
-    "nyt": fetch_nyt, "amazon": fetch_amazon, "openlibrary": fetch_openlibrary,
-    "hf_papers": fetch_hf_papers, "arxiv": fetch_arxiv,
+    "douban": fetch_douban, "nyt": fetch_nyt, "amazon": fetch_amazon, "openlibrary": fetch_openlibrary,
+    "gutenberg": fetch_gutenberg, "hf_papers": fetch_hf_papers, "arxiv": fetch_arxiv,
+    "openalex": fetch_openalex, "biorxiv": fetch_biorxiv,
 }
 
 
@@ -438,3 +673,17 @@ def verify_nyt_key(key: str) -> dict:
         return {"ok": False, "model": label, "status_code": resp.status_code,
                 "detail": f"HTTP {resp.status_code}：密钥无效或该应用未启用 Books API。"}
     return {"ok": False, "model": label, "status_code": resp.status_code, "detail": f"HTTP {resp.status_code}"}
+
+
+def verify_openalex_key(key: str) -> dict:
+    """密钥弹窗“保存后验证”：请求 1 条记录测试 OpenAlex 密钥。"""
+    label = "OpenAlex"
+    try:
+        resp = http_get("https://api.openalex.org/works", params={"per_page": 1, "select": "id", "api_key": key})
+    except httpx.HTTPError as exc:
+        return {"ok": False, "model": label, "status_code": None, "detail": f"网络请求失败（{type(exc).__name__}）。"}
+    if resp.status_code == 200:
+        clear_cache()
+        return {"ok": True, "model": label, "status_code": 200, "detail": f"{label} 密钥可用（HTTP 200）。"}
+    return {"ok": False, "model": label, "status_code": resp.status_code,
+            "detail": f"HTTP {resp.status_code}：密钥无效或已超出额度。" if resp.status_code in (401, 403, 429) else f"HTTP {resp.status_code}"}

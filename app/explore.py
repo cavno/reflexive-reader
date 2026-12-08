@@ -7,14 +7,20 @@
 - hf_papers    Hugging Face 每日论文（按点赞数排序的社区热门论文，公开 JSON 接口）
 - arxiv        arXiv 各领域最新论文（官方 Atom 接口）
 - douban       豆瓣读书 Top 250 / 新书速递（无官方接口，尽力解析公开网页；被拦截时报错并退回缓存）
-- gutenberg    Project Gutenberg 公版书下载排行（Gutendex 公开接口；附 EPUB / 纯文本全文链接，可直接剖析全文）
-- openalex     OpenAlex 近一年各学科高被引论文（公开接口；OPENALEX_API_KEY 可选，提高限额）
-- biorxiv      bioRxiv / medRxiv 最新预印本（官方接口）
+- gutenberg       Project Gutenberg 公版书下载排行（Gutendex 公开接口；附 EPUB / 纯文本全文链接，可直接剖析全文）
+- doab            DOAB 开放获取学术专著（官方 OAI-PMH 公开接口；附合法 PDF/EPUB 全文链接）
+- standardebooks  Standard Ebooks 精排公版英文书（官方 Atom 订阅与分类目录；附单页全文链接）
+- wikisource      中文维基文库典籍（官方 MediaWiki 公开接口；公版中文经典全文直读）
+- openalex        OpenAlex 近一年各学科高被引论文（公开接口；OPENALEX_API_KEY 可选，提高限额）
+- biorxiv         bioRxiv / medRxiv 最新预印本（官方接口）
+- semanticscholar Semantic Scholar 跨学科热门论文（官方 Graph API；SEMANTIC_SCHOLAR_API_KEY 可选，避免共享 IP 限流）
+- pmc             PubMed Central (PMC) 生物医学开放获取全文（NIH NCBI 官方 E-utilities 接口）
+- doaj            DOAJ 全球同行评审开放获取期刊论文（官方公开 JSON 接口，无需密钥）
 
 不接入 Z-Library、Sci-Hub 等传播盗版的站点。
 
-每个条目统一成 Item 字典；论文附带可直接交给“网址”剖析的 PDF 链接（ingest_url），
-书籍通常没有可合法获取的全文，前端提供“以简介剖析”（预填粘贴框）或提示上传电子书文件。
+每个条目统一成 Item 字典；论文与公版/开放获取书籍附带可直接交给“网址”剖析的全文链接（ingest_url），
+版权畅销书通常没有可合法获取的全文，前端提供“以简介剖析”（预填粘贴框）或提示上传电子书文件。
 
 上游失败时：有旧缓存就返回旧结果并带 stale/warning，没有就抛 ExploreError（接口返回 502 与中文提示），
 任何一个源失败都不影响其他源。
@@ -27,7 +33,7 @@ import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Any, Callable
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 import httpx
 
@@ -96,6 +102,33 @@ DOUBAN_LISTS = [("top250", "豆瓣读书 Top 250"), ("latest", "新书速递")]
 
 GUTENBERG_LANGS = [("", "全部语言"), ("zh", "中文"), ("en", "英文"), ("fr", "法文"), ("de", "德文")]
 
+DOAB_SETS = [
+    ("com_20.500.12854_5", "开放获取学术专著（Books）"),
+    ("col_20.500.12854_12", "OAPEN 馆藏学术书"),
+    ("com_20.500.12854_7", "开放获取学术章节"),
+]
+
+STANDARDEBOOKS_LISTS = [
+    ("new-releases", "最新精排"),
+    ("philosophy", "哲学"),
+    ("nonfiction", "非虚构"),
+    ("fiction", "文学小说"),
+    ("science-fiction", "科幻"),
+    ("biography", "传记"),
+    ("poetry", "诗歌"),
+]
+
+WIKISOURCE_CATS = [
+    ("Category:儒家", "儒家典籍"),
+    ("Category:道家", "道家典籍"),
+    ("Category:法家", "法家典籍"),
+    ("Category:兵家", "兵家典籍"),
+    ("Category:子部", "子部（四部丛刊）"),
+    ("Category:史部", "史部（四部丛刊）"),
+    ("Category:集部", "集部（四部丛刊）"),
+    ("Category:史書", "史书典籍"),
+]
+
 # OpenAlex 学科（field）编号：https://api.openalex.org/fields
 OPENALEX_FIELDS = [
     ("17", "计算机科学"),
@@ -112,6 +145,41 @@ OPENALEX_FIELDS = [
 
 BIORXIV_SERVERS = [("biorxiv", "bioRxiv 生物学"), ("medrxiv", "medRxiv 医学")]
 
+S2_TOPICS = [
+    ("artificial intelligence", "人工智能"),
+    ("economics", "经济学"),
+    ("philosophy", "哲学"),
+    ("sociology", "社会学"),
+    ("psychology", "心理学"),
+    ("medicine", "医学"),
+    ("physics", "物理学"),
+    ("political science", "政治学"),
+]
+
+PMC_TOPICS = [
+    ("artificial intelligence", "人工智能与医学"),
+    ("neuroscience", "神经科学"),
+    ("genetics", "遗传与基因组学"),
+    ("immunology", "免疫学"),
+    ("oncology", "肿瘤学"),
+    ("mental health", "心理与精神健康"),
+    ("public health", "公共卫生"),
+    ("aging longevity", "衰老与长寿"),
+]
+
+DOAJ_SUBJECTS = [
+    ("philosophy", "哲学"),
+    ("economics", "经济学"),
+    ("sociology", "社会学"),
+    ("political science", "政治学"),
+    ("law", "法学"),
+    ("history", "历史学"),
+    ("psychology", "心理学"),
+    ("computer science", "计算机科学"),
+    ("education", "教育学"),
+    ("medicine", "医学"),
+]
+
 SOURCES: dict[str, Source] = {s.key: s for s in [
     Source("douban", "豆瓣读书", "book", "豆瓣读书 Top 250 与新书速递（解析公开网页，偶尔会被豆瓣拦截）。",
            DOUBAN_LISTS, homepage="https://book.douban.com/"),
@@ -123,6 +191,12 @@ SOURCES: dict[str, Source] = {s.key: s for s in [
            OPENLIBRARY_PERIODS, homepage="https://openlibrary.org/trending"),
     Source("gutenberg", "古腾堡公版书", "book", "Project Gutenberg 近 30 天下载最多的公版书（Gutendex 接口），可直接剖析全文。",
            GUTENBERG_LANGS, homepage="https://www.gutenberg.org/browse/scores/top"),
+    Source("doab", "DOAB 开放学术书", "book", "Directory of Open Access Books 全球开放获取学术专著库（官方 OAI-PMH 接口）；附 PDF/EPUB 直链的可直接剖析全文。",
+           DOAB_SETS, homepage="https://www.doabooks.org/"),
+    Source("standardebooks", "Standard Ebooks 精排公版", "book", "高质量精排英文公版经典（官方 Atom 订阅与分类目录），可直接剖析完整全文。",
+           STANDARDEBOOKS_LISTS, homepage="https://standardebooks.org/ebooks"),
+    Source("wikisource", "中文维基文库", "book", "中文维基文库公开古籍与经典典籍（官方 MediaWiki API），可直接剖析全文。",
+           WIKISOURCE_CATS, homepage="https://zh.wikisource.org/"),
     Source("hf_papers", "Hugging Face 热门论文", "paper", "Hugging Face 每日论文，按社区点赞数排序（AI / ML 方向热榜）。",
            HF_RANGES, homepage="https://huggingface.co/papers"),
     Source("arxiv", "arXiv 最新论文", "paper", "arXiv 各领域最新提交的论文（官方 API）。",
@@ -131,6 +205,12 @@ SOURCES: dict[str, Source] = {s.key: s for s in [
            OPENALEX_FIELDS, homepage="https://openalex.org/"),
     Source("biorxiv", "bioRxiv / medRxiv 预印本", "paper", "生物学与医学预印本平台最新发布的论文（官方 API）。",
            BIORXIV_SERVERS, homepage="https://www.biorxiv.org/"),
+    Source("semanticscholar", "Semantic Scholar 热门", "paper", "Semantic Scholar 跨学科近期高被引论文（官方 Graph API；可选配 SEMANTIC_SCHOLAR_API_KEY 避免共享 IP 限流）。",
+           S2_TOPICS, homepage="https://www.semanticscholar.org/"),
+    Source("pmc", "PubMed Central (PMC)", "paper", "美国 NIH 旗下生物医学开放获取全文库（官方 E-utilities API），全部支持直接剖析全文。",
+           PMC_TOPICS, homepage="https://pmc.ncbi.nlm.nih.gov/"),
+    Source("doaj", "DOAJ 开放获取期刊", "paper", "全球同行评审开放获取期刊最新论文（DOAJ 官方公开 API，覆盖人文社科与理工全学科）。",
+           DOAJ_SUBJECTS, homepage="https://doaj.org/"),
 ]}
 
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
@@ -596,10 +676,451 @@ def fetch_biorxiv(option: str) -> dict:
     return {"items": items, "note": "最近 7 天发布，按日期倒序（预印本未经同行评审）。"}
 
 
+# ---------------------------------------------------------------- DOAB（OAI-PMH 开放获取学术书）
+def _oai_local(tag: object) -> str:
+    if not isinstance(tag, str):
+        return ""
+    return tag.rsplit("}", 1)[-1].lower() if "}" in tag else tag.lower()
+
+
+def _parse_doab_oai(xml_bytes: bytes) -> list[dict]:
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError:
+        raise ExploreError("DOAB OAI-PMH 返回的不是有效的 XML。") from None
+    rows: list[dict] = []
+    for rec in root.iter():
+        if _oai_local(rec.tag) != "record":
+            continue
+        header = next((c for c in rec if _oai_local(c.tag) == "header"), None)
+        if header is not None and (header.attrib.get("status") or "").lower() == "deleted":
+            continue
+        rec_id = ""
+        datestamp = ""
+        if header is not None:
+            for c in header:
+                loc = _oai_local(c.tag)
+                if loc == "identifier" and c.text:
+                    rec_id = c.text.strip()
+                elif loc == "datestamp" and c.text:
+                    datestamp = c.text.strip()[:10]
+        meta_el = next((c for c in rec if _oai_local(c.tag) == "metadata"), None)
+        if meta_el is None:
+            continue
+        title, desc, publisher, lang, pages, issued = "", "", "", "", "", ""
+        authors: list[str] = []
+        handle_url, pdf_url, epub_url, other_url = "", "", "", ""
+        for el in meta_el.iter():
+            loc = _oai_local(el.tag)
+            txt = _clean(el.text or "")
+            if not txt:
+                continue
+            if loc == "title" and not title:
+                title = txt
+            elif loc == "creator":
+                authors.append(txt)
+            elif loc == "description" and len(txt) > len(desc):
+                desc = txt
+            elif loc == "publisher" and not publisher:
+                publisher = txt
+            elif loc == "language" and not lang:
+                lang = txt
+            elif loc == "pages" and not pages:
+                pages = txt
+            elif loc == "date":
+                if (el.attrib.get("type") or "").lower() == "issued":
+                    issued = txt[:10]
+                elif not issued and re.match(r"^\d{4}", txt):
+                    issued = txt[:4]
+            elif loc == "identifier" and txt.startswith(("http://", "https://")):
+                low = txt.lower().split("?", 1)[0]
+                if "directory.doabooks.org/handle/" in low:
+                    handle_url = txt
+                elif low.endswith(".pdf") and not pdf_url:
+                    pdf_url = txt
+                elif low.endswith(".epub") and not epub_url:
+                    epub_url = txt
+                elif not other_url:
+                    other_url = txt
+        if not title:
+            continue
+        ingest = epub_url or pdf_url
+        page_url = handle_url or other_url or ingest
+        meta = [issued or datestamp, publisher, f"{pages} 页" if pages else "", lang.upper() if lang else ""]
+        meta.append("开放获取 · 全文直链" if ingest else "开放获取专著")
+        links: list[dict] = []
+        if handle_url:
+            links.append({"label": "DOAB", "url": handle_url})
+        elif page_url:
+            links.append({"label": "原站", "url": page_url})
+        if pdf_url:
+            links.append({"label": "PDF", "url": pdf_url})
+        if epub_url:
+            links.append({"label": "EPUB", "url": epub_url})
+        rows.append({
+            "has_fulltext": bool(ingest),
+            "sort_date": issued or datestamp,
+            "item": _item(
+                id=rec_id or page_url or title, rank=0, title=title,
+                authors=", ".join(authors[:6]) + (" 等" if len(authors) > 6 else ""),
+                description=desc[:1000], url=page_url, ingest_url=ingest,
+                meta=meta, kind="book", links=links[:4],
+            ),
+        })
+    # 优先展示带直接 PDF/EPUB 全文链接的开放获取专著
+    rows.sort(key=lambda r: (1 if r["has_fulltext"] else 0, r["sort_date"]), reverse=True)
+    out = []
+    for i, r in enumerate(rows[:MAX_ITEMS], 1):
+        it = r["item"]
+        it["rank"] = i
+        out.append(it)
+    return out
+
+
+def fetch_doab(option: str) -> dict:
+    set_spec = option if option in dict(DOAB_SETS) else DOAB_SETS[0][0]
+    since = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 90 * 86400))
+    params = {"verb": "ListRecords", "metadataPrefix": "oai_dc", "set": set_spec, "from": since}
+    resp = _get("https://directory.doabooks.org/oai/request", "DOAB", params=params)
+    items = _parse_doab_oai(resp.content)
+    if not items:
+        # 若近期窗口无记录，放宽时间窗口重新拉取首页记录
+        resp = _get("https://directory.doabooks.org/oai/request", "DOAB",
+                    params={"verb": "ListRecords", "metadataPrefix": "oai_dc", "set": set_spec})
+        items = _parse_doab_oai(resp.content)
+    if not items:
+        raise ExploreError("DOAB 暂未返回开放获取图书记录，请稍后再试。")
+    return {"items": items, "note": "DOAB 全球开放获取学术专著（优先排列附带 PDF/EPUB 直链的书目）。"}
+
+
+# ---------------------------------------------------------------- Standard Ebooks（Atom + 分类目录）
+_MRSS = "{http://search.yahoo.com/mrss/}"
+
+
+def _parse_standardebooks_atom(xml_bytes: bytes) -> list[dict]:
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError:
+        raise ExploreError("Standard Ebooks 返回的不是有效的 Atom XML。") from None
+    items: list[dict] = []
+    for i, e in enumerate(root.findall(f"{_ATOM}entry")[:MAX_ITEMS], 1):
+        title = _clean(e.findtext(f"{_ATOM}title") or "")
+        book_url = _clean(e.findtext(f"{_ATOM}id") or "")
+        if not title:
+            continue
+        authors = [_clean(a.findtext(f"{_ATOM}name") or "") for a in e.findall(f"{_ATOM}author")]
+        authors = [a for a in authors if a]
+        pub = _clean(e.findtext(f"{_ATOM}published") or "")[:10]
+        summary = _clean(e.findtext(f"{_ATOM}summary") or "")
+        cats = [c.get("term", "") for c in e.findall(f"{_ATOM}category")
+                if "vocab/subjects" in (c.get("scheme") or "")][:3]
+        thumb_el = e.find(f"{_MRSS}thumbnail")
+        image = thumb_el.get("url", "") if thumb_el is not None else ""
+        single_page = ""
+        epub_url = ""
+        for lk in e.findall(f"{_ATOM}link"):
+            href = lk.get("href") or ""
+            rel = lk.get("rel") or ""
+            ltype = lk.get("type") or ""
+            if rel == "alternate" and href and not book_url:
+                book_url = href
+            elif href.endswith("/text/single-page"):
+                single_page = href
+            elif ltype == "application/epub+zip" and not epub_url:
+                epub_url = href
+        ingest = single_page or (f"{book_url.rstrip('/')}/text/single-page" if book_url.startswith("http") else "")
+        links = []
+        if book_url:
+            links.append({"label": "Standard Ebooks", "url": book_url})
+        if ingest:
+            links.append({"label": "在线全文", "url": ingest})
+        if epub_url:
+            links.append({"label": "EPUB", "url": epub_url})
+        items.append(_item(
+            id=book_url or title, rank=i, title=title, authors=", ".join(authors),
+            description=summary, image=image, url=book_url, ingest_url=ingest,
+            meta=[pub, "公版精排 · 全文可用", *cats], kind="book", links=links[:3],
+        ))
+    return items
+
+
+def _parse_standardebooks_catalog(html: str) -> list[dict]:
+    from bs4 import BeautifulSoup
+
+    cleaned = re.sub(r"^\s*<\?xml[^>]*\?>", "", html or "", count=1)
+    soup = BeautifulSoup(cleaned, "lxml")
+    base = "https://standardebooks.org"
+    items: list[dict] = []
+    seen: set[str] = set()
+    for li in soup.select("ol.ebooks-list > li"):
+        about = (li.get("about") or "").strip()
+        a_title = li.select_one("p > a[href^='/ebooks/']")
+        href = about or (a_title.get("href", "") if a_title else "")
+        if not href or href in seen:
+            continue
+        title_el = li.select_one("p > a span[property='schema:name']") or a_title
+        title = _clean(title_el.get_text(" ")) if title_el else ""
+        if not title:
+            continue
+        seen.add(href)
+        authors = [_clean(el.get_text(" ")) for el in li.select("p.author span[property='schema:name']")]
+        authors = [a for a in authors if a]
+        img = li.select_one("img")
+        img_src = urljoin(base, img.get("src", "")) if img and img.get("src") else ""
+        book_url = urljoin(base, href)
+        ingest = f"{book_url.rstrip('/')}/text/single-page"
+        items.append(_item(
+            id=href, rank=len(items) + 1, title=title, authors=", ".join(authors),
+            description="", image=img_src, url=book_url, ingest_url=ingest,
+            meta=["公版精排 · 全文可用"], kind="book",
+            links=[{"label": "Standard Ebooks", "url": book_url}, {"label": "在线全文", "url": ingest}],
+        ))
+        if len(items) >= MAX_ITEMS:
+            break
+    return items
+
+
+def fetch_standardebooks(option: str) -> dict:
+    if option == "new-releases" or option not in dict(STANDARDEBOOKS_LISTS):
+        resp = _get("https://standardebooks.org/feeds/atom/new-releases", "Standard Ebooks",
+                    headers={"Accept": "application/atom+xml,application/xml"})
+        items = _parse_standardebooks_atom(resp.content)
+        note = "Standard Ebooks 最新发布的公版精排英文名著，支持一键剖析在线完整全文。"
+    else:
+        resp = _get("https://standardebooks.org/ebooks", "Standard Ebooks",
+                    params={"tags[]": option, "sort": "popularity", "per-page": 24},
+                    headers={"Accept": "text/html,application/xhtml+xml"})
+        items = _parse_standardebooks_catalog(resp.text)
+        note = "按热门度排序的公版精排英文名著，支持一键剖析在线完整全文。"
+    if not items:
+        raise ExploreError("Standard Ebooks 暂未返回书目，请稍后再试。")
+    return {"items": items, "note": note}
+
+
+# ---------------------------------------------------------------- 中文维基文库（MediaWiki API）
+def fetch_wikisource(option: str) -> dict:
+    cat = option if option in dict(WIKISOURCE_CATS) else WIKISOURCE_CATS[0][0]
+    params = {
+        "action": "query",
+        "generator": "categorymembers",
+        "gcmtitle": cat,
+        "gcmlimit": 40,
+        "gcmnamespace": 0,
+        "prop": "info|extracts",
+        "inprop": "url",
+        "exintro": 1,
+        "explaintext": 1,
+        "exchars": 240,
+        "format": "json",
+    }
+    data = _json(
+        _get(
+            "https://zh.wikisource.org/w/api.php",
+            "中文维基文库",
+            params=params,
+            headers={"User-Agent": "ReflexiveReader/2.0 (https://github.com/cavno/reflexive-reader)"},
+        ),
+        "中文维基文库",
+    )
+    pages = ((data.get("query") or {}).get("pages")) if isinstance(data, dict) else None
+    if not isinstance(pages, dict) or not pages:
+        raise ExploreError("中文维基文库暂未返回该分类下的典籍，请切换分类或稍后再试。")
+    rows = [p for p in pages.values() if isinstance(p, dict) and p.get("title")]
+    # 优先展示顶层作品页并按页面字节长度倒序（优先直达单页全文经典）
+    rows.sort(key=lambda p: (0 if "/" not in str(p.get("title") or "") else 1, -int(p.get("length") or 0)))
+    items: list[dict] = []
+    for p in rows[:MAX_ITEMS]:
+        title = str(p.get("title") or "").strip()
+        fullurl = str(p.get("fullurl") or p.get("canonicalurl") or "")
+        if not fullurl:
+            fullurl = f"https://zh.wikisource.org/wiki/{quote(title.replace(' ', '_'))}"
+        length = int(p.get("length") or 0)
+        kb = f"约 {length / 1024:.1f} KB" if length >= 1024 else (f"{length} 字节" if length else "")
+        meta = ["公版中文典籍 · 全文可用", kb]
+        items.append(_item(
+            id=str(p.get("pageid") or title), rank=len(items) + 1, title=title,
+            authors="中文维基文库", description=str(p.get("extract") or ""),
+            url=fullurl, ingest_url=fullurl, meta=meta, kind="book",
+            links=[{"label": "维基文库", "url": fullurl}],
+        ))
+    return {"items": items, "note": "公有领域中文经典，支持直接剖析页面全文（多卷目录页可点击原站进入具体卷次）。"}
+
+
+# ---------------------------------------------------------------- Semantic Scholar（Graph API）
+def fetch_semanticscholar(option: str) -> dict:
+    topic = option if option in dict(S2_TOPICS) else S2_TOPICS[0][0]
+    cur_year = int(time.strftime("%Y", time.gmtime()))
+    params = {
+        "query": topic,
+        "year": f"{cur_year - 1}-{cur_year}",
+        "limit": 40,
+        "fields": "paperId,title,authors,year,citationCount,abstract,openAccessPdf,url,venue,publicationDate,externalIds",
+    }
+    headers: dict[str, str] = {}
+    key = (settings.semantic_scholar_api_key or "").strip()
+    if key:
+        headers["x-api-key"] = key
+    try:
+        resp = _get("https://api.semanticscholar.org/graph/v1/paper/search", "Semantic Scholar",
+                    params=params, headers=headers)
+    except ExploreError as exc:
+        if "429" in str(exc) and not key:
+            raise ExploreError(
+                "Semantic Scholar 共享 IP 触发限流（HTTP 429）：请稍后再试，或在「⚙ 设置 → SEMANTIC_SCHOLAR_API_KEY」填入免费申请的密钥获得独立配额。"
+            ) from None
+        raise
+    data = _json(resp, "Semantic Scholar")
+    papers = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(papers, list):
+        raise ExploreError("Semantic Scholar 返回格式异常。")
+    papers = [p for p in papers if isinstance(p, dict) and p.get("title")]
+    papers.sort(key=lambda p: -(int(p.get("citationCount") or 0)))
+    items: list[dict] = []
+    for p in papers[:MAX_ITEMS]:
+        authors = [a.get("name", "") for a in (p.get("authors") or []) if isinstance(a, dict) and a.get("name")]
+        ext_ids = p.get("externalIds") if isinstance(p.get("externalIds"), dict) else {}
+        arxiv_id = _arxiv_id(str(ext_ids.get("ArXiv") or ""))
+        oa_pdf = ((p.get("openAccessPdf") or {}) if isinstance(p.get("openAccessPdf"), dict) else {}).get("url") or ""
+        ingest = f"https://arxiv.org/pdf/{arxiv_id}" if arxiv_id else (oa_pdf if str(oa_pdf).startswith("http") else "")
+        page_url = str(p.get("url") or "") or (f"https://arxiv.org/abs/{arxiv_id}" if arxiv_id else "")
+        cites = int(p.get("citationCount") or 0)
+        pub_date = str(p.get("publicationDate") or p.get("year") or "")
+        venue = str(p.get("venue") or "")
+        meta = [f"被引 {cites} 次", pub_date, venue, "开放获取" if ingest else "仅摘要"]
+        links = [{"label": "Semantic Scholar", "url": page_url}] if page_url else []
+        if ingest:
+            links.append({"label": "PDF", "url": ingest})
+        items.append(_item(
+            id=str(p.get("paperId") or p.get("title")), rank=len(items) + 1, title=p.get("title"),
+            authors=", ".join(authors[:6]) + (" 等" if len(authors) > 6 else ""),
+            description=p.get("abstract") or "", url=page_url, ingest_url=ingest,
+            meta=meta, kind="paper", arxiv_id=arxiv_id, links=links,
+        ))
+    if not items:
+        raise ExploreError("Semantic Scholar 暂未返回论文，请稍后再试。")
+    return {"items": items, "note": f"{cur_year - 1}–{cur_year} 年发表、按被引次数排序；含开放获取 PDF 的论文可直接剖析全文。"}
+
+
+# ---------------------------------------------------------------- PubMed Central（NIH NCBI E-utilities）
+def fetch_pmc(option: str) -> dict:
+    topic = option if option in dict(PMC_TOPICS) else PMC_TOPICS[0][0]
+    esearch = _json(_get(
+        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+        "PubMed Central",
+        params={"db": "pmc", "term": f'"open access"[filter] AND ({topic})', "retmax": 30, "sort": "relevance", "retmode": "json"},
+    ), "PubMed Central")
+    idlist = ((esearch.get("esearchresult") or {}).get("idlist")) if isinstance(esearch, dict) else None
+    if not isinstance(idlist, list) or not idlist:
+        raise ExploreError("PubMed Central 暂未返回开放获取论文，请稍后再试。")
+    esummary = _json(_get(
+        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
+        "PubMed Central",
+        params={"db": "pmc", "id": ",".join(str(x) for x in idlist[:30]), "retmode": "json"},
+    ), "PubMed Central")
+    result = esummary.get("result") if isinstance(esummary, dict) else None
+    if not isinstance(result, dict):
+        raise ExploreError("PubMed Central 摘要接口返回格式异常。")
+    items: list[dict] = []
+    for uid in idlist[:MAX_ITEMS]:
+        rec = result.get(str(uid))
+        if not isinstance(rec, dict) or not rec.get("title"):
+            continue
+        pmcid = ""
+        doi = ""
+        for aid in rec.get("articleids") or []:
+            if not isinstance(aid, dict):
+                continue
+            idtype = str(aid.get("idtype") or "").lower()
+            val = str(aid.get("value") or "").strip()
+            if idtype == "pmcid" and val:
+                pmcid = val if val.upper().startswith("PMC") else f"PMC{val}"
+            elif idtype == "doi" and val:
+                doi = val
+        if not pmcid:
+            pmcid = f"PMC{uid}"
+        page_url = f"https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/"
+        efetch_url = f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pmc&id={pmcid}&retmode=xml"
+        authors = [a.get("name", "") for a in (rec.get("authors") or []) if isinstance(a, dict) and a.get("name")]
+        meta = [str(rec.get("pubdate") or rec.get("epubdate") or ""), str(rec.get("source") or ""), pmcid, "开放获取全文"]
+        links = [{"label": "PMC 原文页", "url": page_url}]
+        if doi:
+            links.append({"label": "DOI", "url": f"https://doi.org/{doi}"})
+        items.append(_item(
+            id=pmcid, rank=len(items) + 1, title=rec.get("title"),
+            authors=", ".join(authors[:6]) + (" 等" if len(authors) > 6 else ""),
+            description="", url=page_url, ingest_url=efetch_url,
+            meta=meta, kind="paper", links=links,
+        ))
+    if not items:
+        raise ExploreError("PubMed Central 未解析到有效论文条目。")
+    return {"items": items, "note": "NIH PubMed Central 开放获取子集，所有条目均支持直接剖析完整论文全文。"}
+
+
+# ---------------------------------------------------------------- DOAJ（开放获取期刊论文）
+def fetch_doaj(option: str) -> dict:
+    subj = option if option in dict(DOAJ_SUBJECTS) else DOAJ_SUBJECTS[0][0]
+    url = f"https://doaj.org/api/search/articles/{quote(subj, safe='')}"
+    data = _json(_get(url, "DOAJ", params={"pageSize": 30, "sort": "created_date:desc"}), "DOAJ")
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        raise ExploreError("DOAJ 返回格式异常。")
+    items: list[dict] = []
+    for row in results[:MAX_ITEMS]:
+        bib = row.get("bibjson") if isinstance(row, dict) and isinstance(row.get("bibjson"), dict) else {}
+        title = bib.get("title") or ""
+        if not title:
+            continue
+        authors = [a.get("name", "") for a in (bib.get("author") or []) if isinstance(a, dict) and a.get("name")]
+        journal = (bib.get("journal") or {}) if isinstance(bib.get("journal"), dict) else {}
+        jtitle = str(journal.get("title") or "")
+        year = str(bib.get("year") or "")
+        doi = ""
+        for ident in bib.get("identifier") or []:
+            if isinstance(ident, dict) and str(ident.get("type") or "").lower() == "doi" and ident.get("id"):
+                doi = str(ident["id"]).strip()
+                break
+        pdf_url, html_url = "", ""
+        for lk in bib.get("link") or []:
+            if not isinstance(lk, dict):
+                continue
+            u = str(lk.get("url") or "").strip()
+            if not u.startswith(("http://", "https://")):
+                continue
+            ctype = str(lk.get("content_type") or "").upper()
+            ltype = str(lk.get("type") or "").lower()
+            if ltype == "fulltext" or not html_url:
+                if "PDF" in ctype or u.lower().split("?", 1)[0].endswith(".pdf"):
+                    pdf_url = pdf_url or u
+                else:
+                    html_url = html_url or u
+        ingest = pdf_url or html_url
+        page_url = html_url or (f"https://doi.org/{doi}" if doi else pdf_url)
+        langs = [str(x).upper() for x in (journal.get("language") or [])[:2] if x]
+        meta = [year, jtitle, "/".join(langs), "同行评审 · 开放获取"]
+        links = []
+        if page_url:
+            links.append({"label": "原文页", "url": page_url})
+        if pdf_url and pdf_url != page_url:
+            links.append({"label": "PDF", "url": pdf_url})
+        if doi and f"doi.org/{doi}" not in page_url:
+            links.append({"label": "DOI", "url": f"https://doi.org/{doi}"})
+        items.append(_item(
+            id=str(row.get("id") or doi or title), rank=len(items) + 1, title=title,
+            authors=", ".join(authors[:6]) + (" 等" if len(authors) > 6 else ""),
+            description=bib.get("abstract") or "", url=page_url, ingest_url=ingest,
+            meta=meta, kind="paper", links=links[:3],
+        ))
+    if not items:
+        raise ExploreError("DOAJ 暂未返回该学科的开放获取论文，请稍后再试。")
+    return {"items": items, "note": "DOAJ 全球同行评审开放获取期刊最新收录文章，支持直接剖析全文。"}
+
+
 FETCHERS: dict[str, Callable[[str], dict]] = {
     "douban": fetch_douban, "nyt": fetch_nyt, "amazon": fetch_amazon, "openlibrary": fetch_openlibrary,
-    "gutenberg": fetch_gutenberg, "hf_papers": fetch_hf_papers, "arxiv": fetch_arxiv,
-    "openalex": fetch_openalex, "biorxiv": fetch_biorxiv,
+    "gutenberg": fetch_gutenberg, "doab": fetch_doab, "standardebooks": fetch_standardebooks,
+    "wikisource": fetch_wikisource, "hf_papers": fetch_hf_papers, "arxiv": fetch_arxiv,
+    "openalex": fetch_openalex, "biorxiv": fetch_biorxiv, "semanticscholar": fetch_semanticscholar,
+    "pmc": fetch_pmc, "doaj": fetch_doaj,
 }
 
 
@@ -687,3 +1208,21 @@ def verify_openalex_key(key: str) -> dict:
         return {"ok": True, "model": label, "status_code": 200, "detail": f"{label} 密钥可用（HTTP 200）。"}
     return {"ok": False, "model": label, "status_code": resp.status_code,
             "detail": f"HTTP {resp.status_code}：密钥无效或已超出额度。" if resp.status_code in (401, 403, 429) else f"HTTP {resp.status_code}"}
+
+
+def verify_semantic_scholar_key(key: str) -> dict:
+    """密钥弹窗“保存后验证”：请求 1 条记录测试 Semantic Scholar API 密钥。"""
+    label = "Semantic Scholar"
+    try:
+        resp = http_get(
+            "https://api.semanticscholar.org/graph/v1/paper/search",
+            params={"query": "science", "limit": 1, "fields": "paperId"},
+            headers={"x-api-key": key},
+        )
+    except httpx.HTTPError as exc:
+        return {"ok": False, "model": label, "status_code": None, "detail": f"网络请求失败（{type(exc).__name__}）。"}
+    if resp.status_code == 200:
+        clear_cache()
+        return {"ok": True, "model": label, "status_code": 200, "detail": f"{label} 密钥可用（HTTP 200）。"}
+    return {"ok": False, "model": label, "status_code": resp.status_code,
+            "detail": f"HTTP {resp.status_code}：密钥无效或已超出速率限制。" if resp.status_code in (401, 403, 429) else f"HTTP {resp.status_code}"}

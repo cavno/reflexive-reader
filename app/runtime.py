@@ -39,6 +39,7 @@ SECRET_KEYS: dict[str, str] = {
     "ASR_API_KEY": "asr_api_key",
     "NYT_API_KEY": "nyt_api_key",
     "OPENALEX_API_KEY": "openalex_api_key",
+    "SEMANTIC_SCHOLAR_API_KEY": "semantic_scholar_api_key",
 }
 _SECRET_BASE: dict[str, str] = {}
 _SECRET_OVERRIDES: dict[str, str] = {}
